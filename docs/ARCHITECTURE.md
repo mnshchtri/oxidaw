@@ -239,11 +239,157 @@ sequenceDiagram
 
 ## 10. Shared-memory layout (ADR-0001 / ADR-0002)
 
-The `SharedArrayBuffer`-backed WASM linear memory holds three regions, sizes and offsets defined once in Rust (`#[repr(C)]` structs) and mirrored by hand in a TypeScript layout constant — both sides have a unit test asserting struct size/offset (see ADR-0001/0002 consequences). Exact byte layout is finalized at M1 alongside the "hello audio" spike; this section will be filled in with the concrete struct definitions once M1 lands.
+**Layout version 1 — normative. Frozen as of M1.** This section is the single source of truth for the Rust↔TypeScript shared-memory contract. Rust defines it as `#[repr(C)]` structs with compile-time size/offset assertions; TypeScript mirrors it as a `LAYOUT` constant with a unit test asserting every offset below. Neither side may change a number here without changing this table and bumping `layout_version`.
 
-- **Command ring** (UI → engine): fixed-size POD command slots, SPSC, drained at the top of each `process()` call.
-- **Telemetry ring** (engine → UI): latest-value-wins meters + playhead, written once per block.
-- **Audio sample memory**: decoded PCM buffers (write-once at decode time, read-only from the audio thread thereafter — no locking needed).
+The `SharedArrayBuffer`-backed WASM linear memory holds three regions:
+
+- **Control block** — the command ring and the telemetry block, specified byte-for-byte in §10.1–§10.6 below.
+- **Audio sample memory** — decoded PCM buffers (write-once at decode time, read-only from the audio thread thereafter — no locking needed). Not part of layout v1; specified at M2 with the decode pipeline.
+
+### 10.1 Shared memory creation and handoff
+
+The audio-thread WASM module is built with `-C target-feature=+atomics,+bulk-memory` (ADR-0001) and **imports** its memory as `env.memory`. The **main thread** creates it, which is what makes the same `SharedArrayBuffer` reachable from both threads without a handshake:
+
+```js
+const memory = new WebAssembly.Memory({ initial: 256, maximum: 4096, shared: true }); // 16 MiB → 256 MiB
+```
+
+`maximum` is mandatory for shared memory. `memory.buffer` is a `SharedArrayBuffer` (this is the only reason §11's COOP/COEP headers exist).
+
+Startup order, per ADR-0001 (compile on the main thread, hand the `Module` through `processorOptions`):
+
+1. Main thread: `WebAssembly.compile(bytes)` → `Module`; create the shared `Memory` above.
+2. Main thread: `new AudioWorkletNode(ctx, 'oxidaw-engine', { processorOptions: { module, memory, sampleRate: ctx.sampleRate } })`.
+3. Worklet constructor: `WebAssembly.instantiate(module, { env: { memory } })`, then read `oxidaw_shm_ptr()` / `oxidaw_shm_len()` and call `oxidaw_init(sampleRate, ptr, len)`. `process()` outputs silence and drains nothing until this returns `0` and the ready flag is set — no promise is ever awaited inside `process()`.
+4. Worklet: `port.postMessage({ type: 'ready', shmPtr })` **once**. This is the only message on the hot path's lifetime; it is not sent per block.
+5. Main thread: build its typed-array views at `shmPtr`, verify `magic` and `layout_version` against its own compiled-in constants, and refuse to start if either differs.
+
+The control block is a statically reserved, 64-byte-aligned region inside the module's own linear memory; `oxidaw_shm_ptr()` returns its address. ADR-0001's `oxidaw_init(sample_rate, ring_buffer_ptr, ring_buffer_len)` signature is unchanged — the pointer is still passed in by the host, it just originates from the module rather than from a host-side allocator, since the worklet-facing ABI deliberately has no allocator export.
+
+`oxidaw_init` writes the header, zeroes the indices and the telemetry block, and sets `ENGINE_READY`. Returns `0` on success, `-1` if `ring_buffer_len < OXIDAW_SHM_BYTES` or the pointer is misaligned, `-2` if the engine's layout version is not one the host asked for.
+
+### 10.2 Constants
+
+| Constant | Value |
+|---|---|
+| `OXIDAW_SHM_MAGIC` | `0x5744584F` (`"OXDW"`, little-endian) |
+| `OXIDAW_LAYOUT_VERSION` | `1` |
+| `OXIDAW_COMMAND_CAPACITY` | `1024` slots (power of two — required) |
+| `OXIDAW_COMMAND_SLOT_SIZE` | `16` bytes |
+| `OXIDAW_MAX_CHANNELS` | `2` (layout v1) |
+| `OXIDAW_SHM_BYTES` | `16640` (`0x4100`) |
+
+All multi-byte values are **little-endian** (wasm32 linear memory is LE). TypeScript should use typed-array views for the hot path — `Uint32Array` / `Float32Array` over the `SharedArrayBuffer` — and reserve `DataView` (with `littleEndian = true` passed explicitly) for tests. The base pointer is 64-byte aligned and every field is naturally 4-byte aligned, which is what the atomic accesses below require.
+
+The three cache-line-separated regions (header / producer / consumer) exist to keep the UI thread's writes off the same line as the audio thread's, so a knob drag cannot stall `process()` with false sharing.
+
+### 10.3 Header — `0x0000`–`0x003F` (read-only after `oxidaw_init`)
+
+| Offset | Type | Field |
+|---|---|---|
+| `0x0000` | `u32` | `magic` |
+| `0x0004` | `u32` | `layout_version` |
+| `0x0008` | `u32` | `sample_rate` |
+| `0x000C` | `u32` | `command_capacity` |
+| `0x0010` | `u32` | `command_slot_size` |
+| `0x0014` | `u32` | `channel_count` |
+| `0x0018` | `u32` | `command_slots_offset` (= `0x00C0`) |
+| `0x001C` | `u32` | `telemetry_offset` (= `0x40C0`) |
+| `0x0020` | `u32` | `render_quantum` (= `128`) |
+| `0x0024`–`0x003F` | — | reserved, zero |
+
+### 10.4 Ring indices
+
+Producer line — written **only** by the UI thread:
+
+| Offset | Type | Field |
+|---|---|---|
+| `0x0040` | `u32` | `command_write_index` (atomic) |
+| `0x0044` | `u32` | `command_dropped_count` (atomic) |
+| `0x0048`–`0x007F` | — | reserved, zero |
+
+Consumer line — written **only** by the audio thread:
+
+| Offset | Type | Field |
+|---|---|---|
+| `0x0080` | `u32` | `command_read_index` (atomic) |
+| `0x0084`–`0x00BF` | — | reserved, zero |
+
+Both indices are free-running `u32` counters that wrap at 2³². Because the capacity is a power of two, `slot = index & (capacity - 1)` stays exact across the wrap, and `used = (write - read) >>> 0` is correct as long as the subtraction is done in unsigned 32-bit arithmetic on both sides. Never compare the indices with `<`.
+
+### 10.5 Command slots — `0x00C0`–`0x40BF`
+
+Slot `i` lives at `0x00C0 + 16 * (index & 1023)`:
+
+| Offset | Type | Field |
+|---|---|---|
+| `+0x00` | `u32` | `tag` |
+| `+0x04` | `u32` | `target_id` |
+| `+0x08` | `f32` | `value` |
+| `+0x0C` | `u32` | `sample_offset` (frames into the block the command applies at, `0 ≤ n < render_quantum`) |
+
+Tags:
+
+| Tag | Name | `target_id` | `value` |
+|---|---|---|---|
+| `0` | `CMD_NOOP` | — | — |
+| `1` | `CMD_TRANSPORT_PLAY` | `0` | ignored |
+| `2` | `CMD_TRANSPORT_STOP` | `0` | ignored |
+| `3` | `CMD_SET_FREQUENCY` | voice id (`0` at M1) | Hz, finite; engine clamps to `[20, 20000]` |
+| `4` | `CMD_SET_GAIN` | voice id (`0` at M1) | **linear** amplitude in `[0, 1]` |
+| `5`–`255` | reserved — transport/global | | |
+| `256`–`1023` | reserved — graph/effect commands (M2+) | | |
+
+`CMD_SET_GAIN` carries linear amplitude, not dB. The UI's slider is in dB and the UI converts (`10 ** (dB / 20)`) before writing, so the audio thread never evaluates a transcendental per command. The engine smooths both frequency and gain per-sample toward the target (principle §1.2) — the ring carries targets, not ramps. The engine must consume and ignore tags it does not recognise rather than stopping the drain, so a newer UI against an older engine degrades instead of deadlocking.
+
+**Producer (UI thread, exactly one):**
+
+1. `w = Atomics.load(idx, WRITE)`, `r = Atomics.load(idx, READ)`
+2. if `((w - r) >>> 0) >= capacity` → drop: `Atomics.add(idx, DROPPED, 1)`, return `false`. Never block, never spin (ADR-0002 backpressure policy).
+3. write the four slot fields with plain stores
+4. `Atomics.store(idx, WRITE, (w + 1) >>> 0)` — this store is the publish barrier; the plain field writes above must not be reordered past it, which `Atomics.store`'s seq-cst ordering guarantees.
+
+**Consumer (audio thread, exactly one, at the top of `process()`):**
+
+1. `r` = its own `read_index` (relaxed — it is the only writer), `w` = atomic load of `write_index` (acquire)
+2. while `r != w`: read the slot, apply it at its `sample_offset`, `r = r.wrapping_add(1)`
+3. atomic store `read_index = r`
+
+Bounded by `capacity` iterations per block, no allocation, no logging.
+
+### 10.6 Telemetry block — `0x40C0`–`0x40FF` (seqlock, single writer = audio thread)
+
+| Offset | Type | Field |
+|---|---|---|
+| `+0x00` | `u32` | `seq` (atomic; even = stable, odd = write in progress) |
+| `+0x04` | `u32` | `status_flags` |
+| `+0x08` | `u32` | `playhead_lo` (low 32 bits of the playhead sample position) |
+| `+0x0C` | `u32` | `playhead_hi` (high 32 bits) |
+| `+0x10` | `f32` | `peak[0]` |
+| `+0x14` | `f32` | `peak[1]` |
+| `+0x18` | `f32` | `rms[0]` |
+| `+0x1C` | `f32` | `rms[1]` |
+| `+0x20` | `u32` | `block_counter` |
+| `+0x24` | `u32` | `applied_command_count` |
+| `+0x28` | `u32` | `overflow_observed_count` |
+| `+0x2C`–`0x3F` | — | reserved, zero |
+
+`status_flags` bits (all others reserved, zero):
+
+| Bit | Name | Meaning |
+|---|---|---|
+| `0x1` | `ENGINE_READY` | `oxidaw_init` completed |
+| `0x2` | `PLAYING` | transport is running |
+| `0x4` | `COMMAND_RING_OVERFLOW_SEEN` | a producer-side drop has been observed at least once |
+| `0x8` | `OUTPUT_CLIPPED` | `abs(sample) >= 1.0` somewhere in the most recent block |
+
+The playhead is split into two `u32` halves rather than an `f64` so that the whole block is 4-byte aligned and readable through one `Uint32Array` view; the seqlock is what makes the pair tearing-free, so the reader must recombine them only inside a successful read (`hi * 2**32 + lo`).
+
+**Writer (audio thread, once per block, after rendering):** `s = seq`; atomic store `seq = s + 1` (odd); write the fields; atomic store `seq = s + 2` (even).
+
+**Reader (UI thread, on each `requestAnimationFrame`):** load `seq`; if odd, retry. Read the fields. Load `seq` again; if it changed, retry. **Bounded retries (4), then reuse the previous frame's values** — the UI thread must never spin unboundedly, and must never call `Atomics.wait` (ADR-0002: it blocks the calling thread).
+
+`peak`/`rms` are latest-value-wins, not a queue — the UI wants what's current, not meter history. A rAF tick at ~16.7ms skips roughly 3–6 blocks' worth of writes by design.
 
 ## 11. Cross-origin isolation requirement
 
@@ -256,7 +402,7 @@ This unlocks `SharedArrayBuffer` (ADR-0002) and unthrottled `performance.now()`,
 
 ## 12. What's not decided yet
 
-- Exact shared-memory struct layout (byte-level) — finalized at M1.
+- ~~Exact shared-memory struct layout (byte-level) — finalized at M1.~~ **Decided:** layout v1 is frozen in §10 above. Audio sample memory (decoded PCM region) is still open and lands at M2 with the decode pipeline.
 - Reverb algorithm choice (Freeverb vs. FDN) — to be decided and documented in `docs/dsp/reverb.md` at M3, per the brief's request to "pick and justify."
 - OIDC federation — explicitly deferred per [ADR-0006](adr/0006-backend-stack.md); revisit if a concrete identity-provider requirement appears.
 - M8 collaborative-undo design — explicitly deferred per [ADR-0007](adr/0007-project-model-undo-crdt-readiness.md); gets its own ADR if M8 is undertaken.
