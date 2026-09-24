@@ -1,0 +1,11 @@
+apiVersion: v2
+name: oxidaw
+description: >-
+  Oxidaw — browser DAW with a Rust DSP core. Single-image deployment
+  (oxidaw-server serves both the API and the built frontend, see
+  docs/adr/0006-backend-stack.md). M0 skeleton: no Postgres/MinIO
+  subchart dependencies wired in yet — that lands at M5 alongside real
+  DB/storage wiring in oxidaw-server itself.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

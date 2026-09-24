@@ -1,0 +1,13 @@
+/target/
+**/*.rs.bk
+Cargo.lock.bak
+
+.env
+.env.local
+*.local
+
+.DS_Store
+*.swp
+
+# MinIO/Postgres local dev volumes if run outside docker-compose's named volumes
+/deploy/.data/

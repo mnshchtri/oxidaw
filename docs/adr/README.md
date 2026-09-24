@@ -1,0 +1,15 @@
+# Architecture Decision Records
+
+We use a lightweight MADR-style format: Context, Options Considered, Decision, Consequences.
+
+An ADR is immutable once accepted — if a decision changes later, write a new ADR that supersedes it (link both ways) rather than editing history.
+
+| # | Title | Status |
+|---|-------|--------|
+| [0001](0001-audio-runtime-wasm-audioworklet.md) | Audio runtime: Rust → WASM in an AudioWorkletProcessor, raw ABI not wasm-bindgen | Accepted |
+| [0002](0002-main-thread-audio-thread-communication.md) | Main↔audio thread communication: SharedArrayBuffer ring buffers with MessagePort fallback | Accepted |
+| [0003](0003-frontend-framework.md) | Frontend framework: Svelte 5 + TypeScript + Vite | Accepted |
+| [0004](0004-timeline-waveform-meter-rendering.md) | Timeline/waveform/meter rendering: DOM + Canvas 2D (OffscreenCanvas), not WebGL | Accepted |
+| [0005](0005-audio-decoding.md) | Audio decoding: symphonia (Rust) everywhere, not `decodeAudioData` | Accepted |
+| [0006](0006-backend-stack.md) | Backend: Axum + Tokio + sqlx/PostgreSQL + S3-compatible storage + JWT | Accepted |
+| [0007](0007-project-model-undo-crdt-readiness.md) | Project model & undo: command-pattern stack now, CRDT-ready shape, no CRDT until M8 | Accepted |

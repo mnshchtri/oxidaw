@@ -1,0 +1,46 @@
+name: frontend
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+defaults:
+  run:
+    working-directory: web
+
+jobs:
+  lint-typecheck-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npm run format:check
+      - run: npm run lint
+      - run: npm run check
+      - run: npm test
+      - run: npm run build
+
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      # Headless Chrome has no real audio output device, and until M1 there's
+      # no AudioWorklet running yet at all — this smoke test only asserts the
+      # app shell loads. See docs/MILESTONES.md's CI adjustment #4 for what
+      # this expands into once real audio exists: asserting
+      # self.crossOriginIsolated and AudioContext/engine state, not "sound
+      # played".
+      - run: npm run e2e

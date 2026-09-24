@@ -1,0 +1,38 @@
+replicaCount: 1
+
+image:
+  repository: oxidaw-server
+  tag: "0.1.0"
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  port: 8080
+
+ingress:
+  enabled: true
+  className: nginx
+  host: oxidaw.example.com
+  tls:
+    enabled: false
+    secretName: oxidaw-tls
+  # Cross-origin isolation is required for SharedArrayBuffer (ADR-0002).
+  # oxidaw-server is the source of truth for these headers (set via
+  # tower-http middleware, landing at M5) — this ingress annotation is a
+  # deliberate belt-and-suspenders duplicate for an nginx-ingress front door,
+  # not the primary mechanism. If it ever disagrees with the server, trust
+  # the server and fix the annotation, not the other way around.
+  crossOriginIsolationHeaders: true
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 512Mi
+
+env:
+  RUST_LOG: info
+  # DATABASE_URL / S3_* are intentionally absent here — they land at M5 as
+  # a Secret reference, not a plaintext values.yaml default.

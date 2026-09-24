@@ -1,0 +1,18 @@
+[package]
+name = "oxidaw-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+# cdylib for the wasm32-unknown-unknown build the browser loads; rlib so
+# native `cargo check`/`cargo test` for this crate still works on the host
+# during development without cross-compiling.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+oxidaw-engine = { path = "../oxidaw-engine" }
+oxidaw-project = { path = "../oxidaw-project" }
+
+[dev-dependencies]

@@ -1,0 +1,20 @@
+[package]
+name = "oxidaw-render"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "oxidaw-render"
+path = "src/main.rs"
+
+[lib]
+name = "oxidaw_render"
+path = "src/lib.rs"
+
+[dependencies]
+oxidaw-engine = { path = "../oxidaw-engine" }
+oxidaw-project = { path = "../oxidaw-project" }
+
+[dev-dependencies]

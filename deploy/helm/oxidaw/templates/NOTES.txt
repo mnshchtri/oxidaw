@@ -1,0 +1,11 @@
+Oxidaw deployed as {{ include "oxidaw.fullname" . }}.
+
+{{- if .Values.ingress.enabled }}
+URL: http{{ if .Values.ingress.tls.enabled }}s{{ end }}://{{ .Values.ingress.host }}
+{{- else }}
+Ingress disabled — port-forward to reach it:
+  kubectl port-forward svc/{{ include "oxidaw.fullname" . }} 8080:{{ .Values.service.port }}
+{{- end }}
+
+M0 skeleton: only GET /healthz exists. Auth, project storage, and Postgres/
+MinIO wiring land at M5 — see docs/MILESTONES.md.

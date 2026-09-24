@@ -1,0 +1,41 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/oxidaw-dsp",
+    "crates/oxidaw-engine",
+    "crates/oxidaw-project",
+    "crates/oxidaw-wasm",
+    "crates/oxidaw-render",
+    "crates/oxidaw-server",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/mnshchtri/oxidaw"
+# None of these crates are meant to be published to crates.io independently —
+# they're internal workspace members consumed via path deps. This also lets
+# cargo-deny's `allow-wildcard-paths` treat our own path deps as safe
+# (crates.io itself refuses to publish a crate with unversioned path deps,
+# which is what that check is really guarding against).
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "1"
+uuid = { version = "1", features = ["v4", "serde"] }
+tracing = "0.1"
+
+[profile.release]
+# Real-time DSP code benefits from aggressive optimization; codegen-units = 1
+# trades build time for slightly better autovectorization in the hot path.
+# panic = "abort" is NOT set workspace-wide: oxidaw-server (tower-http's
+# CatchPanicLayer) wants unwind to turn a handler panic into a 500 instead of
+# killing the process. oxidaw-wasm can opt into panic = "abort" itself via a
+# crate-level [profile.release] override once it exists (smaller binary, no
+# unwind tables, and panicking in the audio thread should never happen anyway).
+opt-level = 3
+lto = true
+codegen-units = 1

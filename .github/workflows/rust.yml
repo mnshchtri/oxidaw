@@ -1,0 +1,56 @@
+name: rust
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  fmt:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - run: cargo fmt --all -- --check
+
+  clippy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace
+
+  wasm-build:
+    # Verifies oxidaw-wasm cross-compiles to wasm32-unknown-unknown. This is
+    # a real regression gate on its own (see docs/adr/0001 — a native-only
+    # dependency slipping into this crate, like uuid needing its `js`
+    # feature, breaks the browser build silently otherwise).
+    #
+    # wasm-pack test --headless (mentioned in docs/MILESTONES.md's original
+    # scope) is NOT run yet: it requires wasm-bindgen-test cases, which only
+    # exist once oxidaw-wasm's non-realtime surface (decode/peak generation,
+    # ADR-0001) is implemented at M2. Add that job alongside that work.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --target wasm32-unknown-unknown -p oxidaw-wasm

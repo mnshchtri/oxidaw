@@ -1,0 +1,97 @@
+# Milestone Plan
+
+Status legend: ✅ done · 🔄 in progress · ⬜ not started
+
+| Milestone | Status |
+|---|---|
+| M0 — Research + ADRs + ARCHITECTURE.md + repo skeleton + CI | ✅ done |
+| M1 — Hello audio (WASM sine wave in AudioWorklet, SAB command queue, latency report) | ⬜ |
+| M2 — Engine core: transport, tempo, tracks, mixer, metering | ⬜ |
+| M3 — DSP effects + preset system + effects rack UI | ⬜ |
+| M4 — Timeline editing, undo/redo, recording | ⬜ |
+| M5 — Backend: auth, project save/load, uploads, presets | ⬜ |
+| M6 — Offline export + WASM/native parity test | ⬜ |
+| M7 — MIDI, synth, drum machine, piano roll, automation | ⬜ |
+| M8 (stretch) — Real-time collaboration via CRDT | ⬜ |
+
+Each milestone after M0 requires explicit approval before implementation starts, per the project's working agreement (research/design first, code second). After each milestone: tests pass, `cargo clippy -- -D warnings` clean, `cargo fmt` applied, and a summary of what was built / what's next / trade-offs made.
+
+## Proposed adjustments to the original list
+
+The milestone list from the brief is sound as scoped; four scope clarifications are worth calling out explicitly rather than leaving implicit:
+
+1. **M2 needs a *read-only* basic timeline view, not just audio-engine plumbing.** "Multiple tracks playing imported audio clips in sync" is hard to verify or demo without *seeing* the clips laid out on a timeline. Proposal: M2 includes a minimal, non-editable track-lane view (clip position/length as static rectangles + waveform, per [ADR-0004](adr/0004-timeline-waveform-meter-rendering.md)) so the milestone is independently demoable. Full editing interaction (move/trim/split/snap) stays in M4 as originally scoped — M2's view is look-but-don't-touch.
+2. **M2 pulls forward the decode pipeline from ADR-0005.** "Playing imported audio clips" requires the `symphonia`-based decode path (and its Web Worker, per [ADR-0001](adr/0001-audio-runtime-wasm-audioworklet.md)'s non-realtime surface) to exist by M2, not M3+. Noting this so M2's estimate accounts for it — it's a real chunk of work, not incidental.
+3. **M4 explicitly includes the round-trip latency calibration tool** mentioned in the brief's Frontend section ("Latency compensation for recording, with a round-trip latency calibration tool"). It wasn't named as a milestone bullet but belongs with M4's recording work, not left implicit.
+4. **CI's audio-playback E2E smoke test needs a concrete verification strategy**, since headless Chrome doesn't produce audible output: it should assert on measurable state instead of "sound played" — e.g. `AudioContext.state === 'running'`, a hook that reports processed block count / non-silent RMS from the engine via the telemetry ring, and `self.crossOriginIsolated === true` per [ADR-0002](adr/0002-main-thread-audio-thread-communication.md). Documented here so it's not discovered as a surprise when CI is written at M0/M1.
+
+None of these change milestone boundaries or ordering — they're scoping clarifications, flagged per the project's "tell me if something's wrong instead of silently working around it" instruction.
+
+## M0 — Research + ADRs + ARCHITECTURE.md + repo skeleton + CI
+
+- [x] 7 ADRs in `docs/adr/`
+- [x] `docs/ARCHITECTURE.md` with Mermaid sequence diagrams (play/stop, recording, add-effect, export)
+- [x] This milestone plan
+- [x] Cargo workspace skeleton (6 crates, compiling stubs)
+- [x] `web/` Svelte 5 + TypeScript + Vite skeleton (+ ESLint, Prettier, Vitest, Playwright)
+- [x] `deploy/` skeleton (docker-compose for local dev, Dockerfile stubs, minimal Helm chart)
+- [x] CI: GitHub Actions — fmt, clippy, native tests, wasm32 cross-compile check, frontend lint/typecheck/unit/e2e, cargo-deny, container image scan (Trivy)
+- [x] Verify: `cargo build`/`test`/`clippy -D warnings`/`fmt --check` clean; `npm run lint`/`check`/`test`/`build`/`e2e` clean; production `Dockerfile` builds and its `/healthz` responds; `helm lint`/`helm template` clean; `docker compose config` valid — all run for real during M0, not just written
+
+**Explicitly out of scope for M0:** any actual DSP, engine, or AudioWorklet code — that's M1. M0 produces empty-but-compiling crates and a UI shell with no audio.
+
+## M1 — Hello audio
+
+- Rust → WASM sine oscillator running inside a real `AudioWorkletProcessor`, per [ADR-0001](adr/0001-audio-runtime-wasm-audioworklet.md) (raw ABI, module handed via `processorOptions`).
+- `SharedArrayBuffer` command ring controlling frequency/gain live from a UI slider, per [ADR-0002](adr/0002-main-thread-audio-thread-communication.md).
+- The `MessagePort` fallback path built and tested (not deferred) so the transport abstraction is proven end-to-end before M2 builds on it.
+- Finalize the exact shared-memory struct layout (byte-level), documented in `docs/ARCHITECTURE.md` §8.
+- Measure and report round-trip latency (UI slider move → audible change) across Chrome, Firefox, Safari.
+- CI's Playwright smoke test (point 4 above) stood up here, since this is the first milestone with real audio to assert against.
+
+## M2 — Engine core
+
+- Transport (play/stop/seek), tempo map, sample-accurate scheduling within a block.
+- Multiple tracks playing imported audio clips in sync.
+- Import pipeline: `symphonia` decode (ADR-0005) in a Web Worker, feeding write-once shared PCM storage.
+- Mixer: gain, constant-power pan, mute/solo, peak+RMS metering (ADR-0002 telemetry ring → Canvas meters per ADR-0004).
+- Minimal read-only timeline view (adjustment #1 above).
+
+## M3 — DSP effects + presets
+
+- Biquad filters (RBJ cookbook) → 3-band + parametric EQ; compressor, limiter, noise gate; delay (tempo-sync, feedback, filtering); chorus/flanger; reverb (Freeverb vs. FDN decision + `docs/dsp/reverb.md`); distortion/saturation with oversampling.
+- `Effect` trait + parameter descriptor system; auto-generated control panel UI from descriptors.
+- Preset system: serde JSON, versioned, factory presets ("Vocal Warmth", "Punchy Drums", "Lo-Fi", "Big Room Reverb").
+- Effects rack UI: drag-to-reorder insert slots.
+
+## M4 — Timeline editing, undo/redo, recording
+
+- Move/trim/split/duplicate clips, snap to grid, fades, loop region.
+- Undo/redo on the [ADR-0007](adr/0007-project-model-undo-crdt-readiness.md) command stack.
+- Recording: `getUserMedia` with echo cancellation/noise suppression/AGC explicitly disabled, input monitoring, latency compensation.
+- Round-trip latency calibration tool (adjustment #3 above).
+- Keyboard shortcuts.
+
+## M5 — Backend
+
+- Axum + sqlx/PostgreSQL + S3-compatible storage, per [ADR-0006](adr/0006-backend-stack.md).
+- Auth: local email/password → JWT (OIDC federation explicitly deferred, see ADR-0006).
+- Projects CRUD, autosave/versioning, presigned-upload flow, presets CRUD.
+- OpenAPI via `utoipa`, structured logging via `tracing`, COOP/COEP/CORP headers on the frontend-serving path.
+
+## M6 — Offline export + parity test
+
+- `oxidaw-render` native CLI/library producing WAV/FLAC.
+- Export job flow: submit → Postgres-backed job queue → worker runs `oxidaw-render` → upload to object storage → status/download (sequence diagram in `docs/ARCHITECTURE.md` §7).
+- **Parity test:** same project rendered via the browser (WASM) and via `oxidaw-render` (native) must produce bit-identical (or documented-tolerance) PCM output — this is the payoff of ADR-0001's "one engine, two targets" principle and ADR-0005's shared-decoder decision; if it fails, that's a signal something in those ADRs' assumptions broke, not something to patch around silently.
+
+## M7 — MIDI, synth, drum machine, piano roll, automation
+
+- Web MIDI API input.
+- Subtractive synth: band-limited oscillators (PolyBLEP), ADSR, filter.
+- Sample-based drum machine.
+- Piano roll editor, automation lanes.
+
+## M8 (stretch) — Real-time collaboration via CRDT
+
+- Own ADR before implementation, specifically addressing collaborative undo (flagged as unsolved in [ADR-0007](adr/0007-project-model-undo-crdt-readiness.md)) — not assumed to be "just add `yrs`."
