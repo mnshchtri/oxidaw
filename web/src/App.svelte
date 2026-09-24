@@ -2,7 +2,13 @@
   // M0 skeleton: static layout shell only, no audio engine wired up yet.
   // Real state (transport, tracks, mixer) lands starting M1/M2 — see
   // docs/MILESTONES.md. Uses Svelte 5 runes per docs/adr/0003.
+  import { currentIsolationStatus } from './lib/cross-origin-isolation';
+
   let appName = $state('Oxidaw');
+
+  // Read once: cross-origin isolation is fixed for the lifetime of a document,
+  // so there is nothing to react to. See src/lib/cross-origin-isolation.ts.
+  const isolation = currentIsolationStatus();
 </script>
 
 <div class="app-shell">
@@ -10,6 +16,18 @@
     <strong>{appName}</strong>
     <span class="placeholder">transport controls — M1/M2</span>
   </header>
+
+  <p
+    class="isolation-status"
+    class:ok={isolation.isolated}
+    class:degraded={!isolation.isolated}
+    role="status"
+    data-testid="isolation-status"
+    data-isolated={String(isolation.isolated)}
+  >
+    <span aria-hidden="true">{isolation.isolated ? '●' : '▲'}</span>
+    <span>crossOriginIsolated === {String(isolation.isolated)} — {isolation.message}</span>
+  </p>
 
   <div class="main-area">
     <aside class="track-list placeholder">track list — M2</aside>
@@ -33,8 +51,28 @@
 
   .app-shell {
     display: grid;
-    grid-template-rows: auto 1fr auto;
+    grid-template-rows: auto auto 1fr auto;
     height: 100vh;
+  }
+
+  .isolation-status {
+    display: flex;
+    align-items: baseline;
+    gap: 0.5rem;
+    margin: 0;
+    padding: 0.4rem 1rem;
+    font-size: 0.8rem;
+    border-bottom: 1px solid #333338;
+  }
+
+  .isolation-status.ok {
+    background: #16241a;
+    color: #8fd6a0;
+  }
+
+  .isolation-status.degraded {
+    background: #2a2118;
+    color: #e0b070;
   }
 
   .transport-bar {

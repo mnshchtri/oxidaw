@@ -15,3 +15,52 @@ Svelte 5 + TypeScript + Vite frontend. See [`../docs/ARCHITECTURE.md`](../docs/A
 | `npm run format:check` | Prettier (check only, used in CI)                                |
 | `npm test`             | Vitest unit tests                                                |
 | `npm run e2e`          | Playwright E2E (requires `npx playwright install chromium` once) |
+
+## Running it
+
+```sh
+npm ci
+
+npm run dev                  # dev server on http://localhost:5173
+
+npm run build                # production build into dist/
+npm run preview -- --port 4173   # serve that build on http://localhost:4173
+```
+
+Both `npm run dev` and `npm run preview` are cross-origin isolated (see below),
+so the page behaves the same locally as it will in the real deployment. Open
+either URL and the banner under the transport bar shows the live
+`crossOriginIsolated` value; it should read `true`.
+
+## Cross-origin isolation
+
+`SharedArrayBuffer` — the primary UI ↔ audio-thread transport from M1 on — is
+only exposed to a page served with:
+
+```
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
+```
+
+See [ADR-0002](../docs/adr/0002-main-thread-audio-thread-communication.md) and
+[`ARCHITECTURE.md` §11](../docs/ARCHITECTURE.md). Where the headers come from:
+
+| Path                                | Set by                                                         |
+| ----------------------------------- | -------------------------------------------------------------- |
+| `npm run dev`                       | `server.headers` in `vite.config.ts`                           |
+| `npm run build` + `npm run preview` | `preview.headers` in `vite.config.ts`                          |
+| Production                          | `oxidaw-server` / the ingress — see [`../deploy/`](../deploy/) |
+
+Vite only serves the app in dev and preview, so in production the headers must
+come from whatever fronts `dist/`. A reverse proxy or CDN that strips them
+silently disables `SharedArrayBuffer`.
+
+`src/lib/cross-origin-isolation.ts` is the single place that reads the
+resulting browser state. Its unit tests pin the header names and values to the
+ADR, and `e2e/app-shell.spec.ts` asserts against the _production build_ (via
+`npm run preview`) that the headers are sent and that
+`self.crossOriginIsolated === true` in headless Chrome.
+
+Caveat worth knowing before M2: COEP `require-corp` blocks any cross-origin
+subresource that doesn't send `Cross-Origin-Resource-Policy`, so third-party
+fonts, images, and embeds need handling when they appear.
