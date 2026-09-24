@@ -36,6 +36,7 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci
+      - run: npm run build
       - run: npx playwright install --with-deps chromium
       # Headless Chrome has no real audio output device, and until M1 there's
       # no AudioWorklet running yet at all — this smoke test only asserts the

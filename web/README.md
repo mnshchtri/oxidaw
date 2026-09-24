@@ -4,14 +4,14 @@ Svelte 5 + TypeScript + Vite frontend. See [`../docs/ARCHITECTURE.md`](../docs/A
 
 ## Scripts
 
-| Command | Does |
-|---|---|
-| `npm run dev` | Vite dev server |
-| `npm run build` | Production build |
-| `npm run preview` | Preview a production build |
-| `npm run check` | `svelte-check` + `tsc` typecheck |
-| `npm run lint` | ESLint |
-| `npm run format` | Prettier (write) |
-| `npm run format:check` | Prettier (check only, used in CI) |
-| `npm test` | Vitest unit tests |
-| `npm run e2e` | Playwright E2E (requires `npx playwright install chromium` once) |
+| Command                | Does                                                             |
+| ---------------------- | ---------------------------------------------------------------- |
+| `npm run dev`          | Vite dev server                                                  |
+| `npm run build`        | Production build                                                 |
+| `npm run preview`      | Preview a production build                                       |
+| `npm run check`        | `svelte-check` + `tsc` typecheck                                 |
+| `npm run lint`         | ESLint                                                           |
+| `npm run format`       | Prettier (write)                                                 |
+| `npm run format:check` | Prettier (check only, used in CI)                                |
+| `npm test`             | Vitest unit tests                                                |
+| `npm run e2e`          | Playwright E2E (requires `npx playwright install chromium` once) |
