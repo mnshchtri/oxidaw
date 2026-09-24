@@ -2,6 +2,15 @@ import { svelte } from '@sveltejs/vite-plugin-svelte';
 // vitest/config re-exports vite's defineConfig with the `test` option typed in,
 // so we don't need a separate vitest.config.ts.
 import { defineConfig } from 'vitest/config';
+// Explicit .ts extension: tsconfig.node.json is `module: nodenext`, which
+// rejects extensionless relative imports, and Vite's native config loader
+// warns without one. `allowImportingTsExtensions` covers the TS side.
+import {
+  COEP_HEADER,
+  COEP_VALUE,
+  COOP_HEADER,
+  COOP_VALUE,
+} from './src/lib/cross-origin-isolation.ts';
 
 // Cross-origin isolation headers (ADR-0002, ARCHITECTURE.md §11). Without
 // these the browser withholds `SharedArrayBuffer`, which is the primary
@@ -11,12 +20,12 @@ import { defineConfig } from 'vitest/config';
 // same two headers come from `oxidaw-server` / the ingress (see deploy/), not
 // from Vite — these keep local dev and CI honest about the target environment.
 //
-// Values are duplicated as string literals in
-// src/lib/cross-origin-isolation.ts; a unit test there pins both to the ADR so
-// the two copies cannot drift silently.
+// The values come from src/lib/cross-origin-isolation.ts rather than being
+// restated here, so there is one copy for the app, the probe and the server
+// to share. A unit test there pins those constants to the ADR.
 const crossOriginIsolationHeaders = {
-  'Cross-Origin-Opener-Policy': 'same-origin',
-  'Cross-Origin-Embedder-Policy': 'require-corp',
+  [COOP_HEADER]: COOP_VALUE,
+  [COEP_HEADER]: COEP_VALUE,
 };
 
 // https://vite.dev/config/

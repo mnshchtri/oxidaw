@@ -17,16 +17,25 @@
     <span class="placeholder">transport controls — M1/M2</span>
   </header>
 
+  <!--
+    The `crossOriginIsolated === …` label must print the *raw* browser flag,
+    never the combined verdict: in the flag-true/SharedArrayBuffer-missing case
+    the two disagree, and that is precisely the case this banner exists for.
+    Colour and `data-isolated` follow the combined verdict, which is what
+    decides whether the transport works.
+  -->
   <p
     class="isolation-status"
-    class:ok={isolation.isolated}
-    class:degraded={!isolation.isolated}
-    role="status"
+    class:ok={isolation.usable}
+    class:degraded={!isolation.usable}
     data-testid="isolation-status"
-    data-isolated={String(isolation.isolated)}
+    data-isolated={String(isolation.usable)}
+    data-cross-origin-isolated={String(isolation.crossOriginIsolated)}
   >
-    <span aria-hidden="true">{isolation.isolated ? '●' : '▲'}</span>
-    <span>crossOriginIsolated === {String(isolation.isolated)} — {isolation.message}</span>
+    <span aria-hidden="true">{isolation.usable ? '●' : '▲'}</span>
+    <span
+      >crossOriginIsolated === {String(isolation.crossOriginIsolated)} — {isolation.message}</span
+    >
   </p>
 
   <div class="main-area">

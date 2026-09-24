@@ -22,10 +22,20 @@ export interface IsolationScope {
 }
 
 export interface IsolationStatus {
-  /** `self.crossOriginIsolated` — the authoritative signal. */
-  isolated: boolean;
+  /**
+   * `self.crossOriginIsolated`, reported verbatim. This is what the browser
+   * claims; it is not on its own enough to use the transport — see `usable`.
+   */
+  crossOriginIsolated: boolean;
   /** Whether the `SharedArrayBuffer` constructor is actually exposed. */
   sharedArrayBuffer: boolean;
+  /**
+   * The combined verdict: the flag is set *and* the constructor is there, so
+   * the ring-buffer transport will actually work. Deliberately not named
+   * `isolated` — it is not the browser flag, and conflating the two produced a
+   * banner that contradicted itself in the mismatch case.
+   */
+  usable: boolean;
   /** Message for the UI. */
   message: string;
 }
@@ -33,28 +43,30 @@ export interface IsolationStatus {
 /**
  * Describe the cross-origin isolation state of `scope`.
  *
- * Isolation is reported only when `crossOriginIsolated` is `true` *and*
- * `SharedArrayBuffer` is exposed: browsers gate the constructor on the same
- * headers, so a mismatch means something upstream (proxy, CDN, embedding
+ * The transport is reported usable only when `crossOriginIsolated` is `true`
+ * *and* `SharedArrayBuffer` is exposed: browsers gate the constructor on the
+ * same headers, so a mismatch means something upstream (proxy, CDN, embedding
  * context) stripped or rewrote them, and we would rather say so than let the
  * ring-buffer transport fail later at M1.
  */
 export function describeIsolation(scope: IsolationScope): IsolationStatus {
-  const isolated = scope.crossOriginIsolated === true;
+  const crossOriginIsolated = scope.crossOriginIsolated === true;
   const sharedArrayBuffer = typeof scope.SharedArrayBuffer === 'function';
 
-  if (isolated && sharedArrayBuffer) {
+  if (crossOriginIsolated && sharedArrayBuffer) {
     return {
-      isolated: true,
+      crossOriginIsolated: true,
       sharedArrayBuffer: true,
+      usable: true,
       message: 'Cross-origin isolated — SharedArrayBuffer transport available.',
     };
   }
 
-  if (isolated) {
+  if (crossOriginIsolated) {
     return {
-      isolated: false,
+      crossOriginIsolated: true,
       sharedArrayBuffer: false,
+      usable: false,
       message:
         'crossOriginIsolated is true but SharedArrayBuffer is missing — this browser or ' +
         'environment does not expose it. Falling back to the MessagePort transport (ADR-0002).',
@@ -62,8 +74,9 @@ export function describeIsolation(scope: IsolationScope): IsolationStatus {
   }
 
   return {
-    isolated: false,
+    crossOriginIsolated: false,
     sharedArrayBuffer,
+    usable: false,
     message:
       `Not cross-origin isolated. Serve this page with "${COOP_HEADER}: ${COOP_VALUE}" and ` +
       `"${COEP_HEADER}: ${COEP_VALUE}". Until then the MessagePort fallback applies: ` +
@@ -71,7 +84,7 @@ export function describeIsolation(scope: IsolationScope): IsolationStatus {
   };
 }
 
-/** Describe the real page, guarding against non-browser (SSR/node) scopes. */
+/** Describe the real page. */
 export function currentIsolationStatus(): IsolationStatus {
-  return describeIsolation(typeof globalThis === 'undefined' ? {} : (globalThis as IsolationScope));
+  return describeIsolation(globalThis as IsolationScope);
 }

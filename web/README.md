@@ -55,9 +55,18 @@ Vite only serves the app in dev and preview, so in production the headers must
 come from whatever fronts `dist/`. A reverse proxy or CDN that strips them
 silently disables `SharedArrayBuffer`.
 
+> **The production row is not live yet.** `oxidaw-server`'s header middleware
+> lands at M5, and the ingress copy is an nginx `configuration-snippet`
+> annotation, which ingress-nginx ignores by default from v1.9 on. A green E2E
+> run proves dev and CI only — it is not evidence that a deployment is
+> isolated. Tracked separately; don't read this table as a guarantee until it
+> closes.
+
 `src/lib/cross-origin-isolation.ts` is the single place that reads the
-resulting browser state. Its unit tests pin the header names and values to the
-ADR, and `e2e/app-shell.spec.ts` asserts against the _production build_ (via
+resulting browser state, and `vite.config.ts` imports the header constants from
+it rather than restating them, so dev, preview and the probe cannot drift. Its
+unit tests pin the header names and values to the ADR, and
+`e2e/app-shell.spec.ts` asserts against the _production build_ (via
 `npm run preview`) that the headers are sent and that
 `self.crossOriginIsolated === true` in headless Chrome.
 

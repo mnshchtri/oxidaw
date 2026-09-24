@@ -13,6 +13,10 @@ test('app shell loads', async ({ page }) => {
 
 test('production build serves the cross-origin isolation headers', async ({ page }) => {
   const response = await page.goto('/');
+
+  // Assert before dereferencing: a navigation that never produced a response
+  // should fail here, not as a TypeError on the next line.
+  expect(response, 'navigation produced no response').not.toBeNull();
   const headers = response!.headers();
 
   expect(headers['cross-origin-opener-policy']).toBe('same-origin');
@@ -31,5 +35,6 @@ test('the page is cross-origin isolated', async ({ page }) => {
   const status = page.getByTestId('isolation-status');
   await expect(status).toBeVisible();
   await expect(status).toHaveAttribute('data-isolated', 'true');
+  await expect(status).toHaveAttribute('data-cross-origin-isolated', 'true');
   await expect(status).toContainText('crossOriginIsolated === true');
 });
