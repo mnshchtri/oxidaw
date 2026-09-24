@@ -28,14 +28,17 @@ COPY crates/ crates/
 RUN cargo build --release -p oxidaw-server
 
 # ---- Stage 3: minimal runtime ----
-FROM debian:bookworm-slim AS runtime
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates \
-    && rm -rf /var/lib/apt/lists/* \
-    && useradd --system --create-home --shell /usr/sbin/nologin oxidaw
+# distroless/cc-debian12 ships glibc + libgcc + ca-certificates but no shell,
+# package manager, or general-purpose Debian userland (no perl/ncurses/util-linux)
+# — the Trivy CVEs those packages carry don't apply because the packages
+# aren't in the image, not because they've been patched. Trade-off: no shell,
+# so `docker exec -it` debugging is out; use `kubectl debug`/ephemeral
+# containers instead. Ships its own non-root "nonroot" user (UID 65532).
+FROM gcr.io/distroless/cc-debian12 AS runtime
 WORKDIR /app
 COPY --from=rust-builder /workspace/target/release/oxidaw-server ./oxidaw-server
 COPY --from=web-builder /web/dist ./web/dist
-USER oxidaw
+USER nonroot
 EXPOSE 8080
 ENV RUST_LOG=info
 ENTRYPOINT ["./oxidaw-server"]
