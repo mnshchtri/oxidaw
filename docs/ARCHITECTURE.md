@@ -9,7 +9,72 @@ Status: M0 draft. This document describes the target architecture; most of it do
 3. **Ownership split:** the **main thread owns the project model** (the `serde`-serializable source of truth — see [ADR-0007](adr/0007-project-model-undo-crdt-readiness.md)); the **audio thread owns render state** (the live DSP graph, smoothed parameter values, playhead). The UI never mutates render state directly — it sends commands through the ring buffer (ADR-0002), and the engine is the only thing that applies them, at a block boundary, in engine-defined order.
 4. **Real-time-safety is tested, not just hoped for.** Native tests run under a debug-build allocation guard (`assert_no_alloc` or equivalent) around every call to the render path, so an accidental allocation in `process()` fails CI instead of shipping as an intermittent glitch.
 
-## 2. Workspace layout
+## 2. Product overview: user journey
+
+This is what using Oxidaw looks like from the outside — no threads, no WASM, just the workflow. Everything below this section describes how it's built to support this journey.
+
+```mermaid
+flowchart TD
+    A["Open Oxidaw in your browser"] --> B["Start a new project or open a saved one"]
+    B --> C["Import audio files\n(drag and drop)"]
+    C --> D["Arrange clips on the timeline"]
+    D --> E["Record your own audio\n(mic input)"]
+    D --> F["Add effects: EQ,\ncompression, reverb, delay..."]
+    E --> G["Play it all back,\nwatch levels move in real time"]
+    F --> G
+    G --> H{"Happy with the mix?"}
+    H -- "No, keep editing" --> D
+    H -- "Yes" --> I["Click Export"]
+    I --> J["Download finished\nWAV / FLAC file"]
+    B -.->|"auto-saved as you work"| K[("Your account")]
+```
+
+## 3. System view (client, backend, data, infra)
+
+The system end to end, one level above the browser-internals detail in §5. This is the view for anyone reasoning about deployment, scaling, or how a request crosses process/service boundaries — not just what runs on the audio thread.
+
+```mermaid
+flowchart TB
+    subgraph Client["Browser (Client)"]
+        UI["Svelte 5 UI\n(project model + undo stack)"]
+        Worker["Web Worker\nsymphonia decode + peak gen"]
+        Worklet["AudioWorklet (realtime)\noxidaw-engine + oxidaw-dsp\ncompiled to wasm32"]
+        SAB[("SharedArrayBuffer\ncommand + telemetry rings")]
+    end
+
+    subgraph Backend["oxidaw-server (Axum, Rust)"]
+        API["REST API\n(OpenAPI via utoipa)"]
+        AuthMod["Auth (JWT)"]
+        JobWorker["Export job worker (Tokio)\nruns oxidaw-render (native)"]
+    end
+
+    subgraph Data["Data layer"]
+        PG[("PostgreSQL\nprojects, users, render_jobs")]
+        S3[("S3-compatible storage\naudio uploads + exports")]
+    end
+
+    subgraph Infra["Deploy: k3s/k8s via Helm"]
+        Ingress["Ingress\n(COOP/COEP headers)"]
+    end
+
+    UI <--> SAB
+    SAB <--> Worklet
+    UI --> Worker
+    Worker -->|"PCM + peaks"| Worklet
+    UI -->|"HTTPS/JSON"| API
+    API --> AuthMod
+    API <--> PG
+    API -->|"presigned URLs"| S3
+    API --> JobWorker
+    JobWorker --> PG
+    JobWorker -->|"same engine code,\nnative target"| S3
+    Ingress --> API
+    Ingress --> UI
+```
+
+The `Client` subgraph here is the same territory §5's thread/process diagram zooms into — this view exists to show how it fits alongside the backend, data layer, and Helm-deployed ingress, which §5 omits by design.
+
+## 4. Workspace layout
 
 ```
 oxidaw/
@@ -33,7 +98,7 @@ oxidaw/
 
 Crate dependency direction: `oxidaw-dsp` has no dependency on any other workspace crate. `oxidaw-engine` depends on `oxidaw-dsp`. `oxidaw-project` depends on neither (pure data + migrations + undo). `oxidaw-wasm` and `oxidaw-render` both depend on `oxidaw-engine` + `oxidaw-project` and are the two "targets" referred to by principle #1. `oxidaw-server` depends on `oxidaw-project` (to validate/store project JSON) and `oxidaw-render` (to run exports) but never on `oxidaw-wasm`.
 
-## 3. Thread/process model (browser)
+## 5. Thread/process model (browser)
 
 ```mermaid
 flowchart LR
@@ -63,7 +128,7 @@ flowchart LR
     Engine -- "PCM out" --> Speakers(("Audio output"))
 ```
 
-## 4. Sequence: Play / Stop
+## 6. Sequence: Play / Stop
 
 ```mermaid
 sequenceDiagram
@@ -91,7 +156,7 @@ sequenceDiagram
     Engine->>Engine: apply Stop, output silence
 ```
 
-## 5. Sequence: Recording
+## 7. Sequence: Recording
 
 ```mermaid
 sequenceDiagram
@@ -117,7 +182,7 @@ sequenceDiagram
     UI->>UI: apply input-monitoring latency compensation,\ncreate a new Clip in oxidaw-project, push Command\nonto the undo stack
 ```
 
-## 6. Sequence: Adding an effect
+## 8. Sequence: Adding an effect
 
 ```mermaid
 sequenceDiagram
@@ -141,7 +206,7 @@ sequenceDiagram
     Engine->>Engine: apply with per-sample smoothing toward target value
 ```
 
-## 7. Sequence: Export (offline render)
+## 9. Sequence: Export (offline render)
 
 ```mermaid
 sequenceDiagram
@@ -172,7 +237,7 @@ sequenceDiagram
     API-->>UI: presigned S3 URL
 ```
 
-## 8. Shared-memory layout (ADR-0001 / ADR-0002)
+## 10. Shared-memory layout (ADR-0001 / ADR-0002)
 
 The `SharedArrayBuffer`-backed WASM linear memory holds three regions, sizes and offsets defined once in Rust (`#[repr(C)]` structs) and mirrored by hand in a TypeScript layout constant — both sides have a unit test asserting struct size/offset (see ADR-0001/0002 consequences). Exact byte layout is finalized at M1 alongside the "hello audio" spike; this section will be filled in with the concrete struct definitions once M1 lands.
 
@@ -180,7 +245,7 @@ The `SharedArrayBuffer`-backed WASM linear memory holds three regions, sizes and
 - **Telemetry ring** (engine → UI): latest-value-wins meters + playhead, written once per block.
 - **Audio sample memory**: decoded PCM buffers (write-once at decode time, read-only from the audio thread thereafter — no locking needed).
 
-## 9. Cross-origin isolation requirement
+## 11. Cross-origin isolation requirement
 
 `oxidaw-server` serves the frontend with:
 ```
@@ -189,7 +254,7 @@ Cross-Origin-Embedder-Policy: require-corp
 ```
 This unlocks `SharedArrayBuffer` (ADR-0002) and unthrottled `performance.now()`, both required for the primary low-latency transport. CI includes an E2E check (headless Chrome) asserting `self.crossOriginIsolated === true`. The `MessagePort` fallback (ADR-0002) exists for deployments that can't set these headers (e.g. certain embedded contexts), with a documented degraded-mode UI notice.
 
-## 10. What's not decided yet
+## 12. What's not decided yet
 
 - Exact shared-memory struct layout (byte-level) — finalized at M1.
 - Reverb algorithm choice (Freeverb vs. FDN) — to be decided and documented in `docs/dsp/reverb.md` at M3, per the brief's request to "pick and justify."

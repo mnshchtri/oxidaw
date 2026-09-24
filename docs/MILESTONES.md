@@ -45,7 +45,7 @@ None of these change milestone boundaries or ordering — they're scoping clarif
 - Rust → WASM sine oscillator running inside a real `AudioWorkletProcessor`, per [ADR-0001](adr/0001-audio-runtime-wasm-audioworklet.md) (raw ABI, module handed via `processorOptions`).
 - `SharedArrayBuffer` command ring controlling frequency/gain live from a UI slider, per [ADR-0002](adr/0002-main-thread-audio-thread-communication.md).
 - The `MessagePort` fallback path built and tested (not deferred) so the transport abstraction is proven end-to-end before M2 builds on it.
-- Finalize the exact shared-memory struct layout (byte-level), documented in `docs/ARCHITECTURE.md` §8.
+- Finalize the exact shared-memory struct layout (byte-level), documented in `docs/ARCHITECTURE.md` §10.
 - Measure and report round-trip latency (UI slider move → audible change) across Chrome, Firefox, Safari.
 - CI's Playwright smoke test (point 4 above) stood up here, since this is the first milestone with real audio to assert against.
 
@@ -82,7 +82,7 @@ None of these change milestone boundaries or ordering — they're scoping clarif
 ## M6 — Offline export + parity test
 
 - `oxidaw-render` native CLI/library producing WAV/FLAC.
-- Export job flow: submit → Postgres-backed job queue → worker runs `oxidaw-render` → upload to object storage → status/download (sequence diagram in `docs/ARCHITECTURE.md` §7).
+- Export job flow: submit → Postgres-backed job queue → worker runs `oxidaw-render` → upload to object storage → status/download (sequence diagram in `docs/ARCHITECTURE.md` §9).
 - **Parity test:** same project rendered via the browser (WASM) and via `oxidaw-render` (native) must produce bit-identical (or documented-tolerance) PCM output — this is the payoff of ADR-0001's "one engine, two targets" principle and ADR-0005's shared-decoder decision; if it fails, that's a signal something in those ADRs' assumptions broke, not something to patch around silently.
 
 ## M7 — MIDI, synth, drum machine, piano roll, automation
