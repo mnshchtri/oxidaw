@@ -6,6 +6,7 @@ Status legend: ✅ done · 🔄 in progress · ⬜ not started
 |---|---|
 | M0 — Research + ADRs + ARCHITECTURE.md + repo skeleton + CI | ✅ done |
 | M1 — Hello audio (WASM sine wave in AudioWorklet, SAB command queue, latency report) | ⬜ |
+| S — Project hub + DAW sessions ([ADR-0008](adr/0008-project-sessions-local-persistence.md)), phase 1 | 🔄 |
 | M2 — Engine core: transport, tempo, tracks, mixer, metering | ⬜ |
 | M3 — DSP effects + preset system + effects rack UI | ⬜ |
 | M4 — Timeline editing, undo/redo, recording | ⬜ |
@@ -91,6 +92,53 @@ equivalent in M1:
   MessagePort path the real engine too (which only needs private,
   non-shared memory — see the ABI doc) is future work, not required for M1.
 
+## S — Project hub + DAW sessions
+
+Requested after the M1 review: opening Oxidaw should land on a project
+list; creating a project opens an empty session where tracks of any kind
+can be added and edited. Decisions are in
+[ADR-0008](adr/0008-project-sessions-local-persistence.md). This is a
+cross-cutting slice, not a replacement for M2–M7: it builds the project and
+session *shell*, and later milestones fill it with sound.
+
+**Phase 1 (this change): the session shell, no track audio**
+
+- [x] Schema v1 project document owned by `oxidaw-project` (Rust), mirrored
+  in `web/src/lib/project/model.ts`, pinned by one golden JSON fixture
+  tested on both sides.
+- [x] Local persistence: IndexedDB, autosave (400 ms debounce, flush on
+  close/`pagehide`), `navigator.storage.persist()` on first create.
+- [x] Hash routes: `#/` hub, `#/project/<id>` session.
+- [x] Hub: list, create (name, tempo, time signature, sample rate), delete
+  with an inline confirmation.
+- [x] Session: add Voice/Audio, Instrument and Drum Machine tracks; rename,
+  recolor, mute, solo, volume, pan, delete; project rename, tempo, time
+  signature; mixer panel; bar/beat ruler; playhead and bars.beats timecode
+  from engine telemetry; Play/Pause; the M1 panel as an "Engine" drawer.
+- [x] Undo/redo for every edit (buttons, Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z,
+  Ctrl+Y); continuous gestures such as a fader drag coalesce into one step.
+- [x] Engine starts stopped; the playhead advances only while playing.
+- [x] Removed the M0 visual mock (`lib/daw/*`, `mock-data.ts`) and the
+  unused SAB WASM stub.
+
+**What phase 1 deliberately does not do:** tracks make no sound yet —
+Play runs the transport silently. Mute/solo/volume/pan are stored and
+shown (mute/solo dim the affected lanes) but not yet applied to audio,
+because the engine has no per-track graph until M2. There are no level
+meters, because showing fake ones would be misleading. There is no
+return-to-start: that needs a seek command, which the frozen §10 ABI
+doesn't have (M2 adds it).
+
+**Next phases** (each folds into the milestone that owns the engine work):
+
+1. Audio tracks (M2): file import + `symphonia` decode, audio in OPFS,
+   clips on lanes, multitrack playback, per-track gain/pan/mute/solo in
+   the engine, meters, seek/return-to-start.
+2. Editing and recording (M4): move/trim/split clips, snap, loop,
+   recording into audio tracks, latency calibration.
+3. Instrument and drum tracks (M7): Web MIDI input, synth, drum machine
+   step sequencer, piano roll, automation.
+
 ## M2 — Engine core
 
 - Transport (play/stop/seek), tempo map, sample-accurate scheduling within a block.
@@ -109,10 +157,10 @@ equivalent in M1:
 ## M4 — Timeline editing, undo/redo, recording
 
 - Move/trim/split/duplicate clips, snap to grid, fades, loop region.
-- Undo/redo on the [ADR-0007](adr/0007-project-model-undo-crdt-readiness.md) command stack.
+- Undo/redo for clip edits, on the history built in the S phase above ([ADR-0008](adr/0008-project-sessions-local-persistence.md), which supersedes ADR-0007's stack location).
 - Recording: `getUserMedia` with echo cancellation/noise suppression/AGC explicitly disabled, input monitoring, latency compensation.
 - Round-trip latency calibration tool (adjustment #3 above).
-- Keyboard shortcuts.
+- Keyboard shortcuts for editing (undo/redo and Space for play/pause already exist).
 
 ## M5 — Backend
 

@@ -6,7 +6,7 @@ Status: M0 draft. This document describes the target architecture; most of it do
 
 1. **One engine, two targets.** `oxidaw-engine` + `oxidaw-dsp` compile unmodified to `wasm32-unknown-unknown` (browser playback, inside an AudioWorklet) and to native (server-side offline render via `oxidaw-render`). The same code produces the same audio in both places — verified by a parity test at M6 (see [ADR-0005](adr/0005-audio-decoding.md) for why the decoder is also shared, which is what makes this achievable).
 2. **The audio thread is sacred.** Inside `process()`: no heap allocation, no locks, no panics, no I/O, no logging. All buffers preallocated. Denormals flushed to zero. Every user-facing parameter is smoothed (no zipper noise). Commands from the UI are applied at sample-accurate offsets within a block, not "whenever convenient."
-3. **Ownership split:** the **main thread owns the project model** (the `serde`-serializable source of truth — see [ADR-0007](adr/0007-project-model-undo-crdt-readiness.md)); the **audio thread owns render state** (the live DSP graph, smoothed parameter values, playhead). The UI never mutates render state directly — it sends commands through the ring buffer (ADR-0002), and the engine is the only thing that applies them, at a block boundary, in engine-defined order.
+3. **Ownership split:** the **main thread owns the project model** (the `serde`-serializable source of truth — see [ADR-0007](adr/0007-project-model-undo-crdt-readiness.md); per [ADR-0008](adr/0008-project-sessions-local-persistence.md) the live model and undo history are TypeScript, and `oxidaw-project` owns the document format); the **audio thread owns render state** (the live DSP graph, smoothed parameter values, playhead). The UI never mutates render state directly — it sends commands through the ring buffer (ADR-0002), and the engine is the only thing that applies them, at a block boundary, in engine-defined order.
 4. **Real-time-safety is tested, not just hoped for.** Native tests run under a debug-build allocation guard (`assert_no_alloc` or equivalent) around every call to the render path, so an accidental allocation in `process()` fails CI instead of shipping as an intermittent glitch.
 
 ## 2. Product overview: user journey
@@ -83,8 +83,8 @@ oxidaw/
                        # no_std-friendly, zero allocation in process().
     oxidaw-engine/    # audio graph, tracks, buses, mixer, transport, tempo map,
                        # sample-accurate scheduling. Owns render state.
-    oxidaw-project/   # serde project model + versioned schema/migrations + undo stack.
-                       # Owned by the main thread.
+    oxidaw-project/   # serde project document: versioned schema, validation, migrations.
+                       # The format's owner; the live model + undo are TS (ADR-0008).
     oxidaw-wasm/       # WASM bindings: raw extern "C" realtime ABI for the AudioWorklet
                        # (ADR-0001), plus a separate wasm-bindgen-based non-realtime
                        # surface (decode, peak generation) for use in a plain Worker.
@@ -96,7 +96,7 @@ oxidaw/
   docs/               # this file, ADRs, DSP notes.
 ```
 
-Crate dependency direction: `oxidaw-dsp` has no dependency on any other workspace crate. `oxidaw-engine` depends on `oxidaw-dsp`. `oxidaw-project` depends on neither (pure data + migrations + undo). `oxidaw-wasm` and `oxidaw-render` both depend on `oxidaw-engine` + `oxidaw-project` and are the two "targets" referred to by principle #1. `oxidaw-server` depends on `oxidaw-project` (to validate/store project JSON) and `oxidaw-render` (to run exports) but never on `oxidaw-wasm`.
+Crate dependency direction: `oxidaw-dsp` has no dependency on any other workspace crate. `oxidaw-engine` depends on `oxidaw-dsp`. `oxidaw-project` depends on neither (pure data + validation + migrations). `oxidaw-wasm` and `oxidaw-render` both depend on `oxidaw-engine` + `oxidaw-project` and are the two "targets" referred to by principle #1. `oxidaw-server` depends on `oxidaw-project` (to validate/store project JSON) and `oxidaw-render` (to run exports) but never on `oxidaw-wasm`.
 
 ## 5. Thread/process model (browser)
 
@@ -104,8 +104,8 @@ Crate dependency direction: `oxidaw-dsp` has no dependency on any other workspac
 flowchart LR
     subgraph MainThread["Main thread (UI)"]
         Svelte["Svelte 5 UI"]
-        ProjectModel["oxidaw-project\n(source of truth)"]
-        UndoStack["Undo/redo command stack"]
+        ProjectModel["Project model (TS)\n(source of truth; schema\nowned by oxidaw-project)"]
+        UndoStack["Undo/redo history (TS)"]
         Loader["WASM loader\n(fetch + compile Module)"]
     end
     subgraph DecodeWorker["Web Worker (non-realtime)"]
@@ -379,7 +379,7 @@ Bounded by `capacity` iterations per block, no allocation, no logging.
 | Bit | Name | Meaning |
 |---|---|---|
 | `0x1` | `ENGINE_READY` | `oxidaw_init` completed |
-| `0x2` | `PLAYING` | transport is running |
+| `0x2` | `PLAYING` | transport is running (the engine starts stopped; the playhead advances only while this is set) |
 | `0x4` | `COMMAND_RING_OVERFLOW_SEEN` | a producer-side drop has been observed at least once |
 | `0x8` | `OUTPUT_CLIPPED` | `abs(sample) >= 1.0` somewhere in the most recent block |
 
