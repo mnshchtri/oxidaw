@@ -39,10 +39,16 @@ import type { TelemetrySnapshot } from './telemetry';
 // layout.ts directly. (Left out of the public API of this module.)
 void _dbToLinear;
 
-/** The subset of `MessagePort`/`AudioWorkletNode.port` this transport needs — narrowed so it's mockable in unit tests without a real worklet. */
+/**
+ * The subset of `MessagePort`/`AudioWorkletNode.port` this transport
+ * needs — narrowed so it's mockable in unit tests without a real worklet.
+ * The setter's parameter is typed as the real DOM `MessageEvent` (rather
+ * than a narrower `{ data: unknown }`) purely so a genuine `MessagePort` is
+ * structurally assignable here — this code only ever reads `.data` off it.
+ */
 export interface PortLike {
   postMessage(message: unknown): void;
-  set onmessage(handler: ((event: { data: unknown }) => void) | null);
+  set onmessage(handler: ((event: MessageEvent) => void) | null);
 }
 
 interface PendingCommand {

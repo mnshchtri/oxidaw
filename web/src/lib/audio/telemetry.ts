@@ -53,7 +53,11 @@ const STALE_SNAPSHOT: TelemetrySnapshot = {
  * Reads the §10.6 telemetry block out of the shared control block.
  *
  * `controlBlock` must be a view whose byte 0 is the control block base
- * (`oxidaw_shm_ptr()`), backed by a `SharedArrayBuffer`.
+ * (`oxidaw_shm_ptr()`). Normally a `SharedArrayBuffer` (`SabTransport`).
+ * Also accepts a plain `ArrayBuffer` — `Atomics` is defined on non-shared
+ * buffers too (ES2021+) — which lets `oxidaw-processor.ts` reuse this class
+ * to read its own private telemetry block in MessagePort-fallback mode,
+ * before relaying a throttled snapshot out over the port.
  */
 export class TelemetryReader {
   private readonly i32: Int32Array;
@@ -63,7 +67,7 @@ export class TelemetryReader {
 
   private previous: TelemetrySnapshot = STALE_SNAPSHOT;
 
-  constructor(controlBlock: SharedArrayBuffer, byteOffset = 0) {
+  constructor(controlBlock: SharedArrayBuffer | ArrayBuffer, byteOffset = 0) {
     this.i32 = new Int32Array(controlBlock, byteOffset);
     this.u32 = new Uint32Array(controlBlock, byteOffset);
     this.f32 = new Float32Array(controlBlock, byteOffset);

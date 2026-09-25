@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { CommandTag } from './layout';
 import { MessagePortTransport, type PortLike } from './message-port-transport';
+import { SILENT_TELEMETRY } from './transport';
 
 /** A fake port that records every posted message and lets the test drive `onmessage` manually. */
 function createFakePort(): PortLike & { posted: unknown[]; emit: (data: unknown) => void } {
@@ -150,6 +151,8 @@ describe('MessagePortTransport', () => {
     expect(() => port.emit({ type: 'something-else', foo: 'bar' })).not.toThrow();
     expect(() => port.emit(null)).not.toThrow();
     expect(() => port.emit(42)).not.toThrow();
+    // An unrecognised message must not have mutated telemetry either.
+    expect(transport.getTelemetry()).toBe(SILENT_TELEMETRY);
   });
 
   it('close() disconnects the node and closes the audio context when provided', async () => {

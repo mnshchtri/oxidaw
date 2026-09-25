@@ -42,8 +42,18 @@ export class CommandRingProducer {
   private readonly u32: Uint32Array;
   private readonly f32: Float32Array;
 
-  /** `controlBlock` must be a view whose byte 0 is the start of the control block (i.e. `oxidaw_shm_ptr()`), backed by a `SharedArrayBuffer`. */
-  constructor(controlBlock: SharedArrayBuffer, byteOffset = 0) {
+  /**
+   * `controlBlock` must be a view whose byte 0 is the start of the control
+   * block (i.e. `oxidaw_shm_ptr()`). Normally a `SharedArrayBuffer` (the
+   * `SabTransport` path). Also accepts a plain `ArrayBuffer` — `Atomics`
+   * operations are defined on non-shared buffers too (ES2021+) — which is
+   * what lets `oxidaw-processor.ts` reuse this exact class *inside* the
+   * worklet in MessagePort-fallback mode: there it is relaying
+   * postMessage-delivered commands into its own private (non-shared) memory
+   * as a same-thread producer, ahead of its own `oxidaw_process` consuming
+   * them via the identical §10.5 protocol.
+   */
+  constructor(controlBlock: SharedArrayBuffer | ArrayBuffer, byteOffset = 0) {
     // Int32Array for Atomics (which requires an Int32Array/BigInt64Array
     // view — Atomics has no unsigned view; we treat the bit pattern as
     // unsigned via `>>> 0` at every read, per §10.4's "never compare the
@@ -75,7 +85,9 @@ export class CommandRingProducer {
     if (((w - r) >>> 0) >= OXIDAW_COMMAND_CAPACITY) {
       Atomics.add(this.i32, this.droppedCountWord, 1);
       if (import.meta.env?.DEV) {
-        // eslint-disable-next-line no-console -- dev-only overflow signal, per ADR-0002's "surfaced via console.warn in dev builds only".
+        // dev-only overflow signal, per ADR-0002's "surfaced via console.warn
+        // in dev builds only" — `no-console` isn't enabled by this repo's
+        // eslint config, so no disable directive is needed here.
         console.warn(
           `[oxidaw] command ring full — dropped tag=${command.tag} target=${command.targetId}. ` +
             'This indicates the engine has stalled under normal use (ADR-0002).',
