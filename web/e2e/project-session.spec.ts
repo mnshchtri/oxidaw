@@ -67,9 +67,18 @@ test('play advances the session timecode, pause holds it', async ({ page }) => {
   await expect(timecode).not.toContainText('0:00.000', { timeout: 15_000 });
 
   await page.getByTestId('session-play-button').click();
-  const held = await timecode.textContent();
-  await page.waitForTimeout(300);
-  await expect(timecode).toHaveText(held!);
+  await expect(page.getByTestId('session-play-button')).toHaveAttribute('aria-label', 'Play');
+  // Stop lands at the engine's next block, and the readout lags a frame
+  // behind that, so the timecode may tick briefly after the click. Wait
+  // for it to settle, then check that it stays settled.
+  let held = '';
+  await expect(async () => {
+    held = (await timecode.textContent()) ?? '';
+    await page.waitForTimeout(150);
+    expect(await timecode.textContent()).toBe(held);
+  }).toPass({ timeout: 5_000 });
+  await page.waitForTimeout(500);
+  await expect(timecode).toHaveText(held);
 });
 
 test('deleting a project from the hub asks first', async ({ page }) => {
