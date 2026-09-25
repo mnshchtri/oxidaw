@@ -364,8 +364,9 @@
     color: var(--dw-accent);
   }
 
+  /* Above the tempo header too: the Add track menu opens down over it. */
   .corner {
-    z-index: 5;
+    z-index: 6;
     display: flex;
     align-items: center;
     padding: 0 0.4rem;
