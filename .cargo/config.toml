@@ -19,18 +19,32 @@
 # The fix (confirmed working, see docs/dsp/wasm-abi.md) is to rebuild `core`
 # from source with the same target features via `-Z build-std`, which is a
 # nightly-only Cargo flag. This is exactly the "nightly-adjacent build
-# config" ADR-0001 anticipated. Concretely, `oxidaw-wasm` and everything it
-# depends on for this target (`oxidaw-engine`, `oxidaw-dsp`) are `no_std`
-# (see each crate's `#![cfg_attr(not(test), no_std)]`), so `-Z
-# build-std=core,panic_abort` is enough — no `alloc`/`std` needed, which
-# also enforces "zero heap allocation" at the type-system level for this
-# build.
+# config" ADR-0001 anticipated. Concretely, `oxidaw-engine`/`oxidaw-dsp` are
+# `no_std` unconditionally (see each crate's
+# `#![cfg_attr(not(test), no_std)]` — they're pure `rlib`s so this costs
+# nothing on native targets either), and `oxidaw-wasm` is `no_std` only when
+# `target_arch = "wasm32"` (it's also a native `cdylib` for plain `cargo
+# build`/`cargo test`, which stays a normal `std` build — see that crate's
+# `lib.rs` doc for why). So `-Z build-std=core,panic_abort` is enough for
+# the wasm32 build — no `alloc`/`std` needed there, which also enforces
+# "zero heap allocation" at the type-system level for that target.
 #
-# Required invocation (documented in docs/dsp/wasm-abi.md and CI):
+# Required invocation (verified working; documented in docs/dsp/wasm-abi.md
+# and CI). Uses the workspace's `wasm-release` profile (see the root
+# Cargo.toml — `panic = "abort"`, `inherits = "release"`) rather than the
+# plain `--release` flag, since Cargo doesn't allow a workspace member to
+# override `[profile.release]` for itself alone:
 #
 #   rustup toolchain install nightly --component rust-src
-#   cargo +nightly build --target wasm32-unknown-unknown --release \
-#       -p oxidaw-wasm -Z build-std=core,panic_abort
+#   cargo +nightly build --target wasm32-unknown-unknown \
+#       --profile wasm-release -p oxidaw-wasm -Z build-std=core,panic_abort
+#
+# Note: `-Z build-std=core,panic_abort` already forces `-C panic=abort` for
+# everything it rebuilds (you cannot link `core`/`panic_abort` against
+# panic=unwind code), so `wasm-release`'s own `panic = "abort"` is a
+# belt-and-suspenders restatement of that, not doing independent work here
+# — kept for clarity and in case a future crate joins this build that `-Z
+# build-std` doesn't touch.
 #
 # The RUSTFLAGS below apply automatically to any build targeting
 # wasm32-unknown-unknown (stable or nightly); the `-Z build-std` part still
