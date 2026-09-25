@@ -393,9 +393,19 @@ mod tests {
             let out_ptr = oxidaw_audio_out_ptr();
             assert!(!out_ptr.is_null());
 
-            // First blocks: defaults (440Hz/0.2 gain, smoothed from 0) should
-            // eventually produce non-silent output; a handful of blocks is
-            // enough for the 5ms smoother to leave the immediate vicinity of 0.
+            // The engine starts stopped, so the first block is silent...
+            oxidaw_process(core::ptr::null(), out_ptr, MAX_FRAMES_PER_BLOCK);
+            let out = core::slice::from_raw_parts(out_ptr, AUDIO_BUFFER_LEN);
+            assert!(
+                out.iter().all(|&s| s == 0.0),
+                "expected silence before play"
+            );
+
+            // ...and after a transport-play command through the real ring,
+            // the defaults (440Hz/0.2 gain) produce non-silent output.
+            // SAFETY: same static control block oxidaw_init already validated.
+            let view = ShmView::new(shm_ptr);
+            test_push_command(view, CMD_TRANSPORT_PLAY, 0, 0.0, 0);
             for _ in 0..8 {
                 oxidaw_process(core::ptr::null(), out_ptr, MAX_FRAMES_PER_BLOCK);
             }
@@ -409,8 +419,6 @@ mod tests {
             // Command dispatch: push a CMD_SET_GAIN=0 through the real ring
             // (not a direct Engine call) to prove oxidaw_process actually
             // drains commands from the control block it was handed.
-            // SAFETY: same static control block oxidaw_init already validated.
-            let view = ShmView::new(shm_ptr);
             test_push_command(view, CMD_SET_GAIN, 0, 0.0, 0);
             for _ in 0..300 {
                 oxidaw_process(core::ptr::null(), out_ptr, MAX_FRAMES_PER_BLOCK);

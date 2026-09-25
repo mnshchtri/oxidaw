@@ -13,9 +13,8 @@ use crate::shm::{
 use oxidaw_dsp::osc::SineOscillator;
 use oxidaw_dsp::smoothing::OnePoleSmoother;
 
-/// M1's audible default: a mid-range A so "hello audio" is unmistakably
-/// audible the instant the engine is initialized, without the frontend
-/// needing to send a command first.
+/// Test-tone default frequency: a mid-range A, heard once the transport is
+/// started (the engine itself starts stopped — see [`Engine::new`]).
 pub const DEFAULT_FREQUENCY_HZ: f32 = 440.0;
 /// Conservative default gain — audible but with headroom (a full-scale sine
 /// at 1.0 leaves no margin before `OUTPUT_CLIPPED` on the very first block).
@@ -56,13 +55,10 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Creates an engine ready to render at `sample_rate`, with M1's
-    /// audible defaults already active (no ramp-in — see
-    /// [`OnePoleSmoother::snap_to`]) and the transport already "playing"
-    /// (M1 has no play/stop UI yet per `docs/MILESTONES.md`'s M1 scope;
-    /// `CMD_TRANSPORT_PLAY`/`STOP` are still honored, since their tags are
-    /// already reserved in §10.5's frozen table, for forward compatibility
-    /// with M2's real transport).
+    /// Creates an engine ready to render at `sample_rate`, with the test
+    /// tone's defaults already settled (no ramp-in — see
+    /// [`OnePoleSmoother::snap_to`]) and the transport stopped: it renders
+    /// silence and holds the playhead until `CMD_TRANSPORT_PLAY` arrives.
     #[must_use]
     pub fn new(sample_rate: f32) -> Self {
         let mut freq_smoother = OnePoleSmoother::new(
@@ -82,7 +78,10 @@ impl Engine {
             sample_rate,
             playhead: 0,
             block_counter: 0,
-            playing: true,
+            // Starts stopped: a session opening must be silent until the
+            // user presses Play. (M1 started playing immediately, before
+            // any transport UI existed.)
+            playing: false,
             last_seen_dropped_count: 0,
             overflow_observed_count: 0,
         }
@@ -147,7 +146,11 @@ impl Engine {
                 peak_acc[ch] = peak_acc[ch].max(sample.abs());
                 sum_sq_acc[ch] += sample * sample;
             }
-            self.playhead = self.playhead.wrapping_add(1);
+            // The playhead is musical position, so it only moves while the
+            // transport runs; `block_counter` is the wall-clock heartbeat.
+            if self.playing {
+                self.playhead = self.playhead.wrapping_add(1);
+            }
         }
     }
 
@@ -287,6 +290,23 @@ mod tests {
     }
 
     #[test]
+    fn starts_stopped_and_silent() {
+        let mut region = new_region();
+        let view = unsafe { view_of(&mut region) };
+        view.init(SAMPLE_RATE as u32);
+
+        let mut engine = Engine::new(SAMPLE_RATE);
+        let num_frames = 128u32;
+        let mut out = vec![1.0f32; num_frames as usize * NUM_CHANNELS];
+        engine.process_block(view, &mut out, num_frames);
+
+        assert!(out.iter().all(|&s| s == 0.0));
+        let t = view.read_telemetry().unwrap();
+        assert_eq!(t.status_flags & PLAYING, 0);
+        assert_eq!(t.playhead, 0);
+    }
+
+    #[test]
     fn produces_nonsilent_audio_with_defaults_once_playing_settles() {
         let mut region = new_region();
         let view = unsafe { view_of(&mut region) };
@@ -295,6 +315,13 @@ mod tests {
         let mut engine = Engine::new(SAMPLE_RATE);
         let num_frames = 128u32;
         let mut out = vec![0.0f32; num_frames as usize * NUM_CHANNELS];
+        view.push_command(Command {
+            tag: CMD_TRANSPORT_PLAY,
+            target_id: 0,
+            value: 0.0,
+            sample_offset: 0,
+        })
+        .unwrap();
 
         // First block only (rapid smoother settling from a snapped-to
         // default should already be producing sound within one block).
@@ -302,7 +329,7 @@ mod tests {
 
         assert!(
             out.iter().any(|&s| s != 0.0),
-            "expected non-silent output from default-on oscillator"
+            "expected non-silent output once playing"
         );
         let t = view.read_telemetry().expect("untorn telemetry read");
         assert_eq!(t.status_flags & PLAYING, PLAYING);
@@ -435,6 +462,7 @@ mod tests {
         // across the additions), and resetting phase to 0 first means the
         // very next sample lands on phase 0.25 — i.e. sin(π/2) — the
         // oscillator's true peak, deterministically.
+        engine.playing = true;
         engine.gain_smoother.snap_to(1.0);
         engine.freq_smoother.snap_to(SAMPLE_RATE / 4.0);
         engine.osc.reset_phase();
@@ -502,6 +530,6 @@ mod tests {
         engine.process_block(view, &mut out, num_frames); // must not panic.
         let t = view.read_telemetry().unwrap();
         assert_eq!(t.applied_command_count, 1); // consumed (advanced read_index)...
-        assert_eq!(t.status_flags & PLAYING, PLAYING); // ...but had no other effect.
+        assert_eq!(t.status_flags & PLAYING, 0); // ...but had no other effect.
     }
 }

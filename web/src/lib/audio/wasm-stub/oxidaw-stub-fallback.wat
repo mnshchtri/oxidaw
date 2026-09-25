@@ -64,7 +64,7 @@
 
 (module
   ;; Non-shared memory: this is the whole point of this file existing
-  ;; separately from oxidaw-stub.wat. A regular (non-shared)
+  ;; separately from the real engine (shared memory). A regular (non-shared)
   ;; `WebAssembly.Memory` can be constructed and a module can import it
   ;; regardless of cross-origin isolation, which is what makes this variant
   ;; loadable at all on the page the MessagePort fallback targets. It is the

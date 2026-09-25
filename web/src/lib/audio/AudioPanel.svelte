@@ -1,23 +1,19 @@
 <script lang="ts">
-  // M1 "hello audio" engine panel, docked into DawShell below TopToolbar
-  // (see DawShell.svelte). All engine-lifecycle state/logic lives in
-  // engine-store.svelte.ts (a shared singleton) — this component is now
-  // just a view over it, so TopToolbar's Play/Stop buttons and
-  // MixerPanel/ChannelStrip's live meter can drive/read the same
-  // `TransportChannel` (docs/MILESTONES.md's M1 scope: single test-tone
-  // voice, play/stop, frequency/gain — not the eventual mixer UI).
+  // Engine diagnostics (the M1 "hello audio" panel), shown in the session's
+  // Engine drawer. A view over engine-store.svelte.ts: start the engine,
+  // play the single test-tone voice, adjust its frequency/gain, read live
+  // telemetry, and measure command latency (docs/MILESTONES.md, M1).
+  //
+  // It does not own the engine's lifetime — closing the drawer must not
+  // stop a playing session — so there is no dispose on destroy here;
+  // SessionView disposes the engine when the session closes.
   //
   // Browser autoplay policy requires `AudioContext` creation (inside
   // `engineStore.start()` -> `loadEngine()`) to happen synchronously within
   // a user-gesture handler, which is why engine loading is wired to this
   // button's `onclick` rather than an `$effect` that runs on mount.
-  import { onDestroy } from 'svelte';
   import { FREQUENCY_RANGE_HZ } from './layout';
   import { engineStore } from './engine-store.svelte';
-
-  onDestroy(() => {
-    void engineStore.dispose();
-  });
 
   // Honesty requirement (M1 scope decision, see docs/MILESTONES.md): the
   // real oxidaw-wasm engine needs shared memory to instantiate at all, so
@@ -143,9 +139,6 @@
 </section>
 
 <style>
-  /* Restyled to sit naturally inside DawShell, below TopToolbar — uses the
-     --dw-* custom properties DawShell.svelte defines rather than this
-     panel's original standalone dark theme. */
   .audio-panel {
     display: flex;
     flex-direction: column;
@@ -181,9 +174,9 @@
     margin: 0;
     padding: 0.3rem 0.6rem;
     border-radius: 4px;
-    background: color-mix(in srgb, var(--dw-accent-vocals) 16%, transparent);
-    border: 1px solid var(--dw-accent-vocals);
-    color: var(--dw-accent-vocals);
+    background: color-mix(in srgb, var(--dw-warn) 16%, transparent);
+    border: 1px solid var(--dw-warn);
+    color: var(--dw-warn);
     font-size: 0.72rem;
     width: fit-content;
   }
@@ -205,24 +198,5 @@
   .telemetry dd {
     margin: 0;
     color: var(--dw-text);
-  }
-
-  button {
-    background: var(--dw-panel-alt);
-    color: var(--dw-text);
-    border: 1px solid var(--dw-border);
-    border-radius: 4px;
-    padding: 0.3rem 0.7rem;
-    font-size: 0.75rem;
-    cursor: pointer;
-  }
-
-  button:hover:not(:disabled) {
-    border-color: var(--dw-border-strong);
-  }
-
-  button:disabled {
-    opacity: 0.5;
-    cursor: default;
   }
 </style>
