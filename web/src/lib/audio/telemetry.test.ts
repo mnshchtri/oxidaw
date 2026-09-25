@@ -80,9 +80,7 @@ describe('TelemetryReader', () => {
     const sab = makeControlBlock();
     writeTelemetry(sab, {
       statusFlags:
-        StatusFlag.ENGINE_READY |
-        StatusFlag.COMMAND_RING_OVERFLOW_SEEN |
-        StatusFlag.OUTPUT_CLIPPED,
+        StatusFlag.ENGINE_READY | StatusFlag.COMMAND_RING_OVERFLOW_SEEN | StatusFlag.OUTPUT_CLIPPED,
     });
     const snap = new TelemetryReader(sab).read();
     expect(snap.engineReady).toBe(true);

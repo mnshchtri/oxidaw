@@ -11,7 +11,8 @@
   import type { MixerChannel } from '../mock-data';
   import Knob from './Knob.svelte';
 
-  let { channel, liveLevel = null }: { channel: MixerChannel; liveLevel?: number | null } = $props();
+  let { channel, liveLevel = null }: { channel: MixerChannel; liveLevel?: number | null } =
+    $props();
 
   // Seed local, user-adjustable strip state from the mock channel once —
   // deliberately not tracked, since these become independent UI state from
@@ -60,7 +61,11 @@
   <div class="ch-name">
     {channel.name}
     {#if liveLevel !== null}
-      <span class="live-badge" data-testid="channel-live-badge" title="Driven by real engine telemetry">LIVE</span>
+      <span
+        class="live-badge"
+        data-testid="channel-live-badge"
+        title="Driven by real engine telemetry">LIVE</span
+      >
     {/if}
   </div>
 

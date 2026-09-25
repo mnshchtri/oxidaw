@@ -46,7 +46,8 @@
     <span class="status" data-testid="engine-status" data-engine-state={engineStore.engineState}>
       {#if engineStore.engineState === 'ready' && engineStore.transport}
         transport: <strong data-testid="transport-kind">{engineStore.transport.kind}</strong>
-        · AudioContext: <strong data-testid="audio-context-state">{engineStore.audioContextState}</strong>
+        · AudioContext:
+        <strong data-testid="audio-context-state">{engineStore.audioContextState}</strong>
       {:else if engineStore.engineState === 'error'}
         error: {engineStore.errorMessage}
       {:else if engineStore.engineState === 'loading'}
@@ -100,8 +101,10 @@
         disabled={!engineStore.playing}
         data-testid="stop-button">Stop</button
       >
-      <button type="button" onclick={() => engineStore.measureLatency()} data-testid="measure-latency-button"
-        >Measure latency</button
+      <button
+        type="button"
+        onclick={() => engineStore.measureLatency()}
+        data-testid="measure-latency-button">Measure latency</button
       >
       {#if engineStore.lastLatencyMs !== null}
         <span data-testid="latency-readout">{engineStore.lastLatencyMs.toFixed(2)} ms</span>
@@ -116,17 +119,21 @@
       <dt>block counter</dt>
       <dd data-testid="telemetry-block-counter">{engineStore.telemetry.blockCounter}</dd>
       <dt>applied commands</dt>
-      <dd data-testid="telemetry-applied-command-count">{engineStore.telemetry.appliedCommandCount}</dd>
+      <dd data-testid="telemetry-applied-command-count">
+        {engineStore.telemetry.appliedCommandCount}
+      </dd>
       <dt>overflow observed</dt>
-      <dd data-testid="telemetry-overflow-observed-count">{engineStore.telemetry.overflowObservedCount}</dd>
+      <dd data-testid="telemetry-overflow-observed-count">
+        {engineStore.telemetry.overflowObservedCount}
+      </dd>
       <dt>peak</dt>
-      <dd data-testid="telemetry-peak"
-        >{engineStore.telemetry.peak[0].toFixed(4)} / {engineStore.telemetry.peak[1].toFixed(4)}</dd
-      >
+      <dd data-testid="telemetry-peak">
+        {engineStore.telemetry.peak[0].toFixed(4)} / {engineStore.telemetry.peak[1].toFixed(4)}
+      </dd>
       <dt>rms</dt>
-      <dd data-testid="telemetry-rms"
-        >{engineStore.telemetry.rms[0].toFixed(4)} / {engineStore.telemetry.rms[1].toFixed(4)}</dd
-      >
+      <dd data-testid="telemetry-rms">
+        {engineStore.telemetry.rms[0].toFixed(4)} / {engineStore.telemetry.rms[1].toFixed(4)}
+      </dd>
       <dt>playhead (frames)</dt>
       <dd data-testid="telemetry-playhead">{engineStore.telemetry.playheadFrames}</dd>
       <dt>fresh read</dt>

@@ -117,7 +117,9 @@ interface RelayedCommand {
   sampleOffset: number;
 }
 
-function isCommandsMessage(data: unknown): data is { type: 'commands'; commands: RelayedCommand[] } {
+function isCommandsMessage(
+  data: unknown,
+): data is { type: 'commands'; commands: RelayedCommand[] } {
   return (
     typeof data === 'object' &&
     data !== null &&
@@ -190,12 +192,20 @@ class OxidawProcessor extends AudioWorkletProcessor {
       this.realAudio = {
         inPtr,
         outPtr,
-        interleavedOut: new Float32Array(this.memoryBuffer, outPtr, OXIDAW_RENDER_QUANTUM * OXIDAW_MAX_CHANNELS),
+        interleavedOut: new Float32Array(
+          this.memoryBuffer,
+          outPtr,
+          OXIDAW_RENDER_QUANTUM * OXIDAW_MAX_CHANNELS,
+        ),
       };
     } else {
       // message-port mode: the hand-rolled stub engine (see this file's
       // header comment) uses the legacy fixed-offset planar convention.
-      this.outputView0 = new Float32Array(this.memoryBuffer, OUTPUT_SCRATCH_BYTE_OFFSET, OUTPUT_SCRATCH_MAX_FRAMES);
+      this.outputView0 = new Float32Array(
+        this.memoryBuffer,
+        OUTPUT_SCRATCH_BYTE_OFFSET,
+        OUTPUT_SCRATCH_MAX_FRAMES,
+      );
       this.outputView1 = new Float32Array(
         this.memoryBuffer,
         OUTPUT_SCRATCH_BYTE_OFFSET + OUTPUT_SCRATCH_MAX_FRAMES * 4,

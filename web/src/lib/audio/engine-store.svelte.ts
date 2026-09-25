@@ -119,7 +119,10 @@ class EngineStore {
   private tick = (): void => {
     if (this.transport) {
       this.telemetry = this.transport.getTelemetry();
-      if (this.pendingLatencyProbe && this.telemetry.blockCounter !== this.pendingLatencyProbe.blockCounterBefore) {
+      if (
+        this.pendingLatencyProbe &&
+        this.telemetry.blockCounter !== this.pendingLatencyProbe.blockCounterBefore
+      ) {
         this.lastLatencyMs = performance.now() - this.pendingLatencyProbe.publishedAt;
         this.pendingLatencyProbe = null;
       }

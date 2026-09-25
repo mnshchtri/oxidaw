@@ -40,7 +40,9 @@ const CARGO_ARGS = [
 console.log(`running: cargo ${CARGO_ARGS.join(' ')}  (cwd: ${REPO_ROOT})`);
 const result = spawnSync('cargo', CARGO_ARGS, { cwd: REPO_ROOT, stdio: 'inherit' });
 if (result.status !== 0) {
-  console.error('cargo build failed — see docs/dsp/wasm-abi.md if this is a toolchain/build-std issue.');
+  console.error(
+    'cargo build failed — see docs/dsp/wasm-abi.md if this is a toolchain/build-std issue.',
+  );
   process.exit(result.status ?? 1);
 }
 

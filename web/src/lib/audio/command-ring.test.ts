@@ -105,14 +105,19 @@ describe('CommandRingProducer', () => {
   it('drops writes and increments the dropped counter when the ring is full, without blocking', () => {
     // Fill the ring to capacity without ever draining.
     for (let i = 0; i < OXIDAW_COMMAND_CAPACITY; i++) {
-      expect(producer.push({ tag: CommandTag.SET_GAIN, targetId: 0, value: 0.5, sampleOffset: 0 })).toBe(
-        true,
-      );
+      expect(
+        producer.push({ tag: CommandTag.SET_GAIN, targetId: 0, value: 0.5, sampleOffset: 0 }),
+      ).toBe(true);
     }
     expect(producer.droppedCount).toBe(0);
 
     // One more write is a genuine overflow.
-    const result = producer.push({ tag: CommandTag.SET_GAIN, targetId: 0, value: 0.5, sampleOffset: 0 });
+    const result = producer.push({
+      tag: CommandTag.SET_GAIN,
+      targetId: 0,
+      value: 0.5,
+      sampleOffset: 0,
+    });
     expect(result).toBe(false);
     expect(producer.droppedCount).toBe(1);
 
@@ -125,9 +130,9 @@ describe('CommandRingProducer', () => {
     for (let i = 0; i < OXIDAW_COMMAND_CAPACITY; i++) {
       producer.push({ tag: CommandTag.SET_GAIN, targetId: 0, value: 0, sampleOffset: 0 });
     }
-    expect(producer.push({ tag: CommandTag.SET_GAIN, targetId: 0, value: 0, sampleOffset: 0 })).toBe(
-      false,
-    );
+    expect(
+      producer.push({ tag: CommandTag.SET_GAIN, targetId: 0, value: 0, sampleOffset: 0 }),
+    ).toBe(false);
 
     drainAsConsumer(sab);
 
@@ -146,6 +151,8 @@ describe('CommandRingProducer', () => {
 
     expect(producer.setFrequency(0, 220)).toBe(true); // write index becomes 0 after the store, wrapping cleanly
     const drained = drainAsConsumer(sab);
-    expect(drained).toEqual([{ tag: CommandTag.SET_FREQUENCY, targetId: 0, value: 220, sampleOffset: 0 }]);
+    expect(drained).toEqual([
+      { tag: CommandTag.SET_FREQUENCY, targetId: 0, value: 220, sampleOffset: 0 },
+    ]);
   });
 });

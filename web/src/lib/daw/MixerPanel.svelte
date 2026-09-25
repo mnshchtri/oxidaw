@@ -23,7 +23,10 @@
   <h2>Mixer</h2>
   <div class="strips">
     {#each MIXER_CHANNELS as channel (channel.id)}
-      <ChannelStrip {channel} liveLevel={channel.id === LIVE_CHANNEL_ID ? liveLevelPercent : null} />
+      <ChannelStrip
+        {channel}
+        liveLevel={channel.id === LIVE_CHANNEL_ID ? liveLevelPercent : null}
+      />
     {/each}
   </div>
 </footer>

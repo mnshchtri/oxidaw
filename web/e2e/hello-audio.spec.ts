@@ -48,7 +48,9 @@ test('hello audio: engine starts, plays, and produces non-silent telemetry', asy
 
   await expect(page.getByTestId('telemetry-engine-ready')).toHaveText('true', { timeout: 10_000 });
 
-  const blockCounterBefore = firstNumber(await page.getByTestId('telemetry-block-counter').textContent());
+  const blockCounterBefore = firstNumber(
+    await page.getByTestId('telemetry-block-counter').textContent(),
+  );
 
   await page.getByTestId('play-button').click();
 
@@ -56,9 +58,12 @@ test('hello audio: engine starts, plays, and produces non-silent telemetry', asy
   // actually being called by the real AudioWorklet render thread on a live
   // AudioContext, not just that the UI thinks it started.
   await expect
-    .poll(async () => firstNumber(await page.getByTestId('telemetry-block-counter').textContent()), {
-      timeout: 10_000,
-    })
+    .poll(
+      async () => firstNumber(await page.getByTestId('telemetry-block-counter').textContent()),
+      {
+        timeout: 10_000,
+      },
+    )
     .toBeGreaterThan(blockCounterBefore);
 
   await expect(page.getByTestId('telemetry-playing')).toHaveText('true', { timeout: 10_000 });
@@ -68,7 +73,9 @@ test('hello audio: engine starts, plays, and produces non-silent telemetry', asy
   // audio" assertion, read straight out of shared memory via the §10.6
   // seqlock reader, not inferred from UI/engine-state alone.
   await expect
-    .poll(async () => firstNumber(await page.getByTestId('telemetry-rms').textContent()), { timeout: 10_000 })
+    .poll(async () => firstNumber(await page.getByTestId('telemetry-rms').textContent()), {
+      timeout: 10_000,
+    })
     .toBeGreaterThan(0);
 
   // Command-ring round trip (§10.5): the RMS check above is the reliable
@@ -90,7 +97,9 @@ test('hello audio: engine starts, plays, and produces non-silent telemetry', asy
   // best-effort sampling window happens to catch.
   const observedAppliedCounts = new Set<number>();
   for (let i = 0; i < 20; i++) {
-    observedAppliedCounts.add(firstNumber(await page.getByTestId('telemetry-applied-command-count').textContent()));
+    observedAppliedCounts.add(
+      firstNumber(await page.getByTestId('telemetry-applied-command-count').textContent()),
+    );
     await page.waitForTimeout(25);
   }
   console.log('applied_command_count values observed after Play (best-effort, not asserted):', [

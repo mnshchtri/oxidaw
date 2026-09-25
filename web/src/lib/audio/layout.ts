@@ -149,7 +149,8 @@ export const TELEMETRY_READ_MAX_RETRIES = 4;
 
 /** `command_slots_offset` + capacity*slot_size must land exactly on `telemetry_offset` — no gap, no overlap. */
 export function assertLayoutIsSelfConsistent(): void {
-  const commandRegionEnd = COMMAND_SLOTS_OFFSET + OXIDAW_COMMAND_CAPACITY * OXIDAW_COMMAND_SLOT_SIZE;
+  const commandRegionEnd =
+    COMMAND_SLOTS_OFFSET + OXIDAW_COMMAND_CAPACITY * OXIDAW_COMMAND_SLOT_SIZE;
   if (commandRegionEnd !== TELEMETRY_OFFSET) {
     throw new Error(
       `layout.ts is internally inconsistent: command region ends at 0x${commandRegionEnd.toString(16)}, ` +

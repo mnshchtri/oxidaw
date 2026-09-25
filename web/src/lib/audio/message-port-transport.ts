@@ -72,7 +72,9 @@ export interface MessagePortTransportDeps {
 }
 
 function isTelemetryMessage(data: unknown): data is { type: 'telemetry' } & TelemetrySnapshot {
-  return typeof data === 'object' && data !== null && (data as { type?: unknown }).type === 'telemetry';
+  return (
+    typeof data === 'object' && data !== null && (data as { type?: unknown }).type === 'telemetry'
+  );
 }
 
 function isReadyMessage(data: unknown): data is { type: 'ready' } {
@@ -129,7 +131,8 @@ export class MessagePortTransport implements TransportChannel {
     // Play-then-Stop pair in the same tick both need to survive. We key by
     // tag+targetId+a monotonically-increasing tiebreaker for transport
     // commands so they never coalesce into each other.
-    const isParameterCommand = command.tag === CommandTag.SET_FREQUENCY || command.tag === CommandTag.SET_GAIN;
+    const isParameterCommand =
+      command.tag === CommandTag.SET_FREQUENCY || command.tag === CommandTag.SET_GAIN;
     const key = isParameterCommand
       ? `${command.tag}:${command.targetId}`
       : `${command.tag}:${command.targetId}:${this.pending.size}:${Math.random()}`;
@@ -154,7 +157,12 @@ export class MessagePortTransport implements TransportChannel {
   }
 
   setGain(voiceId: number, linearGain: number): void {
-    this.enqueue({ tag: CommandTag.SET_GAIN, targetId: voiceId, value: linearGain, sampleOffset: 0 });
+    this.enqueue({
+      tag: CommandTag.SET_GAIN,
+      targetId: voiceId,
+      value: linearGain,
+      sampleOffset: 0,
+    });
   }
 
   play(): void {

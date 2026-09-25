@@ -68,8 +68,18 @@ describe('MessagePortTransport', () => {
     expect(port.posted).toHaveLength(1);
     const message = port.posted[0] as { type: string; commands: unknown[] };
     expect(message.commands).toHaveLength(2);
-    expect(message.commands).toContainEqual({ tag: CommandTag.SET_FREQUENCY, targetId: 0, value: 880, sampleOffset: 0 });
-    expect(message.commands).toContainEqual({ tag: CommandTag.SET_GAIN, targetId: 0, value: 0.5, sampleOffset: 0 });
+    expect(message.commands).toContainEqual({
+      tag: CommandTag.SET_FREQUENCY,
+      targetId: 0,
+      value: 880,
+      sampleOffset: 0,
+    });
+    expect(message.commands).toContainEqual({
+      tag: CommandTag.SET_GAIN,
+      targetId: 0,
+      value: 0.5,
+      sampleOffset: 0,
+    });
   });
 
   it('does not collapse play() and stop() called in the same tick into each other', () => {
@@ -83,7 +93,9 @@ describe('MessagePortTransport', () => {
 
     const message = port.posted[0] as { commands: Array<{ tag: number }> };
     expect(message.commands).toHaveLength(2);
-    expect(message.commands.map((c) => c.tag).sort()).toEqual([CommandTag.TRANSPORT_PLAY, CommandTag.TRANSPORT_STOP].sort());
+    expect(message.commands.map((c) => c.tag).sort()).toEqual(
+      [CommandTag.TRANSPORT_PLAY, CommandTag.TRANSPORT_STOP].sort(),
+    );
   });
 
   it('only schedules one flush per batch of synchronous calls', () => {

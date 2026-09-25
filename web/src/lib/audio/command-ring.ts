@@ -82,7 +82,7 @@ export class CommandRingProducer {
     const w = Atomics.load(this.i32, this.writeIndexWord) >>> 0;
     const r = Atomics.load(this.i32, this.readIndexWord) >>> 0;
 
-    if (((w - r) >>> 0) >= OXIDAW_COMMAND_CAPACITY) {
+    if ((w - r) >>> 0 >= OXIDAW_COMMAND_CAPACITY) {
       Atomics.add(this.i32, this.droppedCountWord, 1);
       if (import.meta.env?.DEV) {
         // dev-only overflow signal, per ADR-0002's "surfaced via console.warn
