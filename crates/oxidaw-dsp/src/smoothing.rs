@@ -11,8 +11,8 @@
 //! the current value, and asymptotically approaches the target without
 //! overshoot — appropriate for both gain and frequency here.
 
-/// A one-pole exponential smoother: each call to [`next`](Self::next) moves
-/// the current value a fixed fraction of the way toward the last value
+/// A one-pole exponential smoother: each call to [`advance`](Self::advance)
+/// moves the current value a fixed fraction of the way toward the last value
 /// passed to [`set_target`](Self::set_target).
 #[derive(Debug, Clone, Copy)]
 pub struct OnePoleSmoother {
@@ -82,7 +82,7 @@ impl OnePoleSmoother {
     /// Advances by one sample toward the target and returns the new
     /// current value.
     #[must_use]
-    pub fn next(&mut self) -> f32 {
+    pub fn advance(&mut self) -> f32 {
         self.current += (self.target - self.current) * self.coefficient;
         self.current
     }
@@ -103,7 +103,7 @@ mod tests {
     fn starts_at_initial_value_with_no_ramp() {
         let mut s = OnePoleSmoother::new(48_000.0, 5.0, 0.5);
         assert_eq!(s.current(), 0.5);
-        assert_eq!(s.next(), 0.5); // already at target == initial_value
+        assert_eq!(s.advance(), 0.5); // already at target == initial_value
     }
 
     #[test]
@@ -116,7 +116,7 @@ mod tests {
         // the target — a tighter iteration count would still be
         // mathematically "approaching" but not usefully close to 1.0.
         for _ in 0..3000 {
-            let v = s.next();
+            let v = s.advance();
             assert!(v >= prev, "smoother went backwards: {prev} -> {v}");
             assert!(v <= 1.0, "smoother overshot: {v}");
             prev = v;
@@ -128,21 +128,21 @@ mod tests {
     fn snap_to_bypasses_smoothing() {
         let mut s = OnePoleSmoother::new(48_000.0, 5.0, 0.0);
         s.set_target(1.0);
-        let _ = s.next();
+        let _ = s.advance();
         assert!(s.current() < 1.0);
         s.snap_to(1.0);
         assert_eq!(s.current(), 1.0);
-        assert_eq!(s.next(), 1.0); // stays, target was also reset
+        assert_eq!(s.advance(), 1.0); // stays, target was also reset
     }
 
     #[test]
     fn invalid_time_constant_degrades_to_immediate_jump_not_nan() {
         let mut s = OnePoleSmoother::new(48_000.0, 0.0, 0.0);
         s.set_target(1.0);
-        assert_eq!(s.next(), 1.0);
+        assert_eq!(s.advance(), 1.0);
 
         let mut s = OnePoleSmoother::new(0.0, 5.0, 0.0);
         s.set_target(1.0);
-        assert_eq!(s.next(), 1.0);
+        assert_eq!(s.advance(), 1.0);
     }
 }

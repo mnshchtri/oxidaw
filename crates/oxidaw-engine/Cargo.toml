@@ -7,5 +7,6 @@ publish.workspace = true
 
 [dependencies]
 oxidaw-dsp = { path = "../oxidaw-dsp" }
+libm.workspace = true
 
 [dev-dependencies]

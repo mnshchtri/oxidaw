@@ -10,12 +10,22 @@
 //! This crate owns *render state*; `oxidaw-project` owns the *project model*
 //! that the main thread edits. See `docs/ARCHITECTURE.md` §1 for the
 //! ownership split.
+//!
+//! `no_std` outside of its own unit tests, for the same reason as
+//! `oxidaw-dsp` (see that crate's `lib.rs` doc) — this crate is compiled
+//! directly into `oxidaw-wasm`'s realtime cdylib.
 
+#![cfg_attr(not(test), no_std)]
 #![warn(missing_docs)]
 
+pub mod engine;
+pub mod shm;
+
+pub use engine::Engine;
+
 /// Placeholder to be replaced by the real engine (transport, mixer, graph)
-/// starting at M2. Exists only so this crate compiles as a non-empty library
-/// during the M0 skeleton milestone.
+/// starting at M2. Exists only so this crate compiles as a non-empty
+/// library during the M0 skeleton milestone.
 pub fn crate_name() -> &'static str {
     "oxidaw-engine"
 }

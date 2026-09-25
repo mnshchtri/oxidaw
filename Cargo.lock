@@ -335,6 +335,7 @@ dependencies = [
 name = "oxidaw-engine"
 version = "0.1.0"
 dependencies = [
+ "libm",
  "oxidaw-dsp",
 ]
 
