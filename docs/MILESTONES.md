@@ -49,6 +49,48 @@ None of these change milestone boundaries or ordering — they're scoping clarif
 - Measure and report round-trip latency (UI slider move → audible change) across Chrome, Firefox, Safari.
 - CI's Playwright smoke test (point 4 above) stood up here, since this is the first milestone with real audio to assert against.
 
+**Latency results** (the "Measure latency" button in `AudioPanel.svelte`;
+method and caveats in the comment block in `engine-store.svelte.ts`). The
+measured figure is _UI publish → engine has applied the command_. Actually
+hearing the change also includes the output device's buffering
+(`AudioContext.outputLatency`), which is listed separately:
+
+| Browser           | Transport           | n   | min                | p50     | mean    | p90     | max      | `baseLatency` | `outputLatency` |
+| ----------------- | ------------------- | --- | ------------------ | ------- | ------- | ------- | -------- | ------------- | --------------- |
+| Chrome 152, Linux | shared-array-buffer | 50  | 0.05 ms            | 4.06 ms | 4.92 ms | 9.69 ms | 10.57 ms | 10.67 ms      | 32 ms           |
+| Firefox           | —                   | —   | pending manual run |         |         |         |          |               |                 |
+| Safari            | —                   | —   | pending manual run |         |         |         |          |               |                 |
+
+In Chrome, the spread is uniform from 0 up to `baseLatency` (10.67 ms =
+512 frames at 48 kHz), not up to one 128-frame render quantum (2.67 ms).
+That means Chrome on Linux fetches audio in 512-frame callbacks and runs
+4 quanta back-to-back inside each one, so a command waits for the next
+callback, not the next quantum. The engine adds effectively nothing
+beyond the browser's own callback size. Hearing the change therefore
+takes about 32–43 ms end to end, and most of that is the output device's
+buffering, which is outside the engine's control. `outputLatency` was
+read from a second `AudioContext` with the same defaults, because the
+engine's context isn't exposed to page scripts.
+
+**Known limitation (deliberate M1 scope decision):** the real `oxidaw-wasm`
+engine requires shared linear memory to instantiate at all (it's built
+`--shared-memory`/`--import-memory`, per `docs/dsp/wasm-abi.md`), which in
+turn requires cross-origin isolation (`SharedArrayBuffer` gated behind COOP
+`same-origin` + COEP `require-corp`). So the two transport paths are not
+equivalent in M1:
+- **SAB path** (cross-origin isolated): the real engine, real DSP, real
+  audible audio.
+- **MessagePort fallback path** (not cross-origin isolated): still uses the
+  hand-rolled WASM stub from before the real engine landed
+  (`wasm-stub/oxidaw-stub-fallback.wat`). It proves the
+  transport/protocol — command batching, telemetry — end-to-end, but does
+  **not** run the real DSP graph and produces no live synthesis. The UI
+  says this explicitly (`AudioPanel.svelte`'s "Reduced mode: transport
+  verified, no live synthesis (needs cross-origin isolation)" banner) and
+  `oxidaw-processor.ts` documents it at the fallback's call site. Giving the
+  MessagePort path the real engine too (which only needs private,
+  non-shared memory — see the ABI doc) is future work, not required for M1.
+
 ## M2 — Engine core
 
 - Transport (play/stop/seek), tempo map, sample-accurate scheduling within a block.

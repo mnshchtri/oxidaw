@@ -1,0 +1,146 @@
+// SPSC command ring producer — UI thread side of ARCHITECTURE.md §10.5.
+//
+// Exactly one producer (the UI thread) is ever expected to call `push`. The
+// consumer (the audio thread, inside the AudioWorkletProcessor / WASM engine)
+// is on the other side of the SharedArrayBuffer and is not implemented here —
+// see docs/adr/0001-audio-runtime-wasm-audioworklet.md for why the consumer
+// lives in Rust/WASM rather than TS.
+
+import {
+  clamp,
+  commandSlotByteOffset,
+  COMMAND_SLOT_FIELD_OFFSET,
+  FREQUENCY_RANGE_HZ,
+  GAIN_RANGE_LINEAR,
+  OXIDAW_COMMAND_CAPACITY,
+  PRODUCER_OFFSET,
+  CONSUMER_OFFSET,
+  CommandTag,
+  type CommandTagValue,
+} from './layout';
+
+export interface Command {
+  tag: CommandTagValue;
+  targetId: number;
+  /** For SET_FREQUENCY: Hz. For SET_GAIN: linear amplitude (§10.5 — not dB). Ignored for transport commands. */
+  value: number;
+  /** Frames into the block this command should apply at (`0 <= n < render_quantum`). `0` = "start of block", which is what the UI produces — sub-block scheduling from timed UI actions is out of scope for M1. */
+  sampleOffset: number;
+}
+
+/**
+ * Producer-side handle onto the command ring living inside the shared
+ * control block. Constructed once the SAB is available (i.e. only on the
+ * `SabTransport` path — the MessagePort fallback never touches this class,
+ * see message-port-transport.ts).
+ *
+ * Byte layout, indices, and the publish protocol below are §10.4/§10.5,
+ * transcribed field-for-field — see command-ring.test.ts.
+ */
+export class CommandRingProducer {
+  private readonly i32: Int32Array;
+  private readonly u32: Uint32Array;
+  private readonly f32: Float32Array;
+
+  /**
+   * `controlBlock` must be a view whose byte 0 is the start of the control
+   * block (i.e. `oxidaw_shm_ptr()`). Normally a `SharedArrayBuffer` (the
+   * `SabTransport` path). Also accepts a plain `ArrayBuffer` — `Atomics`
+   * operations are defined on non-shared buffers too (ES2021+) — which is
+   * what lets `oxidaw-processor.ts` reuse this exact class *inside* the
+   * worklet in MessagePort-fallback mode: there it is relaying
+   * postMessage-delivered commands into its own private (non-shared) memory
+   * as a same-thread producer, ahead of its own `oxidaw_process` consuming
+   * them via the identical §10.5 protocol.
+   */
+  constructor(controlBlock: SharedArrayBuffer | ArrayBuffer, byteOffset = 0) {
+    // Int32Array for Atomics (which requires an Int32Array/BigInt64Array
+    // view — Atomics has no unsigned view; we treat the bit pattern as
+    // unsigned via `>>> 0` at every read, per §10.4's "never compare the
+    // indices with <" note).
+    this.i32 = new Int32Array(controlBlock, byteOffset);
+    this.u32 = new Uint32Array(controlBlock, byteOffset);
+    this.f32 = new Float32Array(controlBlock, byteOffset);
+  }
+
+  private get writeIndexWord(): number {
+    return PRODUCER_OFFSET.COMMAND_WRITE_INDEX / 4;
+  }
+  private get readIndexWord(): number {
+    return CONSUMER_OFFSET.COMMAND_READ_INDEX / 4;
+  }
+  private get droppedCountWord(): number {
+    return PRODUCER_OFFSET.COMMAND_DROPPED_COUNT / 4;
+  }
+
+  /**
+   * Publish one command. Returns `true` if written, `false` if the ring was
+   * full and the write was dropped (§10.5 backpressure policy: never block,
+   * never spin — drop and count).
+   */
+  push(command: Command): boolean {
+    const w = Atomics.load(this.i32, this.writeIndexWord) >>> 0;
+    const r = Atomics.load(this.i32, this.readIndexWord) >>> 0;
+
+    if ((w - r) >>> 0 >= OXIDAW_COMMAND_CAPACITY) {
+      Atomics.add(this.i32, this.droppedCountWord, 1);
+      if (import.meta.env?.DEV) {
+        // dev-only overflow signal, per ADR-0002's "surfaced via console.warn
+        // in dev builds only" — `no-console` isn't enabled by this repo's
+        // eslint config, so no disable directive is needed here.
+        console.warn(
+          `[oxidaw] command ring full — dropped tag=${command.tag} target=${command.targetId}. ` +
+            'This indicates the engine has stalled under normal use (ADR-0002).',
+        );
+      }
+      return false;
+    }
+
+    const slotByteOffset = commandSlotByteOffset(w);
+    const base = slotByteOffset / 4; // word index into the u32/f32 views (all fields are 4-byte aligned).
+
+    // Plain (non-atomic) stores — the Atomics.store of the write index below
+    // is the publish barrier that makes these visible-in-order to the
+    // consumer (§10.5 step 4).
+    this.u32[base + COMMAND_SLOT_FIELD_OFFSET.TAG / 4] = command.tag;
+    this.u32[base + COMMAND_SLOT_FIELD_OFFSET.TARGET_ID / 4] = command.targetId;
+    this.f32[base + COMMAND_SLOT_FIELD_OFFSET.VALUE / 4] = command.value;
+    this.u32[base + COMMAND_SLOT_FIELD_OFFSET.SAMPLE_OFFSET / 4] = command.sampleOffset;
+
+    Atomics.store(this.i32, this.writeIndexWord, (w + 1) >>> 0);
+    return true;
+  }
+
+  /** Convenience wrapper for `CMD_SET_FREQUENCY` — clamps to §10.5's documented engine-side range so the UI doesn't rely on the engine's clamp behaving identically. */
+  setFrequency(voiceId: number, hz: number, sampleOffset = 0): boolean {
+    return this.push({
+      tag: CommandTag.SET_FREQUENCY,
+      targetId: voiceId,
+      value: clamp(hz, FREQUENCY_RANGE_HZ.min, FREQUENCY_RANGE_HZ.max),
+      sampleOffset,
+    });
+  }
+
+  /** Convenience wrapper for `CMD_SET_GAIN` — expects *linear* amplitude (see `dbToLinear` in layout.ts for the UI's dB->linear conversion). */
+  setGain(voiceId: number, linearGain: number, sampleOffset = 0): boolean {
+    return this.push({
+      tag: CommandTag.SET_GAIN,
+      targetId: voiceId,
+      value: clamp(linearGain, GAIN_RANGE_LINEAR.min, GAIN_RANGE_LINEAR.max),
+      sampleOffset,
+    });
+  }
+
+  play(sampleOffset = 0): boolean {
+    return this.push({ tag: CommandTag.TRANSPORT_PLAY, targetId: 0, value: 0, sampleOffset });
+  }
+
+  stop(sampleOffset = 0): boolean {
+    return this.push({ tag: CommandTag.TRANSPORT_STOP, targetId: 0, value: 0, sampleOffset });
+  }
+
+  /** Diagnostics only — reads the producer-visible dropped-write counter (§10.4). */
+  get droppedCount(): number {
+    return Atomics.load(this.i32, this.droppedCountWord) >>> 0;
+  }
+}

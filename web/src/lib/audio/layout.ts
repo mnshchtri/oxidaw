@@ -1,0 +1,183 @@
+// Shared-memory layout v1 — TypeScript half of the Rust <-> TS ABI contract.
+//
+// This file is the byte-exact mirror of docs/ARCHITECTURE.md §10
+// ("Shared-memory layout (ADR-0001 / ADR-0002)"), which is frozen as of M1
+// (PR #2). Every number below must match that table exactly — see
+// layout.test.ts, which asserts each one individually against the doc so a
+// drift is a loud test failure, not a silent runtime bug shared with the
+// Rust-core agent's `#[repr(C)]` structs.
+//
+// Do not change a number here without also updating docs/ARCHITECTURE.md §10
+// and bumping OXIDAW_LAYOUT_VERSION on both sides (§10.1 step 5: the main
+// thread refuses to start if the engine's layout_version doesn't match this
+// constant).
+
+// ---------------------------------------------------------------------------
+// §10.2 Constants
+// ---------------------------------------------------------------------------
+
+/** `"OXDW"`, little-endian u32. */
+export const OXIDAW_SHM_MAGIC = 0x5744584f;
+
+export const OXIDAW_LAYOUT_VERSION = 1;
+
+/** Power-of-two command ring capacity (slots). Required for the `index & (capacity - 1)` mask trick in §10.4. */
+export const OXIDAW_COMMAND_CAPACITY = 1024;
+
+/** Bytes per command slot (§10.5). */
+export const OXIDAW_COMMAND_SLOT_SIZE = 16;
+
+/** Layout v1 caps channel count at 2 (stereo). */
+export const OXIDAW_MAX_CHANNELS = 2;
+
+/** Total size of the control block (header + ring indices + command slots + telemetry). */
+export const OXIDAW_SHM_BYTES = 0x4100; // 16640
+
+/**
+ * Render quantum (frames per `process()` call). Fixed by the Web Audio API's
+ * AudioWorklet contract, not configurable — recorded in the header (§10.3)
+ * purely so the engine and UI can both assert on it rather than assume it.
+ */
+export const OXIDAW_RENDER_QUANTUM = 128;
+
+// ---------------------------------------------------------------------------
+// §10.3 Header — 0x0000-0x003F (read-only after oxidaw_init)
+// ---------------------------------------------------------------------------
+
+export const HEADER_OFFSET = {
+  MAGIC: 0x0000,
+  LAYOUT_VERSION: 0x0004,
+  SAMPLE_RATE: 0x0008,
+  COMMAND_CAPACITY: 0x000c,
+  COMMAND_SLOT_SIZE: 0x0010,
+  CHANNEL_COUNT: 0x0014,
+  COMMAND_SLOTS_OFFSET: 0x0018,
+  TELEMETRY_OFFSET: 0x001c,
+  RENDER_QUANTUM: 0x0020,
+  // 0x0024-0x003F reserved, zero.
+} as const;
+
+/** Expected value of `command_slots_offset` in the header — see §10.5. */
+export const COMMAND_SLOTS_OFFSET = 0x00c0;
+/** Expected value of `telemetry_offset` in the header — see §10.6. */
+export const TELEMETRY_OFFSET = 0x40c0;
+
+// ---------------------------------------------------------------------------
+// §10.4 Ring indices
+// ---------------------------------------------------------------------------
+
+/** Producer line — written only by the UI thread. */
+export const PRODUCER_OFFSET = {
+  COMMAND_WRITE_INDEX: 0x0040,
+  COMMAND_DROPPED_COUNT: 0x0044,
+  // 0x0048-0x007F reserved, zero.
+} as const;
+
+/** Consumer line — written only by the audio thread. */
+export const CONSUMER_OFFSET = {
+  COMMAND_READ_INDEX: 0x0080,
+  // 0x0084-0x00BF reserved, zero.
+} as const;
+
+// ---------------------------------------------------------------------------
+// §10.5 Command slots — 0x00C0-0x40BF
+// ---------------------------------------------------------------------------
+
+/** Field offsets *within* a single 16-byte command slot. */
+export const COMMAND_SLOT_FIELD_OFFSET = {
+  TAG: 0x00,
+  TARGET_ID: 0x04,
+  VALUE: 0x08,
+  SAMPLE_OFFSET: 0x0c,
+} as const;
+
+/** Byte offset of command ring slot `index` (already masked into `[0, capacity)`). */
+export function commandSlotByteOffset(index: number): number {
+  const slot = index & (OXIDAW_COMMAND_CAPACITY - 1);
+  return COMMAND_SLOTS_OFFSET + slot * OXIDAW_COMMAND_SLOT_SIZE;
+}
+
+/** §10.5 command tags. */
+export const CommandTag = {
+  NOOP: 0,
+  TRANSPORT_PLAY: 1,
+  TRANSPORT_STOP: 2,
+  SET_FREQUENCY: 3,
+  SET_GAIN: 4,
+  // 5-255 reserved: transport/global. 256-1023 reserved: graph/effect commands (M2+).
+} as const;
+export type CommandTagValue = (typeof CommandTag)[keyof typeof CommandTag];
+
+/** Engine clamps frequency commands to this range (§10.5) — the UI should too, to avoid surprising clamps. */
+export const FREQUENCY_RANGE_HZ = { min: 20, max: 20000 } as const;
+/** `CMD_SET_GAIN` carries *linear* amplitude in this range (§10.5), not dB. */
+export const GAIN_RANGE_LINEAR = { min: 0, max: 1 } as const;
+
+// ---------------------------------------------------------------------------
+// §10.6 Telemetry block — 0x40C0-0x40FF (seqlock, single writer = audio thread)
+// ---------------------------------------------------------------------------
+
+export const TELEMETRY_FIELD_OFFSET = {
+  SEQ: 0x00,
+  STATUS_FLAGS: 0x04,
+  PLAYHEAD_LO: 0x08,
+  PLAYHEAD_HI: 0x0c,
+  PEAK_0: 0x10,
+  PEAK_1: 0x14,
+  RMS_0: 0x18,
+  RMS_1: 0x1c,
+  BLOCK_COUNTER: 0x20,
+  APPLIED_COMMAND_COUNT: 0x24,
+  OVERFLOW_OBSERVED_COUNT: 0x28,
+  // 0x2C-0x3F reserved, zero.
+} as const;
+
+/** `status_flags` bits (§10.6) — all others reserved, zero. */
+export const StatusFlag = {
+  ENGINE_READY: 0x1,
+  PLAYING: 0x2,
+  COMMAND_RING_OVERFLOW_SEEN: 0x4,
+  OUTPUT_CLIPPED: 0x8,
+} as const;
+
+/** §10.6: bounded seqlock-read retries before the reader gives up and reuses the previous frame's values. */
+export const TELEMETRY_READ_MAX_RETRIES = 4;
+
+// ---------------------------------------------------------------------------
+// Derived sanity checks (also exercised individually in layout.test.ts)
+// ---------------------------------------------------------------------------
+
+/** `command_slots_offset` + capacity*slot_size must land exactly on `telemetry_offset` — no gap, no overlap. */
+export function assertLayoutIsSelfConsistent(): void {
+  const commandRegionEnd =
+    COMMAND_SLOTS_OFFSET + OXIDAW_COMMAND_CAPACITY * OXIDAW_COMMAND_SLOT_SIZE;
+  if (commandRegionEnd !== TELEMETRY_OFFSET) {
+    throw new Error(
+      `layout.ts is internally inconsistent: command region ends at 0x${commandRegionEnd.toString(16)}, ` +
+        `but telemetry starts at 0x${TELEMETRY_OFFSET.toString(16)}`,
+    );
+  }
+  const telemetryBlockSize = 0x40; // 0x40C0-0x40FF inclusive = 64 bytes.
+  const totalBytes = TELEMETRY_OFFSET + telemetryBlockSize;
+  if (totalBytes !== OXIDAW_SHM_BYTES) {
+    throw new Error(
+      `layout.ts is internally inconsistent: computed total ${totalBytes}, but OXIDAW_SHM_BYTES = ${OXIDAW_SHM_BYTES}`,
+    );
+  }
+}
+assertLayoutIsSelfConsistent();
+
+/**
+ * dB -> linear amplitude, per §10.5: "The UI's slider is in dB and the UI
+ * converts (10 ** (dB / 20)) before writing, so the audio thread never
+ * evaluates a transcendental per command."
+ */
+export function dbToLinear(db: number): number {
+  return 10 ** (db / 20);
+}
+
+/** Clamp a value into `[min, max]` — mirrors the engine-side clamp described in §10.5 so the UI doesn't send values it knows will be clamped silently differently. */
+export function clamp(value: number, min: number, max: number): number {
+  if (!Number.isFinite(value)) return min;
+  return Math.min(max, Math.max(min, value));
+}

@@ -37,10 +37,18 @@ jobs:
       - run: cargo test --workspace
 
   wasm-build:
-    # Verifies oxidaw-wasm cross-compiles to wasm32-unknown-unknown. This is
-    # a real regression gate on its own (see docs/adr/0001 — a native-only
-    # dependency slipping into this crate, like uuid needing its `js`
-    # feature, breaks the browser build silently otherwise).
+    # Verifies oxidaw-wasm cross-compiles to wasm32-unknown-unknown with
+    # shared memory (+atomics,+bulk-memory). This is a real regression gate
+    # on its own (see docs/adr/0001 — a native-only dependency slipping into
+    # this crate, like uuid needing its `js` feature, breaks the browser
+    # build silently otherwise).
+    #
+    # Nightly + `-Z build-std=core,panic_abort` (not just `stable` +
+    # `--target wasm32-unknown-unknown`) is required: the prebuilt
+    # `core`/`std` stable ships for this target is not compiled with
+    # atomics support, so linking `--shared-memory` against it fails. This
+    # is the "nightly-adjacent build config" ADR-0001 anticipated — see
+    # .cargo/config.toml and docs/dsp/wasm-abi.md for the full explanation.
     #
     # wasm-pack test --headless (mentioned in docs/MILESTONES.md's original
     # scope) is NOT run yet: it requires wasm-bindgen-test cases, which only
@@ -49,8 +57,11 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@nightly
         with:
           targets: wasm32-unknown-unknown
+          components: rust-src
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --target wasm32-unknown-unknown -p oxidaw-wasm
+      - run: |
+          cargo build --target wasm32-unknown-unknown --profile wasm-release \
+            -p oxidaw-wasm -Z build-std=core,panic_abort

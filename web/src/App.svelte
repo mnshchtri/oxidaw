@@ -1,22 +1,20 @@
 <script lang="ts">
-  // M0 skeleton: static layout shell only, no audio engine wired up yet.
-  // Real state (transport, tracks, mixer) lands starting M1/M2 — see
-  // docs/MILESTONES.md. Uses Svelte 5 runes per docs/adr/0003.
+  // Visual UI shell (M0) + M1 "hello audio" engine wiring. The DAW layout
+  // lives in lib/daw/DawShell.svelte (+ lib/mock-data.ts for everything that
+  // is still mock — tracks/clips/mixer channels stay mock until M2/M3, see
+  // docs/MILESTONES.md); real transport/engine control and live telemetry are
+  // wired into DawShell's toolbar/engine panel/mixer as of M1 — see
+  // lib/audio/engine-store.svelte.ts for the shared reactive engine state
+  // both DawShell's children read from. Uses Svelte 5 runes per docs/adr/0003.
   import { currentIsolationStatus } from './lib/cross-origin-isolation';
-
-  let appName = $state('Oxidaw');
+  import DawShell from './lib/daw/DawShell.svelte';
 
   // Read once: cross-origin isolation is fixed for the lifetime of a document,
   // so there is nothing to react to. See src/lib/cross-origin-isolation.ts.
   const isolation = currentIsolationStatus();
 </script>
 
-<div class="app-shell">
-  <header class="transport-bar">
-    <strong>{appName}</strong>
-    <span class="placeholder">transport controls — M1/M2</span>
-  </header>
-
+<div class="app-root">
   <!--
     The `crossOriginIsolated === …` label must print the *raw* browser flag,
     never the combined verdict: in the flag-true/SharedArrayBuffer-missing case
@@ -38,29 +36,23 @@
     >
   </p>
 
-  <div class="main-area">
-    <aside class="track-list placeholder">track list — M2</aside>
-    <section class="timeline placeholder">timeline / waveforms — M2 (view), M4 (editing)</section>
-    <aside class="browser-panel placeholder">sample &amp; preset browser — M3</aside>
-  </div>
-
-  <footer class="bottom-panel placeholder">mixer / effects rack / editor — M2, M3</footer>
+  <DawShell />
 </div>
 
 <style>
   :global(body) {
     margin: 0;
-    background: #1a1a1e;
-    color: #e6e6e6;
+    background: #0d0f14;
+    color: #e7e9ee;
     font-family:
       system-ui,
       -apple-system,
       sans-serif;
   }
 
-  .app-shell {
-    display: grid;
-    grid-template-rows: auto auto 1fr auto;
+  .app-root {
+    display: flex;
+    flex-direction: column;
     height: 100vh;
   }
 
@@ -69,56 +61,24 @@
     align-items: baseline;
     gap: 0.5rem;
     margin: 0;
-    padding: 0.4rem 1rem;
-    font-size: 0.8rem;
-    border-bottom: 1px solid #333338;
+    padding: 0.35rem 1rem;
+    font-size: 0.75rem;
+    border-bottom: 1px solid #262a35;
+    flex: 0 0 auto;
   }
 
   .isolation-status.ok {
-    background: #16241a;
+    background: #122018;
     color: #8fd6a0;
   }
 
   .isolation-status.degraded {
-    background: #2a2118;
+    background: #241c14;
     color: #e0b070;
   }
 
-  .transport-bar {
-    display: flex;
-    align-items: center;
-    gap: 1rem;
-    padding: 0.5rem 1rem;
-    background: #242428;
-    border-bottom: 1px solid #333338;
-  }
-
-  .main-area {
-    display: grid;
-    grid-template-columns: 220px 1fr 240px;
+  .app-root :global(.daw-shell) {
+    flex: 1;
     min-height: 0;
-  }
-
-  .bottom-panel {
-    height: 220px;
-    border-top: 1px solid #333338;
-  }
-
-  .placeholder {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    color: #6a6a72;
-    font-size: 0.85rem;
-    text-align: center;
-    padding: 0.5rem;
-  }
-
-  .track-list {
-    border-right: 1px solid #333338;
-  }
-
-  .browser-panel {
-    border-left: 1px solid #333338;
   }
 </style>

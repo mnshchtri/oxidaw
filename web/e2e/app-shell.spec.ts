@@ -8,7 +8,7 @@ import { test, expect } from '@playwright/test';
 
 test('app shell loads', async ({ page }) => {
   await page.goto('/');
-  await expect(page.getByText('Oxidaw')).toBeVisible();
+  await expect(page.getByText('oxidaw')).toBeVisible();
 });
 
 test('production build serves the cross-origin isolation headers', async ({ page }) => {

@@ -30,7 +30,7 @@ afterEach(() => {
 describe('App shell (M0 skeleton)', () => {
   it('renders the layout regions without crashing', () => {
     const { getByText } = render(App);
-    expect(getByText('Oxidaw')).toBeTruthy();
+    expect(getByText('oxidaw')).toBeTruthy();
   });
 
   it('displays the cross-origin isolation state', () => {
