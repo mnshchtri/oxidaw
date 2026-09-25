@@ -71,12 +71,31 @@ test('hello audio: engine starts, plays, and produces non-silent telemetry', asy
     .poll(async () => firstNumber(await page.getByTestId('telemetry-rms').textContent()), { timeout: 10_000 })
     .toBeGreaterThan(0);
 
-  // The commands the UI published (play + the gain nudge it sends alongside
-  // it) must show up as applied by the engine, confirming the full command-
-  // ring round trip (§10.5), not just that a message was sent.
-  await expect
-    .poll(async () => firstNumber(await page.getByTestId('telemetry-applied-command-count').textContent()))
-    .toBeGreaterThan(0);
+  // Command-ring round trip (§10.5): the RMS check above is the reliable
+  // proof of this (the engine cannot produce non-zero output unless the
+  // SET_GAIN command Play sends was actually applied), so it isn't repeated
+  // as a separate hard assertion here.
+  //
+  // `applied_command_count` (§10.6) is deliberately NOT asserted
+  // `toBeGreaterThan(0)` here — a previous version of this test did that
+  // and it was a bug (see docs/MILESTONES.md / M1 integration notes):
+  // that field is per-block, resetting to 0 on the very next block with
+  // nothing newly applied — a ~2.7ms-wide window at 128 frames/48kHz —
+  // while this page's own telemetry readout is throttled to its rAF
+  // polling cadence (~16.67ms, see engine-store.svelte.ts's `tick()`). A
+  // read landing inside that window is rare by construction, so polling
+  // for it as a persistent condition is either flaky or an outright
+  // near-guaranteed timeout, not a meaningful gate. It's still worth
+  // observing (not asserting) for diagnostics: log whatever this short,
+  // best-effort sampling window happens to catch.
+  const observedAppliedCounts = new Set<number>();
+  for (let i = 0; i < 20; i++) {
+    observedAppliedCounts.add(firstNumber(await page.getByTestId('telemetry-applied-command-count').textContent()));
+    await page.waitForTimeout(25);
+  }
+  console.log('applied_command_count values observed after Play (best-effort, not asserted):', [
+    ...observedAppliedCounts,
+  ]);
 
   await page.getByTestId('stop-button').click();
   await expect(page.getByTestId('telemetry-playing')).toHaveText('false', { timeout: 10_000 });

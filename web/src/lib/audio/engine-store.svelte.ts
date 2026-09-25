@@ -31,9 +31,54 @@ class EngineStore {
 
   telemetry = $state<TelemetrySnapshot>(SILENT_TELEMETRY);
 
-  /** See the latency-instrumentation comment block this was extracted from (now below, unchanged reasoning). */
+  // --- Latency instrumentation -----------------------------------------
+  //
+  // Measures the round trip from "UI publishes a command" to "the engine
+  // has definitely applied it": timestamp at publish (`performance.now()`)
+  // plus the block counter at that moment, then on every rAF tick (`tick()`
+  // below) check whether `telemetry.blockCounter` has moved past that
+  // captured value — once it has, at least one full `process()` block has
+  // run since publish, and since the command ring is drained at the start
+  // of every block, the command is guaranteed applied by then.
+  //
+  // MEASURED AS block_counter advancing, NOT (an earlier version of this
+  // code did this) by watching `appliedCommandCount` for a nonzero read.
+  // `applied_command_count` is a per-block figure that resets to 0 on the
+  // very next block with nothing newly applied (docs/dsp/wasm-abi.md) — a
+  // ~2.7ms-wide window at 128 frames/48kHz — while this store's own
+  // telemetry read is throttled to `tick()`'s rAF cadence (~16.67ms).
+  // Watching for that field to be nonzero is watching for a read to land
+  // inside a window usually much narrower than the gap between reads: most
+  // of the time it never gets caught and the probe just sits pending
+  // forever. `block_counter` doesn't have that problem — it's
+  // `wrapping_add`-monotonic and never resets, so this is a very slight
+  // over-estimate of true apply latency (up to one block's worth, ~2.7ms)
+  // rather than an exact catch, which is a worthwhile trade for a
+  // measurement that reliably resolves instead of one that usually
+  // doesn't. This measures "UI write -> engine has applied it", an upper
+  // bound on (and close proxy for) "UI write -> audible change", since the
+  // same block that applies the command is the block whose smoothed
+  // frequency/gain first differs from the previous target.
+  //
+  // Running this across Chrome/Firefox/Safari (manual, not automated —
+  // there is no cross-browser CI runner for this repo yet):
+  //   1. Serve the production build (`npm run preview`) so COOP/COEP headers
+  //      are present, open it in each browser.
+  //   2. Click "Start Audio", note which transport kind the status line
+  //      reports (Safari as of 2026 still ships SharedArrayBuffer behind
+  //      COOP/COEP same as Chrome/Firefox, but verify — if it reports
+  //      "message-port" there, that browser fell back).
+  //   3. Click "Measure latency" a handful of times (it re-arms itself
+  //      after each measurement) and record the reported values — do not
+  //      average across browsers into one number, they are different
+  //      engines/schedulers and should be reported per-browser.
+  //   4. Note the transport kind alongside each browser's numbers — the SAB
+  //      and MessagePort paths have structurally different latency
+  //      profiles (direct memory write vs. postMessage + microtask
+  //      coalescing) and that difference is itself a useful thing to
+  //      report, not noise to average away.
   lastLatencyMs = $state<number | null>(null);
-  private pendingLatencyProbe: { publishedAt: number; appliedCommandCountBefore: number } | null = null;
+  private pendingLatencyProbe: { publishedAt: number; blockCounterBefore: number } | null = null;
 
   private rafHandle: number | null = null;
 
@@ -74,10 +119,7 @@ class EngineStore {
   private tick = (): void => {
     if (this.transport) {
       this.telemetry = this.transport.getTelemetry();
-      if (
-        this.pendingLatencyProbe &&
-        this.telemetry.appliedCommandCount > this.pendingLatencyProbe.appliedCommandCountBefore
-      ) {
+      if (this.pendingLatencyProbe && this.telemetry.blockCounter !== this.pendingLatencyProbe.blockCounterBefore) {
         this.lastLatencyMs = performance.now() - this.pendingLatencyProbe.publishedAt;
         this.pendingLatencyProbe = null;
       }
@@ -122,7 +164,7 @@ class EngineStore {
   measureLatency(): void {
     if (!this.transport) return;
     const publishedAt = performance.now();
-    this.pendingLatencyProbe = { publishedAt, appliedCommandCountBefore: this.telemetry.appliedCommandCount };
+    this.pendingLatencyProbe = { publishedAt, blockCounterBefore: this.telemetry.blockCounter };
     // The probe itself is a real, audible command (a 1Hz nudge), not a
     // no-op — CMD_NOOP would round-trip through the ring without touching
     // `applied_command_count`'s consumer-visible effects the same way, and
