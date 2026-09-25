@@ -49,6 +49,25 @@ None of these change milestone boundaries or ordering — they're scoping clarif
 - Measure and report round-trip latency (UI slider move → audible change) across Chrome, Firefox, Safari.
 - CI's Playwright smoke test (point 4 above) stood up here, since this is the first milestone with real audio to assert against.
 
+**Known limitation (deliberate M1 scope decision):** the real `oxidaw-wasm`
+engine requires shared linear memory to instantiate at all (it's built
+`--shared-memory`/`--import-memory`, per `docs/dsp/wasm-abi.md`), which in
+turn requires cross-origin isolation (`SharedArrayBuffer` gated behind COOP
+`same-origin` + COEP `require-corp`). So the two transport paths are not
+equivalent in M1:
+- **SAB path** (cross-origin isolated): the real engine, real DSP, real
+  audible audio.
+- **MessagePort fallback path** (not cross-origin isolated): still uses the
+  hand-rolled WASM stub from before the real engine landed
+  (`wasm-stub/oxidaw-stub-fallback.wat`). It proves the
+  transport/protocol — command batching, telemetry — end-to-end, but does
+  **not** run the real DSP graph and produces no live synthesis. The UI
+  says this explicitly (`AudioPanel.svelte`'s "Reduced mode: transport
+  verified, no live synthesis (needs cross-origin isolation)" banner) and
+  `oxidaw-processor.ts` documents it at the fallback's call site. Giving the
+  MessagePort path the real engine too (which only needs private,
+  non-shared memory — see the ABI doc) is future work, not required for M1.
+
 ## M2 — Engine core
 
 - Transport (play/stop/seek), tempo map, sample-accurate scheduling within a block.

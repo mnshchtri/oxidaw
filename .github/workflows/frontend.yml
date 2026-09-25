@@ -19,7 +19,23 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
+      # engine-loader.ts's `sharedWasmUrl` import (`?url`) resolves to a
+      # committed artifact (web/src/lib/audio/wasm-engine/oxidaw-engine.wasm)
+      # so `npm test`/`build` don't strictly need a Rust toolchain to
+      # resolve — but rebuilding it here from source on every run is a
+      # regression gate: if a DSP/engine/wasm crate change isn't matched by
+      # a regenerated + re-committed artifact, this step (and the diff check
+      # below) catches it instead of frontend CI silently testing/shipping a
+      # stale engine. See web/scripts/build-wasm-engine.mjs and
+      # docs/dsp/wasm-abi.md for why nightly + build-std is required.
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: wasm32-unknown-unknown
+          components: rust-src
+      - uses: Swatinem/rust-cache@v2
       - run: npm ci
+      - run: npm run build:wasm-engine
+      - run: git diff --exit-code -- src/lib/audio/wasm-engine/oxidaw-engine.wasm
       - run: npm run format:check
       - run: npm run lint
       - run: npm run check
@@ -35,13 +51,25 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: web/package-lock.json
+      # See the lint-typecheck-test job above for why this rebuilds the real
+      # engine rather than trusting the committed artifact — and here it's
+      # not just a freshness check: this e2e suite asserts genuine
+      # non-silence (advancing block_counter, RMS > 0) against the real
+      # oxidaw-wasm engine on the SharedArrayBuffer path (hello-audio.spec.ts),
+      # so the artifact under test must be current.
+      - uses: dtolnay/rust-toolchain@nightly
+        with:
+          targets: wasm32-unknown-unknown
+          components: rust-src
+      - uses: Swatinem/rust-cache@v2
       - run: npm ci
+      - run: npm run build:wasm-engine
       - run: npm run build
       - run: npx playwright install --with-deps chromium
-      # Headless Chrome has no real audio output device, and until M1 there's
-      # no AudioWorklet running yet at all — this smoke test only asserts the
-      # app shell loads. See docs/MILESTONES.md's CI adjustment #4 for what
-      # this expands into once real audio exists: asserting
-      # self.crossOriginIsolated and AudioContext/engine state, not "sound
-      # played".
+      # Headless Chrome has no real audio output device (no soundcard), but
+      # the AudioWorklet graph runs and processes samples regardless of
+      # playback device — hello-audio.spec.ts asserts on telemetry
+      # (block_counter, RMS) read back from the engine itself, not on
+      # anything actually reaching a speaker. See docs/MILESTONES.md's CI
+      # adjustment #4.
       - run: npm run e2e

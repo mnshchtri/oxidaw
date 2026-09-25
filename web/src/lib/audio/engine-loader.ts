@@ -32,11 +32,20 @@ import type { TransportChannel, TransportKind } from './transport';
 // is what we want — no runtime `import` resolution inside
 // AudioWorkletGlobalScope to worry about.
 import workletUrl from './worklet/oxidaw-processor.ts?worker&url';
-// `?url` gives back the built asset's URL as a string, for `fetch()` — see
-// the file-header comments on both .wat sources for what these placeholders
-// are standing in for; swap these two imports for the real
-// oxidaw-wasm-built artifacts during integration.
-import sharedWasmUrl from './wasm-stub/oxidaw-stub.wasm?url';
+// `?url` gives back the built asset's URL as a string, for `fetch()`.
+//
+// M1 integration decision (see docs/MILESTONES.md's M1 "Known limitation"
+// note): the two transport modes do NOT load the same engine. The real
+// `oxidaw-wasm` engine (built via `npm run build:wasm-engine`, see
+// scripts/build-wasm-engine.mjs) requires shared linear memory to
+// instantiate at all, which requires cross-origin isolation — so it's only
+// used on the `shared-array-buffer` path below, where that's guaranteed.
+// The `message-port` fallback (non-isolated contexts) keeps using the
+// hand-rolled WASM stub: it proves the transport/protocol end-to-end but is
+// NOT the real DSP engine and produces no live synthesis — see
+// AudioPanel.svelte's "Reduced mode" banner and oxidaw-processor.ts's
+// header comment for how that's kept honest in the UI.
+import sharedWasmUrl from './wasm-engine/oxidaw-engine.wasm?url';
 import fallbackWasmUrl from './wasm-stub/oxidaw-stub-fallback.wasm?url';
 
 const PROCESSOR_NAME = 'oxidaw-engine';
