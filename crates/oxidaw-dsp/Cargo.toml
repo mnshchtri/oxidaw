@@ -6,5 +6,6 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+libm.workspace = true
 
 [dev-dependencies]

@@ -13,6 +13,14 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 oxidaw-engine = { path = "../oxidaw-engine" }
-oxidaw-project = { path = "../oxidaw-project" }
+# NOTE (M1 deviation, see docs/dsp/wasm-abi.md "Deviations" section): the M0
+# skeleton had this crate depend on oxidaw-project too, just to prove the
+# workspace links. The realtime ABI surface built at M1 has no legitimate
+# use for it: ARCHITECTURE.md §1.3 puts the project model firmly on the main
+# thread ("the UI never mutates render state directly"), and more concretely
+# oxidaw-project is not (yet) `no_std`, so linking it into this crate's
+# shared-memory wasm32 build would drag in `std` and break the build (see
+# wasm-abi.md's "why no_std" section). Re-add it only if a future milestone
+# gives the worklet a real reason to read project-model types directly.
 
 [dev-dependencies]

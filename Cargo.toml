@@ -27,15 +27,37 @@ serde_json = "1"
 thiserror = "1"
 uuid = { version = "1", features = ["v4", "serde"] }
 tracing = "0.1"
+# no_std-compatible libm implementation, needed by oxidaw-dsp for
+# transcendental functions (sin, for the oscillator) that `core` doesn't
+# provide (they live in `std` normally, which oxidaw-dsp/oxidaw-engine/
+# oxidaw-wasm can't link when built for the AudioWorklet's shared-memory
+# wasm32 target — see docs/dsp/wasm-abi.md). Zero heap allocation, no
+# panics, no I/O: safe for the real-time path.
+libm = "0.2"
 
 [profile.release]
 # Real-time DSP code benefits from aggressive optimization; codegen-units = 1
 # trades build time for slightly better autovectorization in the hot path.
-# panic = "abort" is NOT set workspace-wide: oxidaw-server (tower-http's
+# panic = "abort" is NOT set here (workspace-wide): oxidaw-server (tower-http's
 # CatchPanicLayer) wants unwind to turn a handler panic into a 500 instead of
-# killing the process. oxidaw-wasm can opt into panic = "abort" itself via a
-# crate-level [profile.release] override once it exists (smaller binary, no
-# unwind tables, and panicking in the audio thread should never happen anyway).
+# killing the process.
 opt-level = 3
 lto = true
 codegen-units = 1
+
+[profile.wasm-release]
+# oxidaw-wasm's AudioWorklet build uses this profile instead of `release`
+# (`cargo build --profile wasm-release -p oxidaw-wasm --target
+# wasm32-unknown-unknown`). Cargo does NOT allow a workspace member to
+# override `[profile.release]` for itself (profiles are workspace-global by
+# design) — a crate-level `[profile.release]` in oxidaw-wasm/Cargo.toml is
+# silently ignored with a warning, so a dedicated named profile is the
+# correct mechanism, not a per-crate override. `panic = "abort"` here is
+# safe (unlike workspace-wide) because this profile is only ever invoked for
+# oxidaw-wasm's realtime cdylib: a panic reaching the audio thread should
+# never happen (real-time-safety rule, ARCHITECTURE.md §1.2) and if it
+# somehow did, aborting the worklet is preferable to unwinding through FFI
+# (unwinding across the Rust/JS boundary is undefined behavior anyway).
+# Smaller binary too: no unwind tables.
+inherits = "release"
+panic = "abort"

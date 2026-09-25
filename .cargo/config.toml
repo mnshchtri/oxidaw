@@ -1,0 +1,48 @@
+# Build configuration for the wasm32-unknown-unknown target, specifically
+# for oxidaw-wasm's realtime (AudioWorklet-facing) ABI surface — see
+# docs/adr/0001-audio-runtime-wasm-audioworklet.md and
+# docs/ARCHITECTURE.md §10.1.
+#
+# Why this needs more than `-C target-feature`:
+#
+# `oxidaw-wasm`'s shared-memory build needs the `+atomics,+bulk-memory`
+# target features AND the wasm linker flags that make the module import a
+# *shared* WebAssembly.Memory from the host instead of defining its own
+# (§10.1: "imports its memory as `env.memory`. The main thread creates it.").
+# That in turn requires every object linked into the module to agree on
+# those target features — including `core` — but the *prebuilt* `core`/`std`
+# shipped with `rustc` for `wasm32-unknown-unknown` is compiled WITHOUT
+# atomics support, so linking against it with `--shared-memory` fails
+# (`rust-lld: error: --shared-memory is disallowed by std...because it was
+# not compiled with 'atomics' or 'bulk-memory' features`).
+#
+# The fix (confirmed working, see docs/dsp/wasm-abi.md) is to rebuild `core`
+# from source with the same target features via `-Z build-std`, which is a
+# nightly-only Cargo flag. This is exactly the "nightly-adjacent build
+# config" ADR-0001 anticipated. Concretely, `oxidaw-wasm` and everything it
+# depends on for this target (`oxidaw-engine`, `oxidaw-dsp`) are `no_std`
+# (see each crate's `#![cfg_attr(not(test), no_std)]`), so `-Z
+# build-std=core,panic_abort` is enough — no `alloc`/`std` needed, which
+# also enforces "zero heap allocation" at the type-system level for this
+# build.
+#
+# Required invocation (documented in docs/dsp/wasm-abi.md and CI):
+#
+#   rustup toolchain install nightly --component rust-src
+#   cargo +nightly build --target wasm32-unknown-unknown --release \
+#       -p oxidaw-wasm -Z build-std=core,panic_abort
+#
+# The RUSTFLAGS below apply automatically to any build targeting
+# wasm32-unknown-unknown (stable or nightly); the `-Z build-std` part still
+# has to be passed explicitly on the command line because `[unstable]` keys
+# in this file are only honored by a nightly `cargo`, and we don't want a
+# stable-toolchain build of an unrelated crate for this target (there isn't
+# one today, but silently requiring nightly workspace-wide would be a trap)
+# to depend on it implicitly.
+[target.wasm32-unknown-unknown]
+rustflags = [
+    "-C", "target-feature=+atomics,+bulk-memory",
+    "-C", "link-arg=--shared-memory",
+    "-C", "link-arg=--import-memory",
+    "-C", "link-arg=--max-memory=268435456", # 256 MiB ceiling: 4096 pages * 64 KiB, matching the `maximum: 4096` example in ARCHITECTURE.md §10.1's WebAssembly.Memory snippet.
+]
