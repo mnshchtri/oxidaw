@@ -37,7 +37,13 @@ export default tseslint.config(
     },
   },
   {
-    files: ['**/*.svelte'],
+    // `.svelte` files, plus Svelte 5 runes-mode shared-state modules
+    // (`*.svelte.ts`/`*.svelte.js`, e.g. engine-store.svelte.ts) — both are
+    // routed through svelte-eslint-parser by eslint-plugin-svelte's base
+    // config (see node_modules/eslint-plugin-svelte/lib/configs/flat/base.js),
+    // which otherwise falls back to parsing their script content as plain JS
+    // and chokes on TS-only syntax (e.g. inline `type` import specifiers).
+    files: ['**/*.svelte', '**/*.svelte.ts', '**/*.svelte.js'],
     languageOptions: {
       parserOptions: {
         parser: tseslint.parser,
