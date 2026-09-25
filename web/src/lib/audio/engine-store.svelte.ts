@@ -19,6 +19,9 @@ import type { TelemetrySnapshot } from './telemetry';
 
 export type EngineState = 'idle' | 'loading' | 'ready' | 'error';
 
+/** Give up on a latency probe that hasn't resolved by now (engine stalled/suspended) rather than polling forever. */
+const LATENCY_PROBE_TIMEOUT_MS = 1000;
+
 class EngineStore {
   engineState = $state<EngineState>('idle');
   errorMessage = $state<string | null>(null);
@@ -35,30 +38,36 @@ class EngineStore {
   //
   // Measures the round trip from "UI publishes a command" to "the engine
   // has definitely applied it": timestamp at publish (`performance.now()`)
-  // plus the block counter at that moment, then on every rAF tick (`tick()`
-  // below) check whether `telemetry.blockCounter` has moved past that
-  // captured value — once it has, at least one full `process()` block has
-  // run since publish, and since the command ring is drained at the start
-  // of every block, the command is guaranteed applied by then.
+  // plus the block counter at that moment, then poll telemetry until a
+  // later block shows the command applied.
   //
-  // MEASURED AS block_counter advancing, NOT (an earlier version of this
-  // code did this) by watching `appliedCommandCount` for a nonzero read.
-  // `applied_command_count` is a per-block figure that resets to 0 on the
-  // very next block with nothing newly applied (docs/dsp/wasm-abi.md) — a
-  // ~2.7ms-wide window at 128 frames/48kHz — while this store's own
-  // telemetry read is throttled to `tick()`'s rAF cadence (~16.67ms).
-  // Watching for that field to be nonzero is watching for a read to land
-  // inside a window usually much narrower than the gap between reads: most
-  // of the time it never gets caught and the probe just sits pending
-  // forever. `block_counter` doesn't have that problem — it's
-  // `wrapping_add`-monotonic and never resets, so this is a very slight
-  // over-estimate of true apply latency (up to one block's worth, ~2.7ms)
-  // rather than an exact catch, which is a worthwhile trade for a
-  // measurement that reliably resolves instead of one that usually
-  // doesn't. This measures "UI write -> engine has applied it", an upper
-  // bound on (and close proxy for) "UI write -> audible change", since the
-  // same block that applies the command is the block whose smoothed
-  // frequency/gain first differs from the previous target.
+  // POLLED ON A MessageChannel LOOP, NOT on rAF (an earlier version of
+  // this code checked from `tick()`). rAF quantized every reading to the
+  // display's frame interval (~16.67ms at 60Hz) — coarser than the
+  // SAB-path latency being measured — and stops entirely in a hidden or
+  // occluded tab, so a probe could sit pending until the tab was next
+  // shown and then report that wait as "latency". A self-re-posting
+  // MessageChannel message runs as a macrotask with no 4ms nested-timer
+  // clamp and isn't subject to background-timer throttling, so it samples
+  // well under a block's duration (128 frames @ 48kHz ≈ 2.7ms). It only
+  // runs while a probe is pending and gives up after
+  // LATENCY_PROBE_TIMEOUT_MS, so it's not a standing busy loop.
+  //
+  // RESOLVES ON the first block after publish that reports
+  // `appliedCommandCount > 0` — at this sampling rate every block's
+  // telemetry is observed, so the per-block (resets-to-0) nature of that
+  // field is no longer a problem. Falls back to "block counter advanced by
+  // >= 2" if that block was somehow missed (e.g. the MessagePort path,
+  // whose telemetry relay is throttled to ~20-30ms and skips blocks): a
+  // block already mid-`process()` at publish time drained the ring before
+  // the command landed, so +1 alone could under-report; +2 guarantees a
+  // whole block started after publish, at the cost of over-reporting by up
+  // to one block. This measures "UI write -> engine has applied it", an
+  // upper bound on (and close proxy for) "UI write -> audible change",
+  // since the block that applies the command is the block whose smoothed
+  // frequency/gain first differs from the previous target. It does NOT
+  // include output latency (AudioContext.baseLatency/outputLatency, i.e.
+  // device buffering after the worklet) — those are reported separately.
   //
   // Running this across Chrome/Firefox/Safari (manual, not automated —
   // there is no cross-browser CI runner for this repo yet):
@@ -79,6 +88,7 @@ class EngineStore {
   //      report, not noise to average away.
   lastLatencyMs = $state<number | null>(null);
   private pendingLatencyProbe: { publishedAt: number; blockCounterBefore: number } | null = null;
+  private latencyPollChannel: MessageChannel | null = null;
 
   private rafHandle: number | null = null;
 
@@ -119,13 +129,6 @@ class EngineStore {
   private tick = (): void => {
     if (this.transport) {
       this.telemetry = this.transport.getTelemetry();
-      if (
-        this.pendingLatencyProbe &&
-        this.telemetry.blockCounter !== this.pendingLatencyProbe.blockCounterBefore
-      ) {
-        this.lastLatencyMs = performance.now() - this.pendingLatencyProbe.publishedAt;
-        this.pendingLatencyProbe = null;
-      }
     }
     this.rafHandle = requestAnimationFrame(this.tick);
   };
@@ -166,8 +169,12 @@ class EngineStore {
 
   measureLatency(): void {
     if (!this.transport) return;
+    // Read the block counter fresh, NOT from `this.telemetry` — that's the
+    // rAF-cached snapshot, up to a frame (~16.67ms, several blocks) stale,
+    // which would make `blocksSince >= 2` true on the very first poll.
+    const blockCounterBefore = this.transport.getTelemetry().blockCounter;
     const publishedAt = performance.now();
-    this.pendingLatencyProbe = { publishedAt, blockCounterBefore: this.telemetry.blockCounter };
+    this.pendingLatencyProbe = { publishedAt, blockCounterBefore };
     // The probe itself is a real, audible command (a 1Hz nudge), not a
     // no-op — CMD_NOOP would round-trip through the ring without touching
     // `applied_command_count`'s consumer-visible effects the same way, and
@@ -175,7 +182,33 @@ class EngineStore {
     // measured.
     this.transport.setFrequency(0, this.frequencyHz + 1);
     this.frequencyHz += 1;
+    this.pollLatencyProbe();
   }
+
+  // Arrow function for the same reason as `tick`: it's handed to
+  // `port1.onmessage` as a bare callback.
+  private pollLatencyProbe = (): void => {
+    const probe = this.pendingLatencyProbe;
+    if (!probe || !this.transport) return;
+    const now = performance.now();
+    const t = this.transport.getTelemetry();
+    // `>>> 0` (unsigned right shift by 0) coerces to uint32, so the
+    // subtraction wraps the same way the engine's `wrapping_add` counter
+    // does instead of going negative at the 2^32 rollover.
+    const blocksSince = (t.blockCounter - probe.blockCounterBefore) >>> 0;
+    if ((blocksSince >= 1 && t.appliedCommandCount > 0) || blocksSince >= 2) {
+      this.lastLatencyMs = now - probe.publishedAt;
+      this.pendingLatencyProbe = null;
+      return;
+    }
+    if (now - probe.publishedAt > LATENCY_PROBE_TIMEOUT_MS) {
+      this.pendingLatencyProbe = null;
+      return;
+    }
+    this.latencyPollChannel ??= new MessageChannel();
+    this.latencyPollChannel.port1.onmessage = this.pollLatencyProbe;
+    this.latencyPollChannel.port2.postMessage(null);
+  };
 
   /** Tears down the rAF poll loop and the underlying transport/AudioContext. Call from the mounting component's `$effect` cleanup. */
   async dispose(): Promise<void> {
@@ -183,6 +216,9 @@ class EngineStore {
       cancelAnimationFrame(this.rafHandle);
       this.rafHandle = null;
     }
+    this.pendingLatencyProbe = null;
+    this.latencyPollChannel?.port1.close();
+    this.latencyPollChannel = null;
     const transport = this.transport;
     this.transport = null;
     this.engineState = 'idle';
