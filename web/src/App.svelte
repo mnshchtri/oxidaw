@@ -1,8 +1,8 @@
 <script lang="ts">
-  // M0 skeleton: static layout shell only, no audio engine wired up yet.
-  // Real state (transport, tracks, mixer) lands starting M1/M2 — see
-  // docs/MILESTONES.md. Uses Svelte 5 runes per docs/adr/0003.
+  // M0 shell + M1 "hello audio" panel. Real track/mixer state lands starting
+  // M2 — see docs/MILESTONES.md. Uses Svelte 5 runes per docs/adr/0003.
   import { currentIsolationStatus } from './lib/cross-origin-isolation';
+  import AudioPanel from './lib/audio/AudioPanel.svelte';
 
   let appName = $state('Oxidaw');
 
@@ -38,6 +38,8 @@
     >
   </p>
 
+  <AudioPanel />
+
   <div class="main-area">
     <aside class="track-list placeholder">track list — M2</aside>
     <section class="timeline placeholder">timeline / waveforms — M2 (view), M4 (editing)</section>
@@ -60,7 +62,7 @@
 
   .app-shell {
     display: grid;
-    grid-template-rows: auto auto 1fr auto;
+    grid-template-rows: auto auto auto 1fr auto;
     height: 100vh;
   }
 
