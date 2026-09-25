@@ -3,6 +3,7 @@ import {
   createProject,
   createTrack,
   DEFAULT_PROJECT_OPTIONS,
+  framesToBeatAt,
   type Project,
 } from '../project/model';
 import { ArrangementSync, effectiveGain, type ArrangementTarget } from './arrangement-sync';
@@ -36,13 +37,16 @@ function fakeEngine() {
   return { target, log, table, u32 };
 }
 
+/** `frame` as a beat in the default project (120 BPM, 48 kHz): 24 000 frames per beat. */
+const beatOf = (frame: number) => framesToBeatAt(frame, 120, 48_000);
+
 function project(): Project {
   const p = createProject(DEFAULT_PROJECT_OPTIONS);
   p.tracks.push(createTrack(p, 'audio'), createTrack(p, 'instrument'), createTrack(p, 'audio'));
   const clip = (assetId: string, startFrame: number) => ({
     id: crypto.randomUUID(),
     assetId,
-    startFrame,
+    startBeat: beatOf(startFrame),
     offsetFrames: 10,
     lengthFrames: 100,
   });
@@ -80,7 +84,7 @@ describe('ArrangementSync', () => {
     const engine = fakeEngine();
     const sync = new ArrangementSync(bankWith(2));
     sync.sync(p, engine.target, 0, (id) => buffers[id]);
-    p.tracks[0].clips[0].startFrame = 48;
+    p.tracks[0].clips[0].startBeat = beatOf(48);
 
     sync.sync(p, engine.target, 0, (id) => buffers[id]); // engine hasn't switched yet
     expect(engine.log.filter((l) => l.startsWith('swap'))).toEqual(['swap 1']);
@@ -89,6 +93,20 @@ describe('ArrangementSync', () => {
     sync.sync(p, engine.target, 1, (id) => buffers[id]);
     expect(engine.log.at(-1)).toBe('swap 2');
     expect(engine.table(0)[0]).toEqual([0, 0, 48, 100, 10]);
+  });
+
+  it('resolves clip starts through the tempo map, so a tempo edit moves them', () => {
+    const p = project();
+    p.tracks[2].clips[0].startBeat = 2;
+    const engine = fakeEngine();
+    const sync = new ArrangementSync(bankWith(2));
+    sync.sync(p, engine.target, 0, (id) => buffers[id]);
+    expect(engine.table(1)[1][2]).toBe(48_000); // beat 2 at 120 BPM: 1 s
+
+    p.tempoMap[0].bpm = 60;
+    sync.sync(p, engine.target, 1, (id) => buffers[id]);
+    expect(engine.log.at(-1)).toBe('swap 2');
+    expect(engine.table(0)[1][2]).toBe(96_000); // same beat, now 2 s in
   });
 
   it('publishes nothing when nothing changed', () => {

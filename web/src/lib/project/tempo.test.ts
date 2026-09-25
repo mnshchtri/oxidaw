@@ -1,0 +1,110 @@
+import { describe, expect, it } from 'vitest';
+// The same vectors crates/oxidaw-project/src/tempo.rs checks, so the two
+// implementations can't drift apart (ADR-0010 §2).
+import vectorsJson from '../../../../crates/oxidaw-project/tests/fixtures/tempo-vectors.json?raw';
+import { framesToBeatAt, type MeterChange, type TempoPoint } from './model';
+import { TempoMap } from './tempo';
+
+interface Case {
+  name: string;
+  sampleRate: number;
+  tempoMap: TempoPoint[];
+  meterMap: MeterChange[];
+  beatToFrame: [number, number][];
+  secondsToBeat: [number, number][];
+  barToBeat: [number, number][];
+  barBeat: [number, number, number][];
+}
+
+const { cases } = JSON.parse(vectorsJson) as { cases: Case[] };
+
+const fourFour: MeterChange[] = [{ bar: 0, numerator: 4, denominator: 4 }];
+
+describe('shared tempo vectors', () => {
+  it('has cases', () => expect(cases.length).toBeGreaterThan(0));
+
+  describe.each(cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
+    const map = new TempoMap(c.tempoMap, c.meterMap);
+
+    it('beat → frame', () => {
+      for (const [beat, frame] of c.beatToFrame) {
+        expect(map.beatToFrame(beat, c.sampleRate), `beat ${beat}`).toBe(frame);
+      }
+    });
+
+    it('seconds → beat', () => {
+      for (const [seconds, beat] of c.secondsToBeat) {
+        expect(map.secondsToBeat(seconds), `${seconds}s`).toBeCloseTo(beat, 9);
+      }
+    });
+
+    it('bar → beat', () => {
+      for (const [bar, beat] of c.barToBeat) expect(map.barToBeat(bar), `bar ${bar}`).toBe(beat);
+    });
+
+    it('beat → bar and grid beat', () => {
+      for (const [beat, bar, grid] of c.barBeat) {
+        const got = map.barBeat(beat);
+        expect([got.bar, got.beat], `beat ${beat}`).toEqual([bar, grid]);
+      }
+    });
+  });
+});
+
+describe('TempoMap', () => {
+  it('frame → beat → frame is exact at a constant tempo (the v2 → v3 migration)', () => {
+    for (const bpm of [20, 97.3, 120, 133.333, 999]) {
+      const map = new TempoMap([{ beat: 0, bpm }], fourFour);
+      for (const rate of [44_100, 48_000, 96_000]) {
+        for (const frame of [0, 1, 12_345, 96_000, 1_234_567_891, 0xffff_ffff]) {
+          const beat = framesToBeatAt(frame, bpm, rate);
+          expect(map.beatToFrame(beat, rate), `${bpm} BPM, ${rate} Hz, ${frame}`).toBe(frame);
+        }
+      }
+    }
+  });
+
+  it('snaps to the nearest grid beat of the signature in effect', () => {
+    const map = new TempoMap(
+      [{ beat: 0, bpm: 120 }],
+      [
+        { bar: 0, numerator: 4, denominator: 4 },
+        { bar: 2, numerator: 6, denominator: 8 }, // from beat 8, eighth-note grid
+      ],
+    );
+    expect(map.snapBeat(1.4)).toBe(1);
+    expect(map.snapBeat(1.6)).toBe(2);
+    expect(map.snapBeat(-3)).toBe(0);
+    expect(map.snapBeat(8.3)).toBe(8.5);
+    expect(map.snapBeat(7.9)).toBe(8);
+  });
+
+  it('finds the bar at or after a position', () => {
+    const map = new TempoMap([{ beat: 0, bpm: 120 }], fourFour);
+    expect(map.barAtOrAfter(0)).toBe(0);
+    expect(map.barAtOrAfter(4)).toBe(1);
+    expect(map.barAtOrAfter(4.5)).toBe(2);
+  });
+
+  it('splits the timeline into constant tempo-and-meter segments', () => {
+    const map = new TempoMap(
+      [
+        { beat: 0, bpm: 120 },
+        { beat: 6, bpm: 60 }, // mid-bar
+      ],
+      [
+        { bar: 0, numerator: 4, denominator: 4 },
+        { bar: 2, numerator: 3, denominator: 4 }, // beat 8
+      ],
+    );
+    const segments = map.gridSegments();
+    expect(segments.map((s) => [s.startBeat, s.endBeat])).toEqual([
+      [0, 6],
+      [6, 8],
+      [8, Infinity],
+    ]);
+    // The mid-bar segment's bar line is bar 1's start, before the segment.
+    expect(segments[1]).toMatchObject({ barLineBeat: 4, startSeconds: 3, secondsPerBeat: 1 });
+    expect(segments[2]).toMatchObject({ barLineBeat: 8, barBeats: 3, startSeconds: 5 });
+  });
+});

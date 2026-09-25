@@ -1,5 +1,6 @@
-//! Audio graph, tracks, buses, mixer, transport, tempo map, sample-accurate
-//! scheduling.
+//! Audio graph, tracks, buses, mixer, transport, sample-accurate scheduling.
+//! The engine works in frames: the tempo map lives in `oxidaw-project`, and
+//! clip positions are resolved to frames before they get here (ADR-0010).
 //!
 //! Compiles to both `wasm32-unknown-unknown` (inside the AudioWorklet, see
 //! `oxidaw-wasm` and `docs/adr/0001-audio-runtime-wasm-audioworklet.md`) and

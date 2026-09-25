@@ -9,8 +9,16 @@
     clip,
     trackId,
     asset,
+    startFrame,
     pxPerFrame,
-  }: { clip: Clip; trackId: string; asset: Asset | undefined; pxPerFrame: number } = $props();
+  }: {
+    clip: Clip;
+    trackId: string;
+    asset: Asset | undefined;
+    /** `clip.startBeat` resolved through the tempo map. */
+    startFrame: number;
+    pxPerFrame: number;
+  } = $props();
 
   /** Frames per `[min, max]` pair in the peaks (`PEAK_FRAMES` in oxidaw-project's audio.rs). */
   const PEAK_FRAMES = 256;
@@ -19,7 +27,7 @@
   const HEIGHT_PX = 48;
 
   const widthPx = $derived(Math.max(2, clip.lengthFrames * pxPerFrame));
-  const selected = $derived(selection.clip?.clipId === clip.id);
+  const selected = $derived(selection.clipId === clip.id);
   const assetState = $derived(sessionAudio.assets[clip.assetId]);
   const peaks = $derived(sessionAudio.peaks[clip.assetId]);
   const canvasWidth = $derived(Math.min(MAX_CANVAS_PX, Math.ceil(widthPx)));
@@ -68,7 +76,7 @@
   type="button"
   class="clip"
   class:selected
-  style:left="{clip.startFrame * pxPerFrame}px"
+  style:left="{startFrame * pxPerFrame}px"
   style:width="{widthPx}px"
   title={asset?.name}
   aria-pressed={selected}
@@ -76,7 +84,7 @@
   onclick={(event) => {
     // The lane underneath clears the selection on click.
     event.stopPropagation();
-    selection.clip = { trackId, clipId: clip.id };
+    selection.current = { kind: 'clip', trackId, clipId: clip.id };
   }}
   data-testid="clip"
   data-asset-status={assetState?.status ?? 'loading'}

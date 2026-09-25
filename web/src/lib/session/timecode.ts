@@ -1,9 +1,7 @@
 // Playhead display formats. Both take seconds, so they work for any source
 // of time (engine frames ÷ AudioContext rate today, a seek position later).
 
-import { secondsPerBar, type Project } from '../project/model';
-
-type Meter = Pick<Project, 'tempoBpm' | 'timeSignature'>;
+import type { TempoMap } from '../project/tempo';
 
 /** `m:ss.mmm` */
 export function formatClock(seconds: number): string {
@@ -14,16 +12,13 @@ export function formatClock(seconds: number): string {
   return `${minutes}:${String(secs).padStart(2, '0')}.${String(ms).padStart(3, '0')}`;
 }
 
-/** `bar.beat.sixteenth`, all 1-based like every DAW's transport readout. */
-export function formatBarsBeats(seconds: number, meter: Meter): string {
-  const barLength = secondsPerBar(meter);
-  const beatLength = barLength / meter.timeSignature.numerator;
-  const t = Math.max(0, seconds);
-  const bar = Math.floor(t / barLength);
-  const intoBar = t - bar * barLength;
-  const beat = Math.min(Math.floor(intoBar / beatLength), meter.timeSignature.numerator - 1);
-  const intoBeat = intoBar - beat * beatLength;
-  const sixteenth = Math.min(Math.floor((intoBeat / beatLength) * 4), 3);
+/**
+ * `bar.beat.sixteenth`, all 1-based like every DAW's transport readout.
+ * The beat counts the signature's denominator note (eighths in 6/8).
+ */
+export function formatBarsBeats(seconds: number, map: TempoMap): string {
+  const { bar, beat, fraction } = map.barBeat(map.secondsToBeat(Math.max(0, seconds)));
+  const sixteenth = Math.min(Math.floor(fraction * 4), 3);
   return `${bar + 1}.${beat + 1}.${sixteenth + 1}`;
 }
 

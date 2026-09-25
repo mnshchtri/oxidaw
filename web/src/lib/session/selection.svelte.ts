@@ -1,13 +1,19 @@
-// What's selected in the timeline. Only clips can be selected so far;
-// Delete/Backspace removes the selected clip (SessionView).
+// What's selected in the timeline: one clip, tempo point, or meter change
+// (ADR-0010 §6). Delete/Backspace removes it (SessionView). Tempo and meter
+// entries are identified by their position, like their edits.
 
-export interface ClipRef {
-  trackId: string;
-  clipId: string;
-}
+export type Selected =
+  | { kind: 'clip'; trackId: string; clipId: string }
+  | { kind: 'tempo'; beat: number }
+  | { kind: 'meter'; bar: number };
 
 class Selection {
-  clip = $state<ClipRef | null>(null);
+  current = $state<Selected | null>(null);
+
+  /** The selected clip's id, or null when the selection is something else. */
+  get clipId(): string | null {
+    return this.current?.kind === 'clip' ? this.current.clipId : null;
+  }
 }
 
 export const selection = new Selection();

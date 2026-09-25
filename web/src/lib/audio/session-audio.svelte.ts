@@ -110,10 +110,10 @@ class SessionAudio {
 
   /**
    * Imports `file` onto an audio track as a new clip starting at
-   * `startFrame`. The clip and its asset land as one undo step once the
+   * `startBeat` (quarter notes). The clip and its asset land as one undo step once the
    * file has decoded and its bytes are stored.
    */
-  async importFile(file: File, trackId: string, startFrame: number): Promise<void> {
+  async importFile(file: File, trackId: string, startBeat: number): Promise<void> {
     const project = this.project;
     const client = this.client;
     if (!project || !client) {
@@ -142,7 +142,7 @@ class SessionAudio {
         importClip(asset, trackId, {
           id: crypto.randomUUID(),
           assetId,
-          startFrame: Math.max(0, Math.round(startFrame)),
+          startBeat: Math.max(0, startBeat),
           offsetFrames: 0,
           lengthFrames: audio.frames,
         }),

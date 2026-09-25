@@ -34,7 +34,7 @@ describe('project storage', () => {
 
   it('refuses to save an invalid project', async () => {
     const project = createProject(DEFAULT_PROJECT_OPTIONS);
-    project.tempoBpm = 5;
+    project.tempoMap[0].bpm = 5;
     await expect(saveProject(project)).rejects.toThrow(/tempo/);
     expect(await loadProject(project.id)).toBeNull();
   });

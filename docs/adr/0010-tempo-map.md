@@ -1,7 +1,7 @@
 # ADR-0010: Tempo map — musical clip positions, schema v3, time-linear timeline
 
 ## Status
-Proposed. Completes the M2 "tempo map" item (`docs/MILESTONES.md`). Builds on [ADR-0008](0008-project-sessions-local-persistence.md) (the model is edited in TypeScript, and Rust owns the schema) and [ADR-0009](0009-audio-tracks.md) (clips, arrangement sync, layout v2).
+Accepted. Completes the M2 "tempo map" item (`docs/MILESTONES.md`). Builds on [ADR-0008](0008-project-sessions-local-persistence.md) (the model is edited in TypeScript, and Rust owns the schema) and [ADR-0009](0009-audio-tracks.md) (clips, arrangement sync, layout v2).
 
 ## Context
 
@@ -60,6 +60,7 @@ A tempo map means the tempo, and the time signature, can change along the song. 
 - **`meterMap: MeterChange[]`**, each `{ bar, numerator, denominator }`:
   - `bar` is a 0-based integer. A time signature can only change on a bar line.
   - Anchoring by bar index rather than by beat means that editing an earlier signature can never leave a later change off a bar line.
+- **Entries are keyed by position, not by UUID.** This is a deliberate exception to ADR-0007's "every addressable entity gets a stable UUID". Validation makes positions unique, and a sorted map's natural key is its position. In a future CRDT, two users adding a tempo at the same beat *should* resolve to one entry, not two. Moving a marker (M4) is a remove plus an add.
 - **Replaced fields:** `tempoBpm` and `timeSignature` are removed, so there's a single source of truth. The hub's create form still asks for a tempo and a signature, which become the first entries.
 - **Clips:** `Clip.startFrame` is replaced by **`startBeat`** (`f64`). `offsetFrames` and `lengthFrames` stay in frames at the project rate.
 - **Validation:**

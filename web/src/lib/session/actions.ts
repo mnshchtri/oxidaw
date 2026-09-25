@@ -2,19 +2,26 @@
 // components don't each repeat "get the project, build the edit, apply it".
 
 import {
+  addMeterChange,
+  addTempoPoint,
   addTrack,
   removeClip,
+  removeMeterChange,
+  removeTempoPoint,
   removeTrack,
   setTrackField,
   type EditableTrackField,
 } from '../project/edits';
 import {
   createTrack,
-  secondsPerBar,
+  MAX_MAP_ENTRIES,
+  type MeterChange,
   type Project,
+  type TempoPoint,
   type Track,
   type TrackKind,
 } from '../project/model';
+import { TempoMap } from '../project/tempo';
 import { sessionStore } from '../project/session-store.svelte';
 import { selection } from './selection.svelte';
 
@@ -37,28 +44,103 @@ export function updateTrack<K extends EditableTrackField>(
   if (project) sessionStore.apply(setTrackField(project, id, field, value));
 }
 
-/** Deletes the selected clip, if any. Returns whether there was one. */
-export function deleteSelectedClip(): boolean {
+/** Deletes the selected clip, tempo point or meter change, if any. Returns whether there was one. */
+export function deleteSelection(): boolean {
   const project = sessionStore.project;
-  const selected = selection.clip;
-  selection.clip = null;
+  const selected = selection.current;
+  selection.current = null;
   if (!project || !selected) return false;
-  const track = project.tracks.find((t) => t.id === selected.trackId);
-  // Undo may have removed the clip since it was selected.
-  if (!track?.clips.some((c) => c.id === selected.clipId)) return false;
-  sessionStore.apply(removeClip(project, selected.trackId, selected.clipId));
-  return true;
+  // Undo may have removed the selected item since it was selected.
+  switch (selected.kind) {
+    case 'clip': {
+      const track = project.tracks.find((t) => t.id === selected.trackId);
+      if (!track?.clips.some((c) => c.id === selected.clipId)) return false;
+      sessionStore.apply(removeClip(project, selected.trackId, selected.clipId));
+      return true;
+    }
+    case 'tempo':
+      // The first entry of each map can't be removed (the map would have no start).
+      if (selected.beat === 0 || !project.tempoMap.some((t) => t.beat === selected.beat)) {
+        return false;
+      }
+      sessionStore.apply(removeTempoPoint(project, selected.beat));
+      return true;
+    case 'meter':
+      if (selected.bar === 0 || !project.meterMap.some((m) => m.bar === selected.bar)) {
+        return false;
+      }
+      sessionStore.apply(removeMeterChange(project, selected.bar));
+      return true;
+  }
 }
 
-/** Project frames per beat (clip positions are frames at the project rate). */
-export function framesPerBeat(project: Project): number {
-  return (secondsPerBar(project) / project.timeSignature.numerator) * project.sampleRate;
+// The playhead is a whole frame, and seeking to a marker rounds the
+// marker's beat to one, possibly landing up to half a frame before it. So
+// "in effect at the playhead" compares frames, not beats: a marker counts
+// as reached once its own frame is.
+
+/** The tempo point in effect at `frame`: the selected one, if a tempo point is selected. */
+export function tempoPointAt(project: Project, frame: number): TempoPoint {
+  const selected = selection.current;
+  if (selected?.kind === 'tempo') {
+    const point = project.tempoMap.find((t) => t.beat === selected.beat);
+    if (point) return point;
+  }
+  const map = TempoMap.of(project);
+  return project.tempoMap.findLast(
+    (t, i) => i === 0 || map.beatToFrame(t.beat, project.sampleRate) <= frame,
+  )!;
 }
 
-/** `frame` moved to the nearest beat, as a whole frame. */
-export function snapToBeat(frame: number, project: Project): number {
-  const beat = framesPerBeat(project);
-  return Math.max(0, Math.round(Math.round(frame / beat) * beat));
+/** The time signature in effect at `frame`: the selected one, if a meter change is selected. */
+export function meterChangeAt(project: Project, frame: number): MeterChange {
+  const selected = selection.current;
+  if (selected?.kind === 'meter') {
+    const change = project.meterMap.find((m) => m.bar === selected.bar);
+    if (change) return change;
+  }
+  const map = TempoMap.of(project);
+  return project.meterMap.findLast(
+    (m, i) => i === 0 || map.beatToFrame(map.barToBeat(m.bar), project.sampleRate) <= frame,
+  )!;
+}
+
+/**
+ * Adds a tempo change at the grid beat nearest `frame`, copying the tempo
+ * in effect there, and selects it. An existing point there is selected
+ * instead. Does nothing when the map is full.
+ */
+export function addTempoAt(frame: number): void {
+  const project = sessionStore.project;
+  if (!project) return;
+  const map = TempoMap.of(project);
+  const beat = map.snapBeat(map.frameToBeat(frame, project.sampleRate));
+  if (!project.tempoMap.some((t) => t.beat === beat)) {
+    if (project.tempoMap.length >= MAX_MAP_ENTRIES) return;
+    const { bpm } = project.tempoMap.findLast((t) => t.beat <= beat)!;
+    sessionStore.apply(addTempoPoint({ beat, bpm }));
+  }
+  selection.current = { kind: 'tempo', beat };
+}
+
+/**
+ * Adds a time-signature change on the bar line at or after `frame`,
+ * copying the signature in effect there, and selects it. An existing
+ * change there is selected instead. Does nothing when the map is full.
+ */
+export function addMeterAt(frame: number): void {
+  const project = sessionStore.project;
+  if (!project) return;
+  const map = TempoMap.of(project);
+  let bar = map.barAtOrAfter(map.frameToBeat(frame, project.sampleRate));
+  // A playhead rounded just past a bar line is still on it.
+  if (bar > 0 && map.beatToFrame(map.barToBeat(bar - 1), project.sampleRate) === frame) bar -= 1;
+  if (!project.meterMap.some((m) => m.bar === bar)) {
+    if (project.meterMap.length >= MAX_MAP_ENTRIES) return;
+    const { numerator, denominator } = project.meterMap.findLast((m) => m.bar <= bar)!;
+    sessionStore.apply(addMeterChange({ bar, numerator, denominator }));
+  }
+  selection.current = { kind: 'meter', bar };
 }
 
 /**

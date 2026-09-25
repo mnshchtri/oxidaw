@@ -1,11 +1,13 @@
-// Project document model, schema v2 — the TypeScript mirror of
-// crates/oxidaw-project/src/lib.rs (docs/adr/0008, 0009). The Rust crate
+// Project document model, schema v3 — the TypeScript mirror of
+// crates/oxidaw-project/src/lib.rs (docs/adr/0008, 0009, 0010). The Rust crate
 // owns the format; this file must stay in step with it. model.test.ts loads
 // the same golden fixtures (crates/oxidaw-project/tests/fixtures/) the Rust
 // tests do, so a change on one side only fails CI.
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 export const TEMPO_RANGE_BPM = [20, 999] as const;
+/** Maximum entries in each of `tempoMap` and `meterMap`. */
+export const MAX_MAP_ENTRIES = 1024;
 /** The bottom of the range means silence (−∞ dB), not literally −60 dB. */
 export const VOLUME_RANGE_DB = [-60, 6] as const;
 export const MAX_NAME_CHARS = 100;
@@ -16,6 +18,18 @@ export type TrackKind = 'audio' | 'instrument' | 'drumMachine';
 export interface TimeSignature {
   numerator: number;
   denominator: number;
+}
+
+/** A tempo that holds from `beat` (quarter notes from the start) until the next point. */
+export interface TempoPoint {
+  beat: number;
+  /** Quarter-note beats per minute. */
+  bpm: number;
+}
+
+/** A time signature that holds from the start of `bar` (0-based) until the next change. */
+export interface MeterChange extends TimeSignature {
+  bar: number;
 }
 
 export interface Track {
@@ -50,11 +64,15 @@ export interface Asset {
   frames: number;
 }
 
-/** A region of an asset on an audio track's timeline. All positions are frames at the project rate. */
+/**
+ * A region of an asset on an audio track's timeline. Its start is musical
+ * (quarter-note beats — it stays on its beat when the tempo changes); its
+ * content is in frames at the project rate, since audio isn't stretched.
+ */
 export interface Clip {
   id: string;
   assetId: string;
-  startFrame: number;
+  startBeat: number;
   offsetFrames: number;
   lengthFrames: number;
 }
@@ -65,8 +83,10 @@ export interface Project {
   name: string;
   createdAtMs: number;
   updatedAtMs: number;
-  tempoBpm: number;
-  timeSignature: TimeSignature;
+  /** Tempo changes from beat 0 onwards, sorted (ADR-0010). */
+  tempoMap: TempoPoint[];
+  /** Time signature changes from bar 0 onwards, sorted (ADR-0010). */
+  meterMap: MeterChange[];
   sampleRate: number;
   /** Display order, top to bottom. Always address tracks by `id`, never by index (ADR-0007). */
   tracks: Track[];
@@ -130,8 +150,8 @@ export function createProject(options: NewProjectOptions, now = Date.now()): Pro
     name: options.name.trim(),
     createdAtMs: now,
     updatedAtMs: now,
-    tempoBpm: options.tempoBpm,
-    timeSignature: { ...options.timeSignature },
+    tempoMap: [{ beat: 0, bpm: options.tempoBpm }],
+    meterMap: [{ bar: 0, ...options.timeSignature }],
     sampleRate: options.sampleRate,
     tracks: [],
     assets: [],
@@ -162,16 +182,48 @@ export function createTrack(project: Project, kind: TrackKind): Track {
  */
 export function migrateProject(doc: unknown): unknown {
   if (typeof doc !== 'object' || doc === null) return doc;
-  const p = doc as { schemaVersion?: unknown; tracks?: unknown };
+  let p = doc as Record<string, unknown>;
+  // Each step upgrades by one version, as in Rust.
   if (p.schemaVersion === 1 && Array.isArray(p.tracks)) {
-    return {
+    p = {
       ...p,
       schemaVersion: 2,
       assets: [],
       tracks: p.tracks.map((t: object) => ({ ...t, clips: [] })),
     };
   }
-  return doc;
+  if (p.schemaVersion === 2 && Array.isArray(p.tracks)) {
+    // v3 (ADR-0010): one-entry maps from the single tempo and signature,
+    // and clip starts in beats at that tempo.
+    const { tempoBpm, timeSignature, ...rest } = p as {
+      tempoBpm: number;
+      timeSignature: TimeSignature;
+      sampleRate: number;
+    } & Record<string, unknown>;
+    const sampleRate = rest.sampleRate as number;
+    p = {
+      ...rest,
+      schemaVersion: 3,
+      tempoMap: [{ beat: 0, bpm: tempoBpm }],
+      meterMap: [{ bar: 0, ...timeSignature }],
+      tracks: (rest.tracks as { clips?: unknown[] }[]).map((t) => ({
+        ...t,
+        clips: (t.clips ?? []).map((c) => {
+          const { startFrame, ...clip } = c as { startFrame: number } & Record<string, unknown>;
+          return { ...clip, startBeat: framesToBeatAt(startFrame, tempoBpm, sampleRate) };
+        }),
+      })),
+    };
+  }
+  return p;
+}
+
+/**
+ * The beat `frame` falls on at a constant tempo — the v2 → v3 migration.
+ * Same expression, same order as `frames_to_beat_at` in Rust.
+ */
+export function framesToBeatAt(frame: number, bpm: number, sampleRate: number): number {
+  return (frame * bpm) / (60 * sampleRate);
 }
 
 /** Mirrors `Project::validate` in Rust. Returns the first problem found, or `null` if valid. */
@@ -179,14 +231,8 @@ export function validateProject(p: Project): string | null {
   if (p.schemaVersion !== SCHEMA_VERSION) return `schemaVersion must be ${SCHEMA_VERSION}`;
   const nameError = validateName('project name', p.name);
   if (nameError) return nameError;
-  if (!inRange(p.tempoBpm, TEMPO_RANGE_BPM)) return `tempo ${p.tempoBpm} out of range`;
-  const { numerator, denominator } = p.timeSignature;
-  if (!Number.isInteger(numerator) || numerator < 1 || numerator > 32) {
-    return `time signature numerator ${numerator} outside 1..32`;
-  }
-  if (!(TIME_SIGNATURE_DENOMINATORS as readonly number[]).includes(denominator)) {
-    return `time signature denominator ${denominator} is not a power of two ≤ 32`;
-  }
+  const mapError = validateMaps(p);
+  if (mapError) return mapError;
   if (!Number.isInteger(p.sampleRate) || p.sampleRate < 8_000 || p.sampleRate > 384_000) {
     return `sample rate ${p.sampleRate} out of range`;
   }
@@ -222,12 +268,51 @@ export function validateProject(p: Project): string | null {
       seen.add(c.id);
       const asset = assets.get(c.assetId);
       if (!asset) return `clip ${c.id} references missing asset ${c.assetId}`;
-      if (!isCount(c.startFrame) || !isCount(c.offsetFrames) || !isCount(c.lengthFrames)) {
-        return `clip ${c.id} has a non-integer or negative position`;
+      if (!Number.isFinite(c.startBeat) || c.startBeat < 0) {
+        return `clip ${c.id} start ${c.startBeat} is not a position`;
+      }
+      if (!isCount(c.offsetFrames) || !isCount(c.lengthFrames)) {
+        return `clip ${c.id} has a non-integer or negative length`;
       }
       if (c.lengthFrames === 0 || c.offsetFrames + c.lengthFrames > asset.frames) {
         return `clip ${c.id} does not fit inside asset ${asset.id}`;
       }
+    }
+  }
+  return null;
+}
+
+function validateMaps(p: Project): string | null {
+  const { tempoMap, meterMap } = p;
+  if (tempoMap.length === 0 || tempoMap.length > MAX_MAP_ENTRIES) {
+    return `tempo map needs 1..${MAX_MAP_ENTRIES} points`;
+  }
+  if (tempoMap[0].beat !== 0) return 'tempo map must start at beat 0';
+  for (const [i, point] of tempoMap.entries()) {
+    if (!inRange(point.bpm, TEMPO_RANGE_BPM)) return `tempo ${point.bpm} out of range`;
+    if (!Number.isFinite(point.beat)) return `tempo point at ${point.beat} is not a position`;
+    if (i > 0 && !(point.beat > tempoMap[i - 1].beat)) {
+      return 'tempo map positions must be strictly increasing';
+    }
+  }
+  if (meterMap.length === 0 || meterMap.length > MAX_MAP_ENTRIES) {
+    return `meter map needs 1..${MAX_MAP_ENTRIES} changes`;
+  }
+  if (meterMap[0].bar !== 0) return 'meter map must start at bar 0';
+  for (const [i, change] of meterMap.entries()) {
+    // Rust's `bar` is a u32.
+    if (!isCount(change.bar) || change.bar > 0xffff_ffff) {
+      return `meter change at bar ${change.bar} is not a bar`;
+    }
+    const { numerator, denominator } = change;
+    if (!Number.isInteger(numerator) || numerator < 1 || numerator > 32) {
+      return `time signature numerator ${numerator} outside 1..32`;
+    }
+    if (!(TIME_SIGNATURE_DENOMINATORS as readonly number[]).includes(denominator)) {
+      return `time signature denominator ${denominator} is not a power of two ≤ 32`;
+    }
+    if (i > 0 && !(change.bar > meterMap[i - 1].bar)) {
+      return 'meter map bars must be strictly increasing';
     }
   }
   return null;
@@ -264,10 +349,4 @@ function isCount(v: number): boolean {
 function inRange(v: number, [lo, hi]: readonly [number, number]): boolean {
   // Comparisons with NaN are false, so NaN is rejected here too.
   return v >= lo && v <= hi;
-}
-
-/** Seconds per bar at the project tempo, treating the tempo as quarter-note BPM. */
-export function secondsPerBar(p: Pick<Project, 'tempoBpm' | 'timeSignature'>): number {
-  const quarterNotesPerBar = (p.timeSignature.numerator * 4) / p.timeSignature.denominator;
-  return (quarterNotesPerBar * 60) / p.tempoBpm;
 }

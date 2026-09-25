@@ -5,6 +5,7 @@
 // the one being read. Until then the change simply waits for a later frame.
 
 import { VOLUME_RANGE_DB, type Project } from '../project/model';
+import { TempoMap } from '../project/tempo';
 import { dbToLinear, OXIDAW_MAX_CLIPS, OXIDAW_MAX_TRACKS } from './layout';
 import type { SampleBank } from './sample-bank';
 import type { ClipEntry } from './shared-engine';
@@ -88,6 +89,10 @@ export class ArrangementSync {
       }
     }
 
+    // Clips are placed in beats (ADR-0010); the engine plays frames, so
+    // each start is resolved through the current tempo map here. A tempo
+    // edit changes the resolved frames, which republishes like any edit.
+    const tempo = TempoMap.of(project);
     const clips: ClipEntry[] = [];
     for (const track of audioTracks) {
       const slot = this.slots.get(track.id);
@@ -95,14 +100,15 @@ export class ArrangementSync {
       for (const clip of track.clips) {
         const bufferId = bufferIdOf(clip.assetId);
         if (bufferId === undefined) continue; // still loading, or failed
-        if (clip.startFrame + clip.lengthFrames > U32_MAX) {
+        const startFrame = tempo.beatToFrame(clip.startBeat, project.sampleRate);
+        if (startFrame + clip.lengthFrames > U32_MAX) {
           status.clipsDropped += 1;
           continue;
         }
         clips.push({
           bufferId,
           trackSlot: slot,
-          startFrame: clip.startFrame,
+          startFrame,
           lengthFrames: clip.lengthFrames,
           sourceOffsetFrames: clip.offsetFrames,
         });
