@@ -67,7 +67,8 @@
   .track-row {
     display: flex;
     align-items: stretch;
-    height: 64px;
+    flex: 1 1 0;
+    min-height: 48px;
     border-bottom: 1px solid var(--dw-border-soft);
   }
 

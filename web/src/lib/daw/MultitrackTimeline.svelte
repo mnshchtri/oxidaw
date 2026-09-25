@@ -64,17 +64,17 @@
     position: relative;
     flex: 1;
     min-height: 0;
-    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
   }
 
   .ruler-row {
     display: flex;
+    flex: 0 0 auto;
     height: 28px;
     border-bottom: 1px solid var(--dw-border);
     background: var(--dw-panel);
-    position: sticky;
-    top: 0;
-    z-index: 1;
   }
 
   .ruler-spacer {
@@ -110,8 +110,14 @@
   }
 
   .rows {
+    flex: 1;
+    min-height: 0;
     display: flex;
     flex-direction: column;
+    /* Rows flex to fill the available vertical space (see .track-row);
+       overflow-y is a fallback only, for pathologically short viewports
+       where the min-height floor on rows can't all fit. */
+    overflow-y: auto;
   }
 
   .playhead {
