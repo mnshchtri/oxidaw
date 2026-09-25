@@ -1,16 +1,22 @@
 <script lang="ts">
-  // Composition root for the M0 visual DAW shell. Everything below is laid
-  // out with CSS grid and driven by src/lib/mock-data.ts — see that file's
-  // header comment for what each section needs once real state lands.
+  // Composition root for the DAW shell. Most of what's below is laid out
+  // with CSS grid and driven by src/lib/mock-data.ts — see that file's
+  // header comment for what each section needs once real state lands
+  // (M2/M3). `AudioPanel` is the exception: as of M1 it's real, docked
+  // below the toolbar, and drives the shared `engineStore`
+  // (engine-store.svelte.ts) that TopToolbar's transport buttons and
+  // MixerPanel's ch-1 live meter also read from.
   import TopToolbar from './TopToolbar.svelte';
   import SoundLibrarySidebar from './SoundLibrarySidebar.svelte';
   import MultitrackTimeline from './MultitrackTimeline.svelte';
   import SpectralAnalyzer from './SpectralAnalyzer.svelte';
   import MixerPanel from './MixerPanel.svelte';
+  import AudioPanel from '../audio/AudioPanel.svelte';
 </script>
 
 <div class="daw-shell">
   <TopToolbar />
+  <AudioPanel />
   <div class="daw-main">
     <SoundLibrarySidebar />
     <MultitrackTimeline />
@@ -37,7 +43,7 @@
     --dw-accent-active: #4ade80;
 
     display: grid;
-    grid-template-rows: auto 1fr auto;
+    grid-template-rows: auto auto 1fr auto;
     height: 100%;
     min-height: 0;
     background: var(--dw-bg);

@@ -1,15 +1,24 @@
 <script lang="ts">
-  // Transport is purely cosmetic here: play/stop/record/loop toggle local UI
-  // state and drive a mock timecode clock. No audio engine is wired up — that
-  // starts at M1 (hello audio) and grows through M2 (real transport clock).
+  // Play/Stop are wired to the real engine as of M1 (see
+  // engine-store.svelte.ts): the first Play click loads the engine
+  // (AudioContext + AudioWorkletNode graph, via engine-loader.ts's
+  // loadEngine() — same user-gesture requirement as AudioPanel's "Start
+  // Audio" button, satisfied here because togglePlay's synchronous prefix
+  // runs inside this onclick handler before any `await`), subsequent clicks
+  // just toggle play/stop on the already-loaded transport. Record/Loop stay
+  // honest mock UI state — M1 scope is a single test-tone voice with no
+  // recording path. The timecode clock now runs off `engineStore.playing`
+  // (real) instead of its own local toggle; it is still a plain frame
+  // counter, not driven by `telemetry.playheadFrames` — a real transport
+  // clock is M2 scope.
   import Icon from './Icon.svelte';
+  import { engineStore } from '../audio/engine-store.svelte';
 
   const FPS = 30;
   // Arbitrary non-zero starting point so the readout looks "mid-session" —
   // matches the reference spec's example timecode (01:06:32:39).
   const START_FRAMES = ((1 * 3600 + 6 * 60 + 32) * FPS + 39) | 0;
 
-  let isPlaying = $state(false);
   let isRecording = $state(false);
   let isLooping = $state(false);
   let frames = $state(START_FRAMES);
@@ -40,38 +49,45 @@
     }
   }
 
-  function togglePlay() {
-    isPlaying = !isPlaying;
-    if (isPlaying) {
-      startClock();
-    } else {
-      stopClock();
+  async function togglePlay() {
+    if (engineStore.engineState === 'idle' || engineStore.engineState === 'error') {
+      await engineStore.start();
     }
+    if (engineStore.engineState !== 'ready') return; // still loading, or start() failed
+    engineStore.togglePlay();
   }
 
   function stopTransport() {
-    isPlaying = false;
     isRecording = false;
-    stopClock();
+    if (engineStore.engineState === 'ready') engineStore.stop();
   }
 
   function toggleRecord() {
+    // Cosmetic only — see header comment. Deliberately does not touch
+    // engineStore: there is no record command in the M1 ABI.
     isRecording = !isRecording;
-    if (isRecording) {
-      isPlaying = true;
-      startClock();
-    }
   }
 
   function toggleLoop() {
     isLooping = !isLooping;
   }
 
+  // Timecode clock now follows the real transport instead of local toggle
+  // state — starts/stops whenever engineStore.playing flips.
+  $effect(() => {
+    if (engineStore.playing) {
+      startClock();
+    } else {
+      stopClock();
+    }
+  });
+
   $effect(() => {
     return () => stopClock();
   });
 
   const timecode = $derived(formatTimecode(frames));
+  const isPlaying = $derived(engineStore.playing);
 </script>
 
 <header class="toolbar">

@@ -1,13 +1,17 @@
 <script lang="ts">
   // One mixer channel strip. Parameterized by mock data today; M3 swaps the
-  // static EQ knobs for real effect-parameter controls (see Knob.svelte) and
-  // M2 feeds the meter from real peak/RMS telemetry (ADR-0002) instead of the
-  // randomized decay simulated below.
+  // static EQ knobs for real effect-parameter controls (see Knob.svelte).
+  // The meter is the one exception as of M1: when the caller passes a
+  // non-null `liveLevel` (MixerPanel does this for channel ch-1 only,
+  // sourced from the real engine's RMS telemetry via engine-store.svelte.ts)
+  // this strip shows that real level and a "LIVE" badge instead of the
+  // randomized decay simulation every other channel still uses — those stay
+  // mock until M2 gives every channel a real signal to meter.
   import { onMount, onDestroy, untrack } from 'svelte';
   import type { MixerChannel } from '../mock-data';
   import Knob from './Knob.svelte';
 
-  let { channel }: { channel: MixerChannel } = $props();
+  let { channel, liveLevel = null }: { channel: MixerChannel; liveLevel?: number | null } = $props();
 
   // Seed local, user-adjustable strip state from the mock channel once —
   // deliberately not tracked, since these become independent UI state from
@@ -22,6 +26,7 @@
 
   onMount(() => {
     meterTimer = setInterval(() => {
+      if (liveLevel !== null) return; // real telemetry drives `meter` via the $effect below instead.
       const target = muted ? 0 : fader * (0.45 + Math.random() * 0.5);
       meter += (target - meter) * 0.35;
     }, 120);
@@ -29,6 +34,14 @@
 
   onDestroy(() => {
     if (meterTimer) clearInterval(meterTimer);
+  });
+
+  // Reflect real telemetry directly (no smoothing simulation needed — the
+  // engine's own telemetry is already per-block real data).
+  $effect(() => {
+    if (liveLevel !== null) {
+      meter = muted ? 0 : liveLevel;
+    }
   });
 
   function formatEq(v: number): string {
@@ -44,7 +57,12 @@
   class:active={channel.active}
   style={`--ch-color:${channel.color}; --fader-color:${faderColor}`}
 >
-  <div class="ch-name">{channel.name}</div>
+  <div class="ch-name">
+    {channel.name}
+    {#if liveLevel !== null}
+      <span class="live-badge" data-testid="channel-live-badge" title="Driven by real engine telemetry">LIVE</span>
+    {/if}
+  </div>
 
   <button type="button" class="insert">
     <span>{channel.insert}</span>
@@ -127,9 +145,22 @@
   }
 
   .ch-name {
+    display: flex;
+    align-items: center;
+    gap: 0.3rem;
     font-size: 0.72rem;
     font-weight: 600;
     color: var(--ch-color);
+  }
+
+  .live-badge {
+    font-size: 0.52rem;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    padding: 0.05rem 0.25rem;
+    border-radius: 3px;
+    background: var(--dw-accent-active);
+    color: #04220f;
   }
 
   .insert {
