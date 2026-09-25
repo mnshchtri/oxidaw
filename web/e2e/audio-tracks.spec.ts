@@ -89,8 +89,8 @@ test('clicking the ruler moves the playhead', async ({ page }) => {
   await page.getByTestId('session-play-button').click();
   await page.getByTestId('session-play-button').click();
 
-  // Bar 5 starts 4 bars × 120 px in (Timeline's PX_PER_BAR), which is 8 s
-  // at 4/4 and 120 BPM; 6 px further is 0.1 s.
+  // The timeline is 60 px/s (Timeline's PX_PER_SECOND), so at 4/4 and
+  // 120 BPM a bar is 120 px: bar 5 starts at 480 px, 8 s; 6 px further is 0.1 s.
   await page.getByTestId('ruler').click({ position: { x: 4 * 120 + 6, y: 10 } });
   await expect(page.getByTestId('session-timecode')).toContainText('5.1.1');
   await expect(page.getByTestId('session-timecode')).toContainText('0:08.1');

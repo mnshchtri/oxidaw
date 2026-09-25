@@ -81,9 +81,10 @@ oxidaw/
   crates/
     oxidaw-dsp/       # pure DSP primitives: filters, oscillators, envelopes, effects.
                        # no_std-friendly, zero allocation in process().
-    oxidaw-engine/    # audio graph, tracks, buses, mixer, transport, tempo map,
+    oxidaw-engine/    # audio graph, tracks, buses, mixer, transport,
                        # sample-accurate scheduling. Owns render state.
-    oxidaw-project/   # serde project document: versioned schema, validation, migrations.
+    oxidaw-project/   # serde project document: versioned schema, validation, migrations,
+                       # tempo map (beats <-> time, ADR-0010).
                        # The format's owner; the live model + undo are TS (ADR-0008).
     oxidaw-wasm/       # WASM bindings: raw extern "C" realtime ABI for the AudioWorklet
                        # (ADR-0001), plus a separate wasm-bindgen-based non-realtime
@@ -414,7 +415,7 @@ The playhead is split into two `u32` halves rather than an `f64` so that the who
 | arrangement A | `0x5500` | `0x8040` | UI thread | `0x40` header `{ clip_count u32 }` + `MAX_CLIPS × 32 B` clip records |
 | arrangement B | `0xD540` | `0x8040` | UI thread | same |
 
-Clip record: `buffer_id u32, track_slot u32, start_frame u32, length_frames u32, source_offset_frames u32`, 12 reserved bytes. All frames are at the project sample rate (the session runs its AudioContext at that rate). Records are sorted by `track_slot`.
+Clip record: `buffer_id u32, track_slot u32, start_frame u32, length_frames u32, source_offset_frames u32`, 12 reserved bytes. All frames are at the project sample rate (the session runs its AudioContext at that rate); `start_frame` is the clip's `startBeat` resolved through the tempo map on the main thread (ADR-0010). Records are sorted by `track_slot`.
 
 **Publishing (UI thread).** Write only when the engine has acknowledged the previous generation (`telemetry.arrangement_generation == published`): write any new buffer-table entries and table `(published + 1) & 1`, then push `CMD_ARRANGEMENT_SWAP(published + 1)`. The ring's publish store (§10.5 step 4) orders the plain table writes before the command, and the engine only ever reads the table it last acknowledged, so no table is read and written at once. Track gain/pan commands for a slot are sent before its clips are published.
 

@@ -7,8 +7,9 @@
   import { engineStore } from '../audio/engine-store.svelte';
   import { sessionAudio } from '../audio/session-audio.svelte';
   import { TRACK_KINDS, VOLUME_RANGE_DB, type Project, type Track } from '../project/model';
+  import { TempoMap } from '../project/tempo';
   import Meter from './Meter.svelte';
-  import { deleteTrack, formatVolume, snapToBeat, updateTrack } from './actions';
+  import { deleteTrack, formatVolume, updateTrack } from './actions';
   import { TRACK_KIND_ICONS } from './track-kind-icons';
 
   let { track, project }: { track: Track; project: Project } = $props();
@@ -17,7 +18,10 @@
 
   function importPicked(input: HTMLInputElement): void {
     // Imported clips start at the playhead, on the nearest beat.
-    const start = snapToBeat(engineStore.telemetry.playheadFrames, project);
+    const map = TempoMap.of(project);
+    const start = map.snapBeat(
+      map.frameToBeat(engineStore.telemetry.playheadFrames, project.sampleRate),
+    );
     for (const file of input.files ?? []) void sessionAudio.importFile(file, track.id, start);
     input.value = ''; // so picking the same file again still fires `change`
   }

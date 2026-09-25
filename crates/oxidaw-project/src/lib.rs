@@ -1,4 +1,4 @@
-//! Versioned project document format (schema v2): the JSON a project is
+//! Versioned project document format (schema v3): the JSON a project is
 //! saved as, in the browser today (IndexedDB) and on the server from M5.
 //!
 //! Per `docs/adr/0008-project-sessions-local-persistence.md`, the *live*
@@ -6,8 +6,9 @@
 //! (`web/src/lib/project/`). This crate owns the *document format*: the
 //! serde types, validation, and migrations, so that native code
 //! (`oxidaw-render` at M6, `oxidaw-server` at M5) reads exactly what the
-//! browser writes. `tests/fixtures/project-v2.json` is the golden document
-//! both sides test against; `project-v1.json` is kept to test migration.
+//! browser writes. `tests/fixtures/project-v3.json` is the golden document
+//! both sides test against; `project-v1.json` and `project-v2.json` are kept
+//! to test migration.
 //!
 //! ADR-0007's CRDT-readiness rules still apply: every addressable entity
 //! carries a stable UUID, and nothing is addressed by array position.
@@ -17,15 +18,19 @@
 pub mod audio;
 #[cfg(target_arch = "wasm32")]
 pub mod decoder_abi;
+pub mod tempo;
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// The schema version this crate writes, and the newest it can read.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// Inclusive tempo range accepted by validation, in beats per minute.
 pub const TEMPO_RANGE_BPM: (f64, f64) = (20.0, 999.0);
+
+/// Maximum entries in each of [`Project::tempo_map`] and [`Project::meter_map`].
+pub const MAX_MAP_ENTRIES: usize = 1024;
 
 /// Inclusive track volume range, in dB. The bottom of the range is treated
 /// as silence (−∞ dB) by the engine rather than as literally −60 dB.
@@ -37,7 +42,7 @@ pub const MAX_NAME_CHARS: usize = 100;
 /// A whole project: one session's worth of tracks plus its musical settings.
 //
 // `rename_all = "camelCase"` makes the JSON keys match TypeScript
-// conventions (`schemaVersion`, `tempoBpm`, …) while the Rust fields stay
+// conventions (`schemaVersion`, `tempoMap`, …) while the Rust fields stay
 // snake_case — serde renames at (de)serialization time, no runtime cost.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -52,10 +57,10 @@ pub struct Project {
     pub created_at_ms: u64,
     /// Last modification time, Unix epoch milliseconds.
     pub updated_at_ms: u64,
-    /// Project tempo in beats per minute (single tempo; a tempo map is M2).
-    pub tempo_bpm: f64,
-    /// Project time signature.
-    pub time_signature: TimeSignature,
+    /// Tempo changes, from beat 0 onwards (ADR-0010).
+    pub tempo_map: Vec<TempoPoint>,
+    /// Time signature changes, from bar 0 onwards (ADR-0010).
+    pub meter_map: Vec<MeterChange>,
     /// Session sample rate the project was created at, in Hz.
     pub sample_rate: u32,
     /// Tracks in display order (top to bottom). Order is meaningful for
@@ -88,8 +93,9 @@ pub struct Asset {
     pub frames: u64,
 }
 
-/// A region of an [`Asset`] placed on an audio track's timeline. All
-/// positions are in frames at the project sample rate.
+/// A region of an [`Asset`] placed on an audio track's timeline. Its start
+/// is musical (it stays on its beat when the tempo changes); its content is
+/// in frames at the project sample rate, since audio isn't time-stretched.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Clip {
@@ -97,18 +103,31 @@ pub struct Clip {
     pub id: Uuid,
     /// The asset this clip plays.
     pub asset_id: Uuid,
-    /// Timeline position of the clip's first frame.
-    pub start_frame: u64,
+    /// Timeline position of the clip's first frame, in quarter-note beats.
+    pub start_beat: f64,
     /// Offset into the asset where the clip starts playing.
     pub offset_frames: u64,
     /// Clip length; `offset_frames + length_frames` must not pass the asset's end.
     pub length_frames: u64,
 }
 
-/// A musical time signature, e.g. 4/4 or 6/8.
+/// A tempo that holds from `beat` until the next point.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TempoPoint {
+    /// Position in quarter-note beats from the start of the song.
+    pub beat: f64,
+    /// Quarter-note beats per minute, within [`TEMPO_RANGE_BPM`].
+    pub bpm: f64,
+}
+
+/// A time signature, e.g. 4/4 or 6/8, that holds from the start of `bar`
+/// until the next change. Anchored by bar so a change is always on a bar line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct TimeSignature {
+pub struct MeterChange {
+    /// 0-based bar where this signature starts.
+    pub bar: u32,
     /// Beats per bar.
     pub numerator: u8,
     /// Note value of one beat; must be a power of two.
@@ -187,6 +206,9 @@ pub fn load(json: &str) -> Result<Project, ProjectError> {
     if version == 1 {
         value = migrate_v1_to_v2(value)?;
     }
+    if version <= 2 {
+        value = migrate_v2_to_v3(value)?;
+    }
     let project: Project = serde_json::from_value(value)?;
     project.validate()?;
     Ok(project)
@@ -215,6 +237,62 @@ fn migrate_v1_to_v2(mut value: serde_json::Value) -> Result<serde_json::Value, P
     Ok(value)
 }
 
+/// v3 replaces the single `tempoBpm`/`timeSignature` with one-entry maps,
+/// and clip `startFrame`s with `startBeat`s at that tempo (ADR-0010).
+fn migrate_v2_to_v3(mut value: serde_json::Value) -> Result<serde_json::Value, ProjectError> {
+    use serde_json::{json, Value};
+    let malformed =
+        || ProjectError::Invalid("v2 document is missing tempo, meter or tracks".into());
+
+    let project = value.as_object_mut().ok_or_else(malformed)?;
+    let bpm = project
+        .get("tempoBpm")
+        .and_then(Value::as_f64)
+        .ok_or_else(malformed)?;
+    let rate = project
+        .get("sampleRate")
+        .and_then(Value::as_u64)
+        .and_then(|r| u32::try_from(r).ok())
+        .ok_or_else(malformed)?;
+    let signature = project.remove("timeSignature").ok_or_else(malformed)?;
+    project.remove("tempoBpm");
+    project.insert("schemaVersion".into(), json!(3));
+    project.insert("tempoMap".into(), json!([{ "beat": 0.0, "bpm": bpm }]));
+    project.insert(
+        "meterMap".into(),
+        json!([{ "bar": 0, "numerator": signature["numerator"], "denominator": signature["denominator"] }]),
+    );
+    let tracks = project
+        .get_mut("tracks")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(malformed)?;
+    for track in tracks {
+        let Some(clips) = track.get_mut("clips").and_then(Value::as_array_mut) else {
+            continue; // validation reports a track without clips
+        };
+        for clip in clips {
+            let clip = clip.as_object_mut().ok_or_else(malformed)?;
+            let frame = clip
+                .remove("startFrame")
+                .and_then(|f| f.as_u64())
+                .ok_or_else(malformed)?;
+            clip.insert(
+                "startBeat".into(),
+                json!(frames_to_beat_at(frame, bpm, rate)),
+            );
+        }
+    }
+    Ok(value)
+}
+
+/// The beat `frame` falls on at a constant `bpm` and `sample_rate`. Used by
+/// the v2 → v3 migration; `web/src/lib/project/model.ts` evaluates the same
+/// expression in the same order.
+pub fn frames_to_beat_at(frame: u64, bpm: f64, sample_rate: u32) -> f64 {
+    // u64 → f64 is exact below 2^53 frames (≈ 5,900 years at 48 kHz).
+    frame as f64 * bpm / (60.0 * f64::from(sample_rate))
+}
+
 impl Project {
     /// Checks every range/consistency rule the type system can't express.
     pub fn validate(&self) -> Result<(), ProjectError> {
@@ -224,23 +302,7 @@ impl Project {
             return invalid(format!("schemaVersion must be {SCHEMA_VERSION}"));
         }
         validate_name("project name", &self.name)?;
-        let (lo, hi) = TEMPO_RANGE_BPM;
-        if !(lo..=hi).contains(&self.tempo_bpm) {
-            return invalid(format!("tempo {} outside {lo}..={hi} BPM", self.tempo_bpm));
-        }
-        let ts = self.time_signature;
-        if !(1..=32).contains(&ts.numerator) {
-            return invalid(format!(
-                "time signature numerator {} outside 1..=32",
-                ts.numerator
-            ));
-        }
-        if !(ts.denominator.is_power_of_two() && ts.denominator <= 32) {
-            return invalid(format!(
-                "time signature denominator {} is not one of 1, 2, 4, 8, 16, 32",
-                ts.denominator
-            ));
-        }
+        self.validate_maps()?;
         if !(8_000..=384_000).contains(&self.sample_rate) {
             return invalid(format!(
                 "sample rate {} outside 8000..=384000 Hz",
@@ -293,10 +355,64 @@ impl Project {
                         clip.id, asset.id
                     ));
                 }
-                if clip.start_frame.checked_add(clip.length_frames).is_none() {
-                    return invalid(format!("clip {} ends past the end of time", clip.id));
+                // `is_finite` is false for NaN and ±∞; a plain `< 0.0` would let NaN through.
+                if !clip.start_beat.is_finite() || clip.start_beat < 0.0 {
+                    return invalid(format!(
+                        "clip {} start {} is not a position",
+                        clip.id, clip.start_beat
+                    ));
                 }
             }
+        }
+        Ok(())
+    }
+
+    fn validate_maps(&self) -> Result<(), ProjectError> {
+        let invalid = |msg: String| Err(ProjectError::Invalid(msg));
+
+        if self.tempo_map.is_empty() || self.tempo_map.len() > MAX_MAP_ENTRIES {
+            return invalid(format!("tempo map needs 1..={MAX_MAP_ENTRIES} points"));
+        }
+        if self.tempo_map[0].beat != 0.0 {
+            return invalid("tempo map must start at beat 0".into());
+        }
+        let (lo, hi) = TEMPO_RANGE_BPM;
+        for point in &self.tempo_map {
+            if !(lo..=hi).contains(&point.bpm) {
+                return invalid(format!("tempo {} outside {lo}..={hi} BPM", point.bpm));
+            }
+            if !point.beat.is_finite() {
+                return invalid(format!("tempo point at {} is not a position", point.beat));
+            }
+        }
+        // `windows(2)` yields every overlapping pair `[a, b]` of neighbours.
+        // NaN positions were rejected above, so `<=` is a total order here.
+        if self.tempo_map.windows(2).any(|w| w[1].beat <= w[0].beat) {
+            return invalid("tempo map positions must be strictly increasing".into());
+        }
+
+        if self.meter_map.is_empty() || self.meter_map.len() > MAX_MAP_ENTRIES {
+            return invalid(format!("meter map needs 1..={MAX_MAP_ENTRIES} changes"));
+        }
+        if self.meter_map[0].bar != 0 {
+            return invalid("meter map must start at bar 0".into());
+        }
+        for change in &self.meter_map {
+            if !(1..=32).contains(&change.numerator) {
+                return invalid(format!(
+                    "time signature numerator {} outside 1..=32",
+                    change.numerator
+                ));
+            }
+            if !(change.denominator.is_power_of_two() && change.denominator <= 32) {
+                return invalid(format!(
+                    "time signature denominator {} is not one of 1, 2, 4, 8, 16, 32",
+                    change.denominator
+                ));
+            }
+        }
+        if self.meter_map.windows(2).any(|w| w[1].bar <= w[0].bar) {
+            return invalid("meter map bars must be strictly increasing".into());
         }
         Ok(())
     }
@@ -371,7 +487,8 @@ fn is_hex_color(s: &str) -> bool {
 mod tests {
     use super::*;
 
-    const FIXTURE: &str = include_str!("../tests/fixtures/project-v2.json");
+    const FIXTURE: &str = include_str!("../tests/fixtures/project-v3.json");
+    const FIXTURE_V2: &str = include_str!("../tests/fixtures/project-v2.json");
     const FIXTURE_V1: &str = include_str!("../tests/fixtures/project-v1.json");
 
     fn fixture() -> Project {
@@ -400,10 +517,10 @@ mod tests {
 
     #[test]
     fn rejects_newer_schema_version() {
-        let json = FIXTURE.replacen("\"schemaVersion\":2", "\"schemaVersion\":3", 1);
+        let json = FIXTURE.replacen("\"schemaVersion\":3", "\"schemaVersion\":4", 1);
         assert!(matches!(
             load(&json),
-            Err(ProjectError::UnsupportedVersion { found: 3 })
+            Err(ProjectError::UnsupportedVersion { found: 4 })
         ));
     }
 
@@ -414,6 +531,42 @@ mod tests {
         assert!(project.assets.is_empty());
         assert!(project.tracks.iter().all(|t| t.clips.is_empty()));
         assert_eq!(project.tracks[1].volume_db, -6.5);
+        assert_eq!(
+            project.tempo_map,
+            [TempoPoint {
+                beat: 0.0,
+                bpm: 120.0
+            }]
+        );
+    }
+
+    #[test]
+    fn migrates_v2_documents() {
+        let project = load(FIXTURE_V2).expect("v2 fixture migrates");
+        assert_eq!(project.schema_version, SCHEMA_VERSION);
+        assert_eq!(
+            project.tempo_map,
+            [TempoPoint {
+                beat: 0.0,
+                bpm: 120.0
+            }]
+        );
+        assert_eq!(
+            project.meter_map,
+            [MeterChange {
+                bar: 0,
+                numerator: 4,
+                denominator: 4
+            }]
+        );
+        // startFrame 96_000 at 120 BPM and 48 kHz is 2 s, beat 4 (bar 2).
+        let clip = &project.tracks[0].clips[0];
+        assert_eq!(clip.start_beat, 4.0);
+        let map = tempo::TempoMap::new(&project.tempo_map, &project.meter_map);
+        assert_eq!(
+            map.beat_to_frame(clip.start_beat, project.sample_rate),
+            96_000
+        );
     }
 
     #[test]
@@ -437,10 +590,18 @@ mod tests {
     fn rejects_out_of_range_values() {
         // An array of plain function pointers: closures that capture nothing
         // coerce to `fn(&mut Project)`, so they can share one array type.
-        let cases: [fn(&mut Project); 16] = [
-            |p| p.tempo_bpm = 10.0,
-            |p| p.time_signature.denominator = 3,
-            |p| p.time_signature.numerator = 0,
+        let cases: [fn(&mut Project); 25] = [
+            |p| p.tempo_map[0].bpm = 10.0,
+            |p| p.tempo_map[1].bpm = f64::NAN,
+            |p| p.tempo_map[0].beat = 1.0,
+            |p| p.tempo_map[1].beat = 0.0, // not after the first point
+            |p| p.tempo_map[1].beat = f64::INFINITY,
+            |p| p.tempo_map.clear(),
+            |p| p.meter_map[0].denominator = 3,
+            |p| p.meter_map[1].numerator = 0,
+            |p| p.meter_map[0].bar = 1,
+            |p| p.meter_map[1].bar = 0,
+            |p| p.meter_map.clear(),
             |p| p.name = "   ".into(),
             |p| p.tracks[0].volume_db = f32::NAN,
             |p| p.tracks[0].pan = 1.5,
@@ -452,7 +613,8 @@ mod tests {
             |p| p.tracks[0].clips[0].asset_id = p.tracks[1].id,
             |p| p.tracks[0].clips[0].length_frames = 0,
             |p| p.tracks[0].clips[0].offset_frames = 16_001, // 16_001 + 144_000 > 160_000
-            |p| p.tracks[0].clips[0].start_frame = u64::MAX,
+            |p| p.tracks[0].clips[0].start_beat = -1.0,
+            |p| p.tracks[0].clips[0].start_beat = f64::NAN,
             |p| {
                 let clip = p.tracks[0].clips.remove(0);
                 p.tracks[1].clips.push(clip); // an instrument track

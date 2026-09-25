@@ -15,3 +15,4 @@ An ADR is immutable once accepted — if a decision changes later, write a new A
 | [0007](0007-project-model-undo-crdt-readiness.md) | Project model & undo: command-pattern stack now, CRDT-ready shape, no CRDT until M8 | Accepted (undo/live-model parts superseded by 0008) |
 | [0008](0008-project-sessions-local-persistence.md) | Projects & sessions: TypeScript-owned editing model, Rust-owned schema, local-first persistence | Accepted (partially supersedes 0007) |
 | [0009](0009-audio-tracks.md) | Audio tracks: import in a decode Worker, shared sample memory, layout v2 double-buffered arrangement | Accepted |
+| [0010](0010-tempo-map.md) | Tempo map: clips anchored in beats, schema v3, time-linear timeline, engine stays frame-only | Accepted |

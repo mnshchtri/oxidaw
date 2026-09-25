@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import {
+  addMeterChange,
+  addTempoPoint,
   addTrack,
   importClip,
   removeClip,
+  removeMeterChange,
+  removeTempoPoint,
   removeTrack,
+  setTempo,
   setTimeSignature,
   setTrackField,
 } from './edits';
@@ -29,7 +34,7 @@ const asset: Asset = {
 const clip: Clip = {
   id: 'c0000000-0000-4000-8000-000000000001',
   assetId: asset.id,
-  startFrame: 0,
+  startBeat: 0,
   offsetFrames: 0,
   lengthFrames: 48000,
 };
@@ -91,9 +96,44 @@ describe('edits', () => {
   it('setTimeSignature does not alias the caller’s object', () => {
     const project = projectWithTracks(0);
     const ts = { numerator: 3, denominator: 4 };
-    setTimeSignature(project, ts).apply(project);
+    setTimeSignature(project, 0, ts).apply(project);
     ts.numerator = 7;
-    expect(project.timeSignature.numerator).toBe(3);
+    expect(project.meterMap[0]).toEqual({ bar: 0, numerator: 3, denominator: 4 });
+  });
+
+  it('tempo points are added in order, edited by position, and removed with undo', () => {
+    const project = projectWithTracks(0);
+    addTempoPoint({ beat: 16, bpm: 90 }).apply(project);
+    addTempoPoint({ beat: 8, bpm: 100 }).apply(project);
+    expect(project.tempoMap.map((t) => t.beat)).toEqual([0, 8, 16]);
+    expect(validateProject(project)).toBeNull();
+
+    const change = setTempo(project, 8, 105);
+    expect(change.mergeKey).toBe('tempo:8');
+    change.apply(project);
+    expect(project.tempoMap[1].bpm).toBe(105);
+
+    const remove = removeTempoPoint(project, 8);
+    remove.apply(project);
+    expect(project.tempoMap.map((t) => t.beat)).toEqual([0, 16]);
+    remove.revert(project);
+    expect(project.tempoMap[1]).toEqual({ beat: 8, bpm: 105 });
+    expect(() => removeTempoPoint(project, 0)).toThrow(/first/);
+  });
+
+  it('meter changes are added in order and removed with undo', () => {
+    const project = projectWithTracks(0);
+    const add = addMeterChange({ bar: 4, numerator: 6, denominator: 8 });
+    add.apply(project);
+    expect(project.meterMap.map((m) => m.bar)).toEqual([0, 4]);
+    expect(validateProject(project)).toBeNull();
+    const remove = removeMeterChange(project, 4);
+    remove.apply(project);
+    expect(project.meterMap).toHaveLength(1);
+    remove.revert(project);
+    add.revert(project);
+    expect(project.meterMap).toEqual([{ bar: 0, numerator: 4, denominator: 4 }]);
+    expect(() => removeMeterChange(project, 0)).toThrow(/first/);
   });
 
   it('importClip adds the asset and clip as one undo step', () => {

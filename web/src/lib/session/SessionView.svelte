@@ -12,7 +12,8 @@
   import Mixer from './Mixer.svelte';
   import SessionToolbar from './SessionToolbar.svelte';
   import Timeline from './Timeline.svelte';
-  import { deleteSelectedClip } from './actions';
+  import { TempoMap } from '../project/tempo';
+  import { deleteSelection } from './actions';
   import { selection } from './selection.svelte';
   import { playheadSeconds } from './timecode';
 
@@ -44,8 +45,32 @@
     });
     return () => {
       sessionAudio.close();
-      selection.clip = null;
+      selection.current = null;
     };
+  });
+
+  // The playhead keeps its beat when the tempo map changes, by edit, undo
+  // or redo (ADR-0010 §4): read its beat under the old map, seek to that
+  // beat under the new one. Meter edits don't move beats in time, so only
+  // the tempo map matters. Not reactive state: it's the previous value.
+  let previousTempo: { projectId: string; key: string; map: TempoMap } | null = null;
+
+  $effect(() => {
+    const project = sessionStore.project;
+    if (!project || sessionStore.status !== 'ready') return;
+    // Serialising reads every point, so any tempo edit re-runs this.
+    const key = JSON.stringify(project.tempoMap);
+    untrack(() => {
+      const map = TempoMap.of(project);
+      const previous = previousTempo;
+      previousTempo = { projectId: project.id, key, map };
+      if (previous?.projectId !== project.id || previous.key === key) return;
+      const beat = previous.map.frameToBeat(
+        engineStore.telemetry.playheadFrames,
+        project.sampleRate,
+      );
+      engineStore.seek(map.beatToFrame(beat, project.sampleRate));
+    });
   });
 
   const playheadSec = $derived(
@@ -76,7 +101,7 @@
       event.preventDefault();
       engineStore.seek(0);
     } else if ((key === 'delete' || key === 'backspace') && !mod) {
-      if (deleteSelectedClip()) event.preventDefault();
+      if (deleteSelection()) event.preventDefault();
     } else if (key === ' ' && !mod) {
       // A focused button or select would otherwise also act on Space.
       if (event.target instanceof HTMLButtonElement || event.target instanceof HTMLSelectElement) {

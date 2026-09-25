@@ -3,7 +3,7 @@
 // ADR-0007, so it can later be re-targeted to CRDT operations (M8).
 
 import type { Edit } from './history.svelte';
-import type { Asset, Clip, Project, TimeSignature, Track } from './model';
+import type { Asset, Clip, MeterChange, Project, TempoPoint, TimeSignature, Track } from './model';
 
 function trackById(project: Project, id: string): Track {
   const track = project.tracks.find((t) => t.id === id);
@@ -129,29 +129,108 @@ export function renameProject(project: Project, name: string): Edit {
   };
 }
 
-export function setTempo(project: Project, bpm: number): Edit {
-  const before = project.tempoBpm;
+// Tempo and meter entries are keyed by position (ADR-0010 §1): a tempo
+// point by its beat, a meter change by its bar. The first entry of each map
+// (at 0) always exists and can be changed but not removed.
+
+function tempoIndex(p: Project, beat: number): number {
+  const index = p.tempoMap.findIndex((t) => t.beat === beat);
+  if (index < 0) throw new Error(`no tempo point at beat ${beat}`);
+  return index;
+}
+
+function meterIndex(p: Project, bar: number): number {
+  const index = p.meterMap.findIndex((m) => m.bar === bar);
+  if (index < 0) throw new Error(`no meter change at bar ${bar}`);
+  return index;
+}
+
+/** Inserts keeping the map sorted by `key`. */
+function insertSorted<T>(items: T[], item: T, key: (t: T) => number): void {
+  const at = items.findIndex((t) => key(t) > key(item));
+  items.splice(at < 0 ? items.length : at, 0, item);
+}
+
+/** Changes the tempo of the point at `beat`. */
+export function setTempo(project: Project, beat: number, bpm: number): Edit {
+  const before = project.tempoMap[tempoIndex(project, beat)].bpm;
   return {
     label: 'Change tempo',
-    mergeKey: 'project:tempo',
+    mergeKey: `tempo:${beat}`,
     apply: (p) => {
-      p.tempoBpm = bpm;
+      p.tempoMap[tempoIndex(p, beat)].bpm = bpm;
     },
     revert: (p) => {
-      p.tempoBpm = before;
+      p.tempoMap[tempoIndex(p, beat)].bpm = before;
     },
   };
 }
 
-export function setTimeSignature(project: Project, ts: TimeSignature): Edit {
-  const before = { ...project.timeSignature };
+export function addTempoPoint(point: TempoPoint): Edit {
+  return {
+    label: 'Add tempo change',
+    apply: (p) => {
+      insertSorted(p.tempoMap, { ...point }, (t) => t.beat);
+    },
+    revert: (p) => {
+      p.tempoMap.splice(tempoIndex(p, point.beat), 1);
+    },
+  };
+}
+
+export function removeTempoPoint(project: Project, beat: number): Edit {
+  if (beat === 0) throw new Error('the first tempo point cannot be removed');
+  const snapshot = { ...project.tempoMap[tempoIndex(project, beat)] };
+  return {
+    label: 'Delete tempo change',
+    apply: (p) => {
+      p.tempoMap.splice(tempoIndex(p, beat), 1);
+    },
+    revert: (p) => {
+      insertSorted(p.tempoMap, { ...snapshot }, (t) => t.beat);
+    },
+  };
+}
+
+/** Changes the time signature that starts at `bar`. */
+export function setTimeSignature(project: Project, bar: number, ts: TimeSignature): Edit {
+  const { numerator, denominator } = project.meterMap[meterIndex(project, bar)];
   return {
     label: 'Change time signature',
     apply: (p) => {
-      p.timeSignature = { ...ts };
+      Object.assign(p.meterMap[meterIndex(p, bar)], {
+        numerator: ts.numerator,
+        denominator: ts.denominator,
+      });
     },
     revert: (p) => {
-      p.timeSignature = { ...before };
+      Object.assign(p.meterMap[meterIndex(p, bar)], { numerator, denominator });
+    },
+  };
+}
+
+export function addMeterChange(change: MeterChange): Edit {
+  return {
+    label: 'Add time signature change',
+    apply: (p) => {
+      insertSorted(p.meterMap, { ...change }, (m) => m.bar);
+    },
+    revert: (p) => {
+      p.meterMap.splice(meterIndex(p, change.bar), 1);
+    },
+  };
+}
+
+export function removeMeterChange(project: Project, bar: number): Edit {
+  if (bar === 0) throw new Error('the first time signature cannot be removed');
+  const snapshot = { ...project.meterMap[meterIndex(project, bar)] };
+  return {
+    label: 'Delete time signature change',
+    apply: (p) => {
+      p.meterMap.splice(meterIndex(p, bar), 1);
+    },
+    revert: (p) => {
+      insertSorted(p.meterMap, { ...snapshot }, (m) => m.bar);
     },
   };
 }

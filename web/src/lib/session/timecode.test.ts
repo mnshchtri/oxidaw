@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { TempoMap } from '../project/tempo';
 import { formatBarsBeats, formatClock, playheadSeconds } from './timecode';
 
-const fourFour = { tempoBpm: 120, timeSignature: { numerator: 4, denominator: 4 } };
+const fourFour = new TempoMap([{ beat: 0, bpm: 120 }], [{ bar: 0, numerator: 4, denominator: 4 }]);
 
 describe('formatClock', () => {
   it('formats minutes, seconds, milliseconds', () => {
@@ -23,8 +24,30 @@ describe('formatBarsBeats', () => {
 
   it('follows the time signature', () => {
     // 3/4 at 120 BPM: 1.5 s per bar.
-    const threeFour = { tempoBpm: 120, timeSignature: { numerator: 3, denominator: 4 } };
+    const threeFour = new TempoMap(
+      [{ beat: 0, bpm: 120 }],
+      [{ bar: 0, numerator: 3, denominator: 4 }],
+    );
     expect(formatBarsBeats(1.5, threeFour)).toBe('2.1.1');
+  });
+
+  it('follows tempo and meter changes', () => {
+    // Bar 1 (0-based) switches to 6/8 at beat 4 = 2 s; the tempo halves at
+    // beat 5 = 2.5 s, so an eighth note lasts 0.5 s from there.
+    const map = new TempoMap(
+      [
+        { beat: 0, bpm: 120 },
+        { beat: 5, bpm: 60 },
+      ],
+      [
+        { bar: 0, numerator: 4, denominator: 4 },
+        { bar: 1, numerator: 6, denominator: 8 },
+      ],
+    );
+    expect(formatBarsBeats(2, map)).toBe('2.1.1');
+    expect(formatBarsBeats(2.25, map)).toBe('2.2.1');
+    expect(formatBarsBeats(2.5, map)).toBe('2.3.1');
+    expect(formatBarsBeats(3, map)).toBe('2.4.1');
   });
 });
 

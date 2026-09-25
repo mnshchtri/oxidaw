@@ -1,6 +1,8 @@
 <script lang="ts">
   // Session toolbar: back to the hub, project name, undo/redo, transport,
-  // timecode, tempo and meter, save state, and the panel toggles.
+  // timecode, tempo and meter, save state, and the panel toggles. The tempo
+  // and meter fields edit the entry in effect at the playhead, or the
+  // selected marker (ADR-0010 §6).
   //
   // Return to start (Home) and Play/Pause (Space); clicking the ruler
   // seeks anywhere.
@@ -10,7 +12,9 @@
   import { renameProject, setTempo, setTimeSignature } from '../project/edits';
   import { TEMPO_RANGE_BPM, TIME_SIGNATURE_DENOMINATORS, type Project } from '../project/model';
   import { sessionStore } from '../project/session-store.svelte';
+  import { TempoMap } from '../project/tempo';
   import { hubHref } from '../router.svelte';
+  import { meterChangeAt, tempoPointAt } from './actions';
   import { formatBarsBeats, formatClock } from './timecode';
 
   let {
@@ -21,6 +25,9 @@
   }: { project: Project; playheadSec: number; mixerOpen: boolean; engineOpen: boolean } = $props();
 
   const history = $derived(sessionStore.history);
+  const tempo = $derived(TempoMap.of(project));
+  const tempoPoint = $derived(tempoPointAt(project, engineStore.telemetry.playheadFrames));
+  const meter = $derived(meterChangeAt(project, engineStore.telemetry.playheadFrames));
 
   const SAVE_LABELS = {
     saved: 'Saved',
@@ -33,20 +40,22 @@
     const bpm = Number(input.value);
     // An empty field reads as 0, which the range check rejects too.
     if (input.value !== '' && bpm >= TEMPO_RANGE_BPM[0] && bpm <= TEMPO_RANGE_BPM[1]) {
-      if (bpm !== project.tempoBpm) sessionStore.apply(setTempo(project, bpm));
+      if (bpm !== tempoPoint.bpm) sessionStore.apply(setTempo(project, tempoPoint.beat, bpm));
     } else {
-      input.value = String(project.tempoBpm);
+      input.value = String(tempoPoint.bpm);
     }
   }
 
   function commitNumerator(input: HTMLInputElement): void {
     const numerator = Number(input.value);
     if (Number.isInteger(numerator) && numerator >= 1 && numerator <= 32) {
-      if (numerator !== project.timeSignature.numerator) {
-        sessionStore.apply(setTimeSignature(project, { ...project.timeSignature, numerator }));
+      if (numerator !== meter.numerator) {
+        sessionStore.apply(
+          setTimeSignature(project, meter.bar, { numerator, denominator: meter.denominator }),
+        );
       }
     } else {
-      input.value = String(project.timeSignature.numerator);
+      input.value = String(meter.numerator);
     }
   }
 
@@ -121,7 +130,7 @@
       <Icon name={engineStore.playing ? 'pause' : 'play'} size={16} />
     </button>
     <output class="timecode" data-testid="session-timecode">
-      <span class="bars">{formatBarsBeats(playheadSec, project)}</span>
+      <span class="bars">{formatBarsBeats(playheadSec, tempo)}</span>
       <span class="clock">{formatClock(playheadSec)}</span>
     </output>
     {#if engineStore.engineState === 'error'}
@@ -139,7 +148,7 @@
         min={TEMPO_RANGE_BPM[0]}
         max={TEMPO_RANGE_BPM[1]}
         step="0.01"
-        value={project.tempoBpm}
+        value={tempoPoint.bpm}
         aria-label="Tempo (BPM)"
         onchange={(e) => commitTempo(e.currentTarget)}
         data-testid="session-tempo"
@@ -151,18 +160,18 @@
         type="number"
         min="1"
         max="32"
-        value={project.timeSignature.numerator}
+        value={meter.numerator}
         aria-label="Beats per bar"
         onchange={(e) => commitNumerator(e.currentTarget)}
       />
       /
       <select
-        value={project.timeSignature.denominator}
+        value={meter.denominator}
         aria-label="Beat unit"
         onchange={(e) =>
           sessionStore.apply(
-            setTimeSignature(project, {
-              ...project.timeSignature,
+            setTimeSignature(project, meter.bar, {
+              numerator: meter.numerator,
               denominator: Number(e.currentTarget.value),
             }),
           )}

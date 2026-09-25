@@ -48,32 +48,32 @@ describe('History', () => {
   it('merges same-key edits within the window into one undo step', () => {
     const { project, history, advance } = setup();
     for (const bpm of [121, 122, 123]) {
-      history.push(setTempo(project, bpm));
+      history.push(setTempo(project, 0, bpm));
       advance(200);
     }
-    expect(project.tempoBpm).toBe(123);
+    expect(project.tempoMap[0].bpm).toBe(123);
     history.undo();
-    expect(project.tempoBpm).toBe(120);
+    expect(project.tempoMap[0].bpm).toBe(120);
     expect(history.canUndo).toBe(false);
   });
 
   it('does not merge edits further apart than the window', () => {
     const { project, history, advance } = setup();
-    history.push(setTempo(project, 121));
+    history.push(setTempo(project, 0, 121));
     advance(1500);
-    history.push(setTempo(project, 122));
+    history.push(setTempo(project, 0, 122));
     history.undo();
-    expect(project.tempoBpm).toBe(121);
+    expect(project.tempoMap[0].bpm).toBe(121);
   });
 
   it('does not merge into a redone edit', () => {
     const { project, history } = setup();
-    history.push(setTempo(project, 121));
+    history.push(setTempo(project, 0, 121));
     history.undo();
     history.redo();
-    history.push(setTempo(project, 130));
+    history.push(setTempo(project, 0, 130));
     history.undo();
-    expect(project.tempoBpm).toBe(121);
+    expect(project.tempoMap[0].bpm).toBe(121);
   });
 
   it('reports every change', () => {

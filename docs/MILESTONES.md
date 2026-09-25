@@ -7,7 +7,7 @@ Status legend: ✅ done · 🔄 in progress · ⬜ not started
 | M0 — Research + ADRs + ARCHITECTURE.md + repo skeleton + CI | ✅ done |
 | M1 — Hello audio (WASM sine wave in AudioWorklet, SAB command queue, latency report) | ⬜ |
 | S — Project hub + DAW sessions ([ADR-0008](adr/0008-project-sessions-local-persistence.md)), phase 1 | 🔄 |
-| M2 — Engine core: transport, tempo, tracks, mixer, metering | 🔄 audio tracks done ([ADR-0009](adr/0009-audio-tracks.md)); tempo map open |
+| M2 — Engine core: transport, tempo, tracks, mixer, metering | ✅ ([ADR-0009](adr/0009-audio-tracks.md), [ADR-0010](adr/0010-tempo-map.md)) |
 | M3 — DSP effects + preset system + effects rack UI | ⬜ |
 | M4 — Timeline editing, undo/redo, recording | ⬜ |
 | M5 — Backend: auth, project save/load, uploads, presets | ⬜ |
@@ -143,7 +143,7 @@ return-to-start, which needed a seek command the v1 ABI lacked.
 - Mixer: gain, constant-power pan, mute/solo, peak+RMS metering (ADR-0002 telemetry ring → Canvas meters per ADR-0004).
 - Minimal read-only timeline view (adjustment #1 above).
 
-**Status** ([ADR-0009](adr/0009-audio-tracks.md), layout v2, schema v2):
+**Status** ✅ ([ADR-0009](adr/0009-audio-tracks.md), [ADR-0010](adr/0010-tempo-map.md); layout v2, schema v3):
 
 - [x] Import (file picker per audio track, or drop files on its lane):
   `symphonia` decode + rubato resample to the project rate in a Web Worker
@@ -157,13 +157,19 @@ return-to-start, which needed a seek command the v1 ABI lacked.
 - [x] Meters: per-track and master peak meters on canvas (engine-side
   ballistics). Master RMS stays in telemetry.
 - [x] Seek: click the ruler; return to start (button, Home).
-- [ ] Tempo map — single tempo only so far.
+- [x] Tempo map (ADR-0010): step tempo changes and time-signature changes
+  on a tempo lane (+ Tempo / + Meter at the playhead, click to select,
+  Delete, toolbar edits the entry in effect). Clips are placed in beats and
+  keep their bar through tempo edits; so does the playhead. The timeline is
+  time-linear (60 px/s). Conversion math in `oxidaw-project::tempo`,
+  mirrored in TypeScript and checked against shared vectors.
 - [x] Commands apply at their `sample_offset` within a block (the UI
   sends `0` for now; nothing is scheduled ahead yet).
 
 Known limits: 64 audio tracks, 256 imported files and 1024 clips per
 session; no clip playback on the MessagePort fallback (no shared memory);
-channels beyond two are dropped; no declick on seek or clip edges (M4).
+channels beyond two are dropped; no declick on seek or clip edges (M4);
+no tempo ramps, time-stretching or metronome (ADR-0010 §7).
 
 ## M3 — DSP effects + presets
 
