@@ -26,8 +26,12 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 /// `"OXDW"` read as little-endian bytes.
 pub const SHM_MAGIC: u32 = 0x5744_584F;
-/// Bumped only if this module's byte layout changes; `oxidaw_init` refuses
-/// to start if the host doesn't agree (see [`OXIDAW_ERR_LAYOUT_VERSION`]).
+/// Bumped only if this module's byte layout changes. `oxidaw_init` has no
+/// host-supplied value to compare this against (its signature is fixed at
+/// 3 params per ARCHITECTURE.md §10.1); the host is responsible for
+/// reading this field back out of the header after `oxidaw_init` returns
+/// and refusing to start if it disagrees — see [`OXIDAW_ERR_LAYOUT_VERSION`]
+/// and `docs/dsp/wasm-abi.md`'s "Deviations from ADR-0001" section.
 pub const LAYOUT_VERSION: u32 = 1;
 /// Must stay a power of two — the SPSC index math (`index & (capacity-1)`)
 /// depends on it.
@@ -187,9 +191,14 @@ pub struct Telemetry {
 pub const OXIDAW_OK: i32 = 0;
 /// `ring_buffer_len < SHM_BYTES` or the pointer is misaligned.
 pub const OXIDAW_ERR_TOO_SMALL_OR_MISALIGNED: i32 = -1;
-/// The host's `expected_layout_version` doesn't match [`LAYOUT_VERSION`].
-/// See `docs/dsp/wasm-abi.md`'s "Deviations from ADR-0001" section for why
-/// `oxidaw_init` takes that extra parameter.
+/// Reserved for a host/module [`LAYOUT_VERSION`] mismatch. Currently
+/// unreachable from `oxidaw_init` itself: its signature stays the fixed
+/// 3 params from ARCHITECTURE.md §10.1, so the module has no host-supplied
+/// version to compare against inside that call. The real check is
+/// JS-side, per §10.1 step 5 (read the header's `layout_version` back out
+/// after `oxidaw_init` returns `0` and compare against the host's own
+/// compiled-in constant). See `docs/dsp/wasm-abi.md`'s "Deviations from
+/// ADR-0001" section for the full explanation.
 pub const OXIDAW_ERR_LAYOUT_VERSION: i32 = -2;
 
 /// Required base-pointer alignment (§10.2: "the base pointer is 64-byte
@@ -618,7 +627,9 @@ pub struct CommandRingFull;
 pub struct Header {
     /// Must equal [`MAGIC`] for the region to be considered valid.
     pub magic: u32,
-    /// Must equal [`LAYOUT_VERSION`]; mismatched hosts get `OXIDAW_ERR_LAYOUT_VERSION`.
+    /// Must equal [`LAYOUT_VERSION`]. The host — not `oxidaw_init` — is
+    /// responsible for checking this field and refusing to start on a
+    /// mismatch; see [`OXIDAW_ERR_LAYOUT_VERSION`]'s doc comment.
     pub layout_version: u32,
     /// Sample rate this shared memory region was initialized for (Hz).
     pub sample_rate: u32,
