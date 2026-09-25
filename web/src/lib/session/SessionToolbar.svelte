@@ -1,0 +1,326 @@
+<script lang="ts">
+  // Session toolbar: back to the hub, project name, undo/redo, transport,
+  // timecode, tempo and meter, save state, and the panel toggles.
+  //
+  // Return to start (Home) and Play/Pause (Space); clicking the ruler
+  // seeks anywhere.
+  import Icon from '../ui/Icon.svelte';
+  import NameInput from '../ui/NameInput.svelte';
+  import { engineStore } from '../audio/engine-store.svelte';
+  import { renameProject, setTempo, setTimeSignature } from '../project/edits';
+  import { TEMPO_RANGE_BPM, TIME_SIGNATURE_DENOMINATORS, type Project } from '../project/model';
+  import { sessionStore } from '../project/session-store.svelte';
+  import { hubHref } from '../router.svelte';
+  import { formatBarsBeats, formatClock } from './timecode';
+
+  let {
+    project,
+    playheadSec,
+    mixerOpen = $bindable(),
+    engineOpen = $bindable(),
+  }: { project: Project; playheadSec: number; mixerOpen: boolean; engineOpen: boolean } = $props();
+
+  const history = $derived(sessionStore.history);
+
+  const SAVE_LABELS = {
+    saved: 'Saved',
+    pending: 'Unsaved changes',
+    saving: 'Saving…',
+    error: 'Save failed',
+  } as const;
+
+  function commitTempo(input: HTMLInputElement): void {
+    const bpm = Number(input.value);
+    // An empty field reads as 0, which the range check rejects too.
+    if (input.value !== '' && bpm >= TEMPO_RANGE_BPM[0] && bpm <= TEMPO_RANGE_BPM[1]) {
+      if (bpm !== project.tempoBpm) sessionStore.apply(setTempo(project, bpm));
+    } else {
+      input.value = String(project.tempoBpm);
+    }
+  }
+
+  function commitNumerator(input: HTMLInputElement): void {
+    const numerator = Number(input.value);
+    if (Number.isInteger(numerator) && numerator >= 1 && numerator <= 32) {
+      if (numerator !== project.timeSignature.numerator) {
+        sessionStore.apply(setTimeSignature(project, { ...project.timeSignature, numerator }));
+      }
+    } else {
+      input.value = String(project.timeSignature.numerator);
+    }
+  }
+
+  function togglePlay(): void {
+    if (engineStore.playing) engineStore.pauseSession();
+    else void engineStore.playSession();
+  }
+</script>
+
+<header class="toolbar" data-testid="session-toolbar">
+  <div class="group">
+    <a class="icon-link" href={hubHref()} aria-label="Back to projects" data-testid="back-to-hub">
+      <Icon name="back" size={18} />
+    </a>
+    <NameInput
+      value={project.name}
+      label="Project name"
+      testid="session-project-name"
+      onCommit={(name) => sessionStore.apply(renameProject(project, name))}
+    />
+  </div>
+
+  <div class="group">
+    <button
+      type="button"
+      class="icon-button"
+      disabled={!history?.canUndo}
+      title={history?.undoLabel ? `Undo ${history.undoLabel} (Ctrl+Z)` : 'Undo (Ctrl+Z)'}
+      aria-label="Undo"
+      onclick={() => sessionStore.undo()}
+      data-testid="undo-button"
+    >
+      <Icon name="undo" size={16} />
+    </button>
+    <button
+      type="button"
+      class="icon-button"
+      disabled={!history?.canRedo}
+      title={history?.redoLabel
+        ? `Redo ${history.redoLabel} (Ctrl+Shift+Z)`
+        : 'Redo (Ctrl+Shift+Z)'}
+      aria-label="Redo"
+      onclick={() => sessionStore.redo()}
+      data-testid="redo-button"
+    >
+      <Icon name="redo" size={16} />
+    </button>
+  </div>
+
+  <div class="group transport">
+    <button
+      type="button"
+      class="icon-button"
+      onclick={() => engineStore.seek(0)}
+      disabled={engineStore.engineState !== 'ready'}
+      aria-label="Return to start"
+      title="Return to start (Home)"
+      data-testid="return-to-start-button"
+    >
+      <Icon name="to-start" size={16} />
+    </button>
+    <button
+      type="button"
+      class="play"
+      class:playing={engineStore.playing}
+      onclick={togglePlay}
+      disabled={engineStore.engineState === 'loading'}
+      aria-label={engineStore.playing ? 'Pause' : 'Play'}
+      title="Play/Pause (Space)"
+      data-testid="session-play-button"
+    >
+      <Icon name={engineStore.playing ? 'pause' : 'play'} size={16} />
+    </button>
+    <output class="timecode" data-testid="session-timecode">
+      <span class="bars">{formatBarsBeats(playheadSec, project)}</span>
+      <span class="clock">{formatClock(playheadSec)}</span>
+    </output>
+    {#if engineStore.engineState === 'error'}
+      <span class="engine-error" role="alert" title={engineStore.errorMessage ?? ''}>
+        Audio engine failed to start
+      </span>
+    {/if}
+  </div>
+
+  <div class="group meter">
+    <label>
+      <input
+        type="number"
+        class="tempo"
+        min={TEMPO_RANGE_BPM[0]}
+        max={TEMPO_RANGE_BPM[1]}
+        step="0.01"
+        value={project.tempoBpm}
+        aria-label="Tempo (BPM)"
+        onchange={(e) => commitTempo(e.currentTarget)}
+        data-testid="session-tempo"
+      />
+      BPM
+    </label>
+    <span class="time-signature">
+      <input
+        type="number"
+        min="1"
+        max="32"
+        value={project.timeSignature.numerator}
+        aria-label="Beats per bar"
+        onchange={(e) => commitNumerator(e.currentTarget)}
+      />
+      /
+      <select
+        value={project.timeSignature.denominator}
+        aria-label="Beat unit"
+        onchange={(e) =>
+          sessionStore.apply(
+            setTimeSignature(project, {
+              ...project.timeSignature,
+              denominator: Number(e.currentTarget.value),
+            }),
+          )}
+      >
+        {#each TIME_SIGNATURE_DENOMINATORS as d (d)}
+          <option value={d}>{d}</option>
+        {/each}
+      </select>
+    </span>
+  </div>
+
+  <div class="group end">
+    <span
+      class="save-state"
+      class:error={sessionStore.saveState === 'error'}
+      title={sessionStore.saveState === 'error' ? (sessionStore.errorMessage ?? '') : ''}
+      data-testid="save-state"
+      data-save-state={sessionStore.saveState}>{SAVE_LABELS[sessionStore.saveState]}</span
+    >
+    <button
+      type="button"
+      class="panel-toggle"
+      class:on={mixerOpen}
+      aria-pressed={mixerOpen}
+      onclick={() => (mixerOpen = !mixerOpen)}
+      data-testid="mixer-toggle"
+    >
+      <Icon name="sliders" size={14} /> Mixer
+    </button>
+    <button
+      type="button"
+      class="panel-toggle"
+      class:on={engineOpen}
+      aria-pressed={engineOpen}
+      onclick={() => (engineOpen = !engineOpen)}
+      data-testid="engine-drawer-toggle"
+    >
+      <Icon name="engine" size={14} /> Engine
+    </button>
+  </div>
+</header>
+
+<style>
+  .toolbar {
+    display: flex;
+    align-items: center;
+    gap: 1.25rem;
+    padding: 0.45rem 0.8rem;
+    background: var(--dw-panel);
+    border-bottom: 1px solid var(--dw-border);
+    font-size: 0.8rem;
+    flex-wrap: wrap;
+  }
+
+  .group {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+  }
+
+  .group :global(.name-input) {
+    width: 14rem;
+    font-weight: 600;
+    font-size: 0.9rem;
+  }
+
+  .end {
+    margin-left: auto;
+  }
+
+  .icon-link,
+  .icon-button {
+    display: inline-flex;
+    padding: 0.3rem;
+    color: var(--dw-text-dim);
+    border-radius: 4px;
+  }
+
+  .icon-link:hover {
+    color: var(--dw-text);
+    background: var(--dw-panel-alt);
+  }
+
+  .play {
+    display: inline-flex;
+    padding: 0.4rem 0.7rem;
+  }
+
+  .play.playing {
+    color: var(--dw-ok);
+    border-color: var(--dw-ok);
+  }
+
+  .timecode {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    min-width: 6.5rem;
+    padding: 0.15rem 0.6rem;
+    font-family: var(--dw-mono);
+    font-variant-numeric: tabular-nums;
+    background: var(--dw-bg);
+    border: 1px solid var(--dw-border);
+    border-radius: 4px;
+  }
+
+  .bars {
+    font-size: 0.95rem;
+    color: var(--dw-text);
+  }
+
+  .clock {
+    font-size: 0.68rem;
+    color: var(--dw-text-dim);
+  }
+
+  .engine-error {
+    color: var(--dw-danger);
+  }
+
+  .meter label {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+    color: var(--dw-text-dim);
+  }
+
+  .tempo {
+    width: 4.5rem;
+  }
+
+  .time-signature {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+  }
+
+  .time-signature input {
+    width: 3rem;
+  }
+
+  .save-state {
+    color: var(--dw-text-dim);
+    font-size: 0.75rem;
+  }
+
+  .save-state.error {
+    color: var(--dw-danger);
+  }
+
+  .panel-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .panel-toggle.on {
+    border-color: var(--dw-accent);
+    color: var(--dw-accent);
+  }
+</style>

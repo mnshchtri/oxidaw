@@ -6,7 +6,8 @@ Status legend: ✅ done · 🔄 in progress · ⬜ not started
 |---|---|
 | M0 — Research + ADRs + ARCHITECTURE.md + repo skeleton + CI | ✅ done |
 | M1 — Hello audio (WASM sine wave in AudioWorklet, SAB command queue, latency report) | ⬜ |
-| M2 — Engine core: transport, tempo, tracks, mixer, metering | ⬜ |
+| S — Project hub + DAW sessions ([ADR-0008](adr/0008-project-sessions-local-persistence.md)), phase 1 | 🔄 |
+| M2 — Engine core: transport, tempo, tracks, mixer, metering | 🔄 audio tracks done ([ADR-0009](adr/0009-audio-tracks.md)); tempo map open |
 | M3 — DSP effects + preset system + effects rack UI | ⬜ |
 | M4 — Timeline editing, undo/redo, recording | ⬜ |
 | M5 — Backend: auth, project save/load, uploads, presets | ⬜ |
@@ -91,6 +92,49 @@ equivalent in M1:
   MessagePort path the real engine too (which only needs private,
   non-shared memory — see the ABI doc) is future work, not required for M1.
 
+## S — Project hub + DAW sessions
+
+Requested after the M1 review: opening Oxidaw should land on a project
+list; creating a project opens an empty session where tracks of any kind
+can be added and edited. Decisions are in
+[ADR-0008](adr/0008-project-sessions-local-persistence.md). This is a
+cross-cutting slice, not a replacement for M2–M7: it builds the project and
+session *shell*, and later milestones fill it with sound.
+
+**Phase 1 (this change): the session shell, no track audio**
+
+- [x] Schema v1 project document owned by `oxidaw-project` (Rust), mirrored
+  in `web/src/lib/project/model.ts`, pinned by one golden JSON fixture
+  tested on both sides.
+- [x] Local persistence: IndexedDB, autosave (400 ms debounce, flush on
+  close/`pagehide`), `navigator.storage.persist()` on first create.
+- [x] Hash routes: `#/` hub, `#/project/<id>` session.
+- [x] Hub: list, create (name, tempo, time signature, sample rate), delete
+  with an inline confirmation.
+- [x] Session: add Voice/Audio, Instrument and Drum Machine tracks; rename,
+  recolor, mute, solo, volume, pan, delete; project rename, tempo, time
+  signature; mixer panel; bar/beat ruler; playhead and bars.beats timecode
+  from engine telemetry; Play/Pause; the M1 panel as an "Engine" drawer.
+- [x] Undo/redo for every edit (buttons, Ctrl/Cmd+Z, Ctrl/Cmd+Shift+Z,
+  Ctrl+Y); continuous gestures such as a fader drag coalesce into one step.
+- [x] Engine starts stopped; the playhead advances only while playing.
+- [x] Removed the M0 visual mock (`lib/daw/*`, `mock-data.ts`) and the
+  unused SAB WASM stub.
+
+**What phase 1 deliberately did not do** (all of it landed with M2's
+audio tracks, below): tracks made no sound and Play ran the transport
+silently; mute/solo/volume/pan were stored but not applied to audio; there
+were no level meters, since fake ones would mislead; and there was no
+return-to-start, which needed a seek command the v1 ABI lacked.
+
+**Next phases** (each folds into the milestone that owns the engine work):
+
+1. ✅ Audio tracks (M2) — see the M2 checklist below.
+2. Editing and recording (M4): move/trim/split clips, snap, loop,
+   recording into audio tracks, latency calibration.
+3. Instrument and drum tracks (M7): Web MIDI input, synth, drum machine
+   step sequencer, piano roll, automation.
+
 ## M2 — Engine core
 
 - Transport (play/stop/seek), tempo map, sample-accurate scheduling within a block.
@@ -98,6 +142,28 @@ equivalent in M1:
 - Import pipeline: `symphonia` decode (ADR-0005) in a Web Worker, feeding write-once shared PCM storage.
 - Mixer: gain, constant-power pan, mute/solo, peak+RMS metering (ADR-0002 telemetry ring → Canvas meters per ADR-0004).
 - Minimal read-only timeline view (adjustment #1 above).
+
+**Status** ([ADR-0009](adr/0009-audio-tracks.md), layout v2, schema v2):
+
+- [x] Import (file picker per audio track, or drop files on its lane):
+  `symphonia` decode + rubato resample to the project rate in a Web Worker
+  (WAV, FLAC, OGG/Vorbis, MP3); originals stored in OPFS and decoded again
+  on session open; orphaned files cleaned up on open and with the project.
+- [x] Decoded PCM in the engine's shared memory (`memory.grow` per buffer,
+  1 GiB cap, reported as "sample memory full").
+- [x] Clips on lanes with canvas waveforms; select + Delete (undoable).
+- [x] Multitrack playback: double-buffered arrangement tables, per-track
+  gain/pan (mute and solo folded into gain), master bus.
+- [x] Meters: per-track and master peak meters on canvas (engine-side
+  ballistics). Master RMS stays in telemetry.
+- [x] Seek: click the ruler; return to start (button, Home).
+- [ ] Tempo map — single tempo only so far.
+- [x] Commands apply at their `sample_offset` within a block (the UI
+  sends `0` for now; nothing is scheduled ahead yet).
+
+Known limits: 64 audio tracks, 256 imported files and 1024 clips per
+session; no clip playback on the MessagePort fallback (no shared memory);
+channels beyond two are dropped; no declick on seek or clip edges (M4).
 
 ## M3 — DSP effects + presets
 
@@ -109,10 +175,10 @@ equivalent in M1:
 ## M4 — Timeline editing, undo/redo, recording
 
 - Move/trim/split/duplicate clips, snap to grid, fades, loop region.
-- Undo/redo on the [ADR-0007](adr/0007-project-model-undo-crdt-readiness.md) command stack.
+- Undo/redo for clip edits, on the history built in the S phase above ([ADR-0008](adr/0008-project-sessions-local-persistence.md), which supersedes ADR-0007's stack location).
 - Recording: `getUserMedia` with echo cancellation/noise suppression/AGC explicitly disabled, input monitoring, latency compensation.
 - Round-trip latency calibration tool (adjustment #3 above).
-- Keyboard shortcuts.
+- Keyboard shortcuts for editing (undo/redo and Space for play/pause already exist).
 
 ## M5 — Backend
 

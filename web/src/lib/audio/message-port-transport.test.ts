@@ -148,6 +148,7 @@ describe('MessagePortTransport', () => {
       blockCounter: 7,
       appliedCommandCount: 3,
       overflowObservedCount: 0,
+      arrangementGeneration: 0,
       fresh: true,
     });
 

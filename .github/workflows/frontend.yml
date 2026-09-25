@@ -64,6 +64,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: npm ci
       - run: npm run build:wasm-engine
+      # The decoder is rebuilt from source too, but not byte-diffed: its std
+      # panic paths embed toolchain/machine-specific strings (ADR-0009 §6).
+      - run: npm run build:wasm-decoder
       - run: npm run build
       - run: npx playwright install --with-deps chromium
       # Headless Chrome has no real audio output device (no soundcard), but

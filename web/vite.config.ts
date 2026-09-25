@@ -31,7 +31,15 @@ const crossOriginIsolationHeaders = {
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [svelte()],
-  server: { headers: crossOriginIsolationHeaders },
+  server: {
+    headers: crossOriginIsolationHeaders,
+    // Tests read the schema golden fixture from the Rust crate
+    // (src/lib/project/model.test.ts), outside Vite's default allow-list.
+    // Only under Vitest: the dev server has no reason to serve it.
+    fs: process.env.VITEST
+      ? { allow: ['.', '../crates/oxidaw-project/tests/fixtures'] }
+      : undefined,
+  },
   preview: { headers: crossOriginIsolationHeaders },
   // Without this, vitest resolves svelte's server-side (SSR) build even in
   // its browser-like happy-dom environment, and `mount()` throws — this is

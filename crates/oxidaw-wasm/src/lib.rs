@@ -1,6 +1,6 @@
 //! Raw `extern "C"` ABI surface for the realtime `AudioWorkletProcessor`,
 //! per `docs/adr/0001-audio-runtime-wasm-audioworklet.md` (ADR-0001) and
-//! `docs/ARCHITECTURE.md` §10 (frozen shared-memory layout, layout v1).
+//! `docs/ARCHITECTURE.md` §10 (shared-memory layout v2, ADR-0009).
 //!
 //! # `no_std` only for the wasm32 target
 //!
@@ -24,6 +24,7 @@
 use core::cell::UnsafeCell;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use oxidaw_engine::engine::SampleMemory;
 use oxidaw_engine::shm::{
     self, ShmView, OXIDAW_ERR_TOO_SMALL_OR_MISALIGNED, OXIDAW_OK, SHM_ALIGN, SHM_BYTES,
 };
@@ -323,7 +324,25 @@ pub unsafe extern "C" fn oxidaw_process(_ptr_in: *const f32, ptr_out: *mut f32, 
     // one is always valid and needs no runtime check.
     let view = unsafe { ShmView::new(CONTROL_BLOCK.0.get().cast::<u8>()) };
 
-    engine.process_block(view, out, num_frames);
+    engine.process_block(view, sample_memory(), out, num_frames);
+}
+
+/// The clip PCM lives in this module's own linear memory, in pages the main
+/// thread appends with `memory.grow` (ADR-0009), so the sample memory is
+/// simply "all of linear memory": base address 0, current size. The size
+/// is re-read every block because the main thread grows it between blocks.
+#[cfg(target_arch = "wasm32")]
+fn sample_memory() -> SampleMemory<'static> {
+    let len = core::arch::wasm32::memory_size(0) * 65_536;
+    // SAFETY: every address below `memory.size` is readable wasm memory,
+    // and the main thread only writes a buffer before publishing it.
+    unsafe { SampleMemory::from_raw(0, len) }
+}
+
+/// Native builds (this crate's own tests) have no linear memory to play.
+#[cfg(not(target_arch = "wasm32"))]
+fn sample_memory() -> SampleMemory<'static> {
+    SampleMemory::EMPTY
 }
 
 // `oxidaw_push_command` is deliberately NOT exported — see
@@ -393,9 +412,19 @@ mod tests {
             let out_ptr = oxidaw_audio_out_ptr();
             assert!(!out_ptr.is_null());
 
-            // First blocks: defaults (440Hz/0.2 gain, smoothed from 0) should
-            // eventually produce non-silent output; a handful of blocks is
-            // enough for the 5ms smoother to leave the immediate vicinity of 0.
+            // The engine starts stopped, so the first block is silent...
+            oxidaw_process(core::ptr::null(), out_ptr, MAX_FRAMES_PER_BLOCK);
+            let out = core::slice::from_raw_parts(out_ptr, AUDIO_BUFFER_LEN);
+            assert!(
+                out.iter().all(|&s| s == 0.0),
+                "expected silence before play"
+            );
+
+            // ...and after a transport-play command through the real ring,
+            // the defaults (440Hz/0.2 gain) produce non-silent output.
+            // SAFETY: same static control block oxidaw_init already validated.
+            let view = ShmView::new(shm_ptr);
+            test_push_command(view, CMD_TRANSPORT_PLAY, 0, 0.0, 0);
             for _ in 0..8 {
                 oxidaw_process(core::ptr::null(), out_ptr, MAX_FRAMES_PER_BLOCK);
             }
@@ -409,8 +438,6 @@ mod tests {
             // Command dispatch: push a CMD_SET_GAIN=0 through the real ring
             // (not a direct Engine call) to prove oxidaw_process actually
             // drains commands from the control block it was handed.
-            // SAFETY: same static control block oxidaw_init already validated.
-            let view = ShmView::new(shm_ptr);
             test_push_command(view, CMD_SET_GAIN, 0, 0.0, 0);
             for _ in 0..300 {
                 oxidaw_process(core::ptr::null(), out_ptr, MAX_FRAMES_PER_BLOCK);

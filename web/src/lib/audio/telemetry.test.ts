@@ -13,6 +13,7 @@ interface FakeTelemetry {
   blockCounter?: number;
   appliedCommandCount?: number;
   overflowObservedCount?: number;
+  arrangementGeneration?: number;
 }
 
 function makeControlBlock(): SharedArrayBuffer {
@@ -42,6 +43,7 @@ function writeTelemetry(sab: SharedArrayBuffer, t: FakeTelemetry): void {
   u32[base + TELEMETRY_FIELD_OFFSET.BLOCK_COUNTER / 4] = t.blockCounter ?? 0;
   u32[base + TELEMETRY_FIELD_OFFSET.APPLIED_COMMAND_COUNT / 4] = t.appliedCommandCount ?? 0;
   u32[base + TELEMETRY_FIELD_OFFSET.OVERFLOW_OBSERVED_COUNT / 4] = t.overflowObservedCount ?? 0;
+  u32[base + TELEMETRY_FIELD_OFFSET.ARRANGEMENT_GENERATION / 4] = t.arrangementGeneration ?? 0;
 
   Atomics.store(i32, seqWord, (seq + 2) >>> 0); // even: stable again
 }
@@ -57,6 +59,7 @@ describe('TelemetryReader', () => {
       blockCounter: 7,
       appliedCommandCount: 3,
       overflowObservedCount: 0,
+      arrangementGeneration: 9,
     });
 
     const reader = new TelemetryReader(sab);
@@ -68,6 +71,7 @@ describe('TelemetryReader', () => {
     expect(snap.overflowSeen).toBe(false);
     expect(snap.outputClipped).toBe(false);
     expect(snap.playheadFrames).toBe(12345);
+    expect(snap.arrangementGeneration).toBe(9);
     expect(snap.peak[0]).toBeCloseTo(0.5, 5);
     expect(snap.peak[1]).toBeCloseTo(0.6, 5);
     expect(snap.rms[0]).toBeCloseTo(0.1, 5);

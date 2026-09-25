@@ -19,6 +19,20 @@ import {
   TELEMETRY_FIELD_OFFSET,
   TELEMETRY_OFFSET,
   TELEMETRY_READ_MAX_RETRIES,
+  ARRANGEMENT_HEADER_SIZE,
+  ARRANGEMENT_OFFSET,
+  ARRANGEMENT_TABLE_SIZE,
+  BUFFER_ENTRY_SIZE,
+  BUFFER_TABLE_OFFSET,
+  CLIP_ENTRY_SIZE,
+  CLIP_FIELD_OFFSET,
+  METER_ENTRY_SIZE,
+  METERS_OFFSET,
+  OXIDAW_MAX_BUFFERS,
+  OXIDAW_MAX_CLIPS,
+  OXIDAW_MAX_TRACKS,
+  TRACK_GAIN_RANGE_LINEAR,
+  arrangementTableOffset,
   clamp,
   commandSlotByteOffset,
   dbToLinear,
@@ -35,12 +49,15 @@ describe('§10.2 constants', () => {
   });
 
   it('matches the doc table exactly', () => {
-    expect(OXIDAW_LAYOUT_VERSION).toBe(1);
+    expect(OXIDAW_LAYOUT_VERSION).toBe(2);
     expect(OXIDAW_COMMAND_CAPACITY).toBe(1024);
     expect(OXIDAW_COMMAND_SLOT_SIZE).toBe(16);
     expect(OXIDAW_MAX_CHANNELS).toBe(2);
-    expect(OXIDAW_SHM_BYTES).toBe(16640);
-    expect(OXIDAW_SHM_BYTES).toBe(0x4100);
+    expect(OXIDAW_SHM_BYTES).toBe(87424);
+    expect(OXIDAW_SHM_BYTES).toBe(0x15580);
+    expect(OXIDAW_MAX_TRACKS).toBe(64);
+    expect(OXIDAW_MAX_BUFFERS).toBe(256);
+    expect(OXIDAW_MAX_CLIPS).toBe(1024);
     expect(OXIDAW_RENDER_QUANTUM).toBe(128);
   });
 
@@ -60,6 +77,12 @@ describe('§10.3 header offsets — 0x0000-0x003F', () => {
     ['command_slots_offset', HEADER_OFFSET.COMMAND_SLOTS_OFFSET, 0x0018],
     ['telemetry_offset', HEADER_OFFSET.TELEMETRY_OFFSET, 0x001c],
     ['render_quantum', HEADER_OFFSET.RENDER_QUANTUM, 0x0020],
+    ['meters_offset', HEADER_OFFSET.METERS_OFFSET, 0x0024],
+    ['buffer_table_offset', HEADER_OFFSET.BUFFER_TABLE_OFFSET, 0x0028],
+    ['arrangement_offset', HEADER_OFFSET.ARRANGEMENT_OFFSET, 0x002c],
+    ['max_tracks', HEADER_OFFSET.MAX_TRACKS, 0x0030],
+    ['max_buffers', HEADER_OFFSET.MAX_BUFFERS, 0x0034],
+    ['max_clips', HEADER_OFFSET.MAX_CLIPS, 0x0038],
   ])('%s is at 0x%s', (_name, actual, expected) => {
     expect(actual).toBe(expected);
   });
@@ -119,11 +142,16 @@ describe('§10.5 command slots — 0x00C0-0x40BF', () => {
     expect(CommandTag.TRANSPORT_STOP).toBe(2);
     expect(CommandTag.SET_FREQUENCY).toBe(3);
     expect(CommandTag.SET_GAIN).toBe(4);
+    expect(CommandTag.TRANSPORT_SEEK).toBe(5);
+    expect(CommandTag.ARRANGEMENT_SWAP).toBe(6);
+    expect(CommandTag.TRACK_GAIN).toBe(256);
+    expect(CommandTag.TRACK_PAN).toBe(257);
   });
 
   it('frequency and gain ranges', () => {
     expect(FREQUENCY_RANGE_HZ).toEqual({ min: 20, max: 20000 });
     expect(GAIN_RANGE_LINEAR).toEqual({ min: 0, max: 1 });
+    expect(TRACK_GAIN_RANGE_LINEAR).toEqual({ min: 0, max: 4 });
   });
 });
 
@@ -140,6 +168,7 @@ describe('§10.6 telemetry block — 0x40C0-0x40FF', () => {
     expect(TELEMETRY_FIELD_OFFSET.BLOCK_COUNTER).toBe(0x20);
     expect(TELEMETRY_FIELD_OFFSET.APPLIED_COMMAND_COUNT).toBe(0x24);
     expect(TELEMETRY_FIELD_OFFSET.OVERFLOW_OBSERVED_COUNT).toBe(0x28);
+    expect(TELEMETRY_FIELD_OFFSET.ARRANGEMENT_GENERATION).toBe(0x2c);
   });
 
   it('status flag bits', () => {
@@ -153,8 +182,39 @@ describe('§10.6 telemetry block — 0x40C0-0x40FF', () => {
     expect(TELEMETRY_READ_MAX_RETRIES).toBe(4);
   });
 
-  it('the telemetry block is exactly 64 bytes (0x40C0-0x40FF inclusive)', () => {
-    expect(OXIDAW_SHM_BYTES - TELEMETRY_OFFSET).toBe(0x40);
+  it('the telemetry block is exactly 64 bytes, ending where v1 ended', () => {
+    expect(METERS_OFFSET - TELEMETRY_OFFSET).toBe(0x40);
+    expect(METERS_OFFSET).toBe(0x4100);
+  });
+});
+
+describe('v2 regions (ADR-0009)', () => {
+  it('region offsets and sizes', () => {
+    expect(METERS_OFFSET).toBe(0x4100);
+    expect(METER_ENTRY_SIZE).toBe(8);
+    expect(BUFFER_TABLE_OFFSET).toBe(0x4500);
+    expect(BUFFER_ENTRY_SIZE).toBe(16);
+    expect(ARRANGEMENT_OFFSET).toBe(0x5500);
+    expect(ARRANGEMENT_TABLE_SIZE).toBe(0x8040);
+    expect(ARRANGEMENT_HEADER_SIZE).toBe(0x40);
+    expect(CLIP_ENTRY_SIZE).toBe(32);
+  });
+
+  it('clip record fields', () => {
+    expect(CLIP_FIELD_OFFSET).toEqual({
+      BUFFER_ID: 0x00,
+      TRACK_SLOT: 0x04,
+      START_FRAME: 0x08,
+      LENGTH_FRAMES: 0x0c,
+      SOURCE_OFFSET_FRAMES: 0x10,
+    });
+  });
+
+  it('table 1 follows table 0 and ends at OXIDAW_SHM_BYTES', () => {
+    expect(arrangementTableOffset(0)).toBe(0x5500);
+    expect(arrangementTableOffset(1)).toBe(0xd540);
+    expect(arrangementTableOffset(7)).toBe(0xd540);
+    expect(arrangementTableOffset(1) + ARRANGEMENT_TABLE_SIZE).toBe(OXIDAW_SHM_BYTES);
   });
 });
 

@@ -6,9 +6,10 @@ import { test, expect } from '@playwright/test';
 // AudioWorklet actually starts processing (see docs/MILESTONES.md CI
 // adjustment #4).
 
-test('app shell loads', async ({ page }) => {
+test('app opens on the project hub', async ({ page }) => {
   await page.goto('/');
-  await expect(page.getByText('oxidaw')).toBeVisible();
+  await expect(page.getByTestId('project-hub')).toBeVisible();
+  await expect(page.getByTestId('new-project-button')).toBeVisible();
 });
 
 test('production build serves the cross-origin isolation headers', async ({ page }) => {

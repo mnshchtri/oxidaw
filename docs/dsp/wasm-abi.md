@@ -1,4 +1,4 @@
-# `oxidaw-wasm` ABI reference (M1)
+# `oxidaw-wasm` ABI reference (M1, layout v2 at M2)
 
 Authoritative handoff doc for the frontend (worklet/UI glue) side of M1
 "hello audio". This documents what `oxidaw-wasm` actually exports today —
@@ -35,14 +35,16 @@ compiled with atomics support, so linking `--shared-memory` (needed for
 `SharedArrayBuffer`-backed cross-thread memory per §10.1) against it fails.
 See `.cargo/config.toml` for the full explanation and the `rustflags` this
 depends on (`+atomics,+bulk-memory`, `--shared-memory`, `--import-memory`,
-`--max-memory=268435456`). CI (`.github/workflows/rust.yml`'s `wasm-build`
+`--max-memory=1073741824`). CI (`.github/workflows/rust.yml`'s `wasm-build`
 job) runs this exact invocation as a regression gate.
 
-Verified output: a 13,117-byte `.wasm` artifact that exports exactly the
-six functions below and imports its memory as `env.memory` with
-`min=17 max=4096 shared=true` (64 KiB pages — `17` pages covers the
-16,640-byte control block padded up, `4096` pages = 256 MiB matches
-`--max-memory`). Confirmed by manually parsing the compiled binary's
+Verified output (M2, layout v2): a 25,372-byte `.wasm` artifact that
+exports exactly the six functions below and imports its memory as
+`env.memory` with `min=18 max=16384 shared=true` (64 KiB pages — `18`
+pages covers the statics including the 87,424-byte control block,
+`16384` pages = 1 GiB matches `--max-memory`; ADR-0009 §2 raised it from
+M1's 256 MiB for decoded clip audio). The app creates the memory with
+`initial: 256` (16 MiB) regardless. Confirmed by manually parsing the compiled binary's
 import/export sections (no `wasm-objdump`/`wasm2wat` available in this
 environment).
 
@@ -57,8 +59,8 @@ flag — never an awaited promise inside `process()` itself.
 ```js
 // Main thread: create the shared memory the module will import.
 const memory = new WebAssembly.Memory({
-  initial: 17,
-  maximum: 4096,
+  initial: 256,
+  maximum: 16384,
   shared: true,
 });
 
@@ -208,11 +210,15 @@ Restated from §10 for convenience; §10 is authoritative if this and
 | Command read index | `0x0080` | 4 B | consumer-owned (audio thread) |
 | Command slots | `0x00C0` | 1024 × 16 B = 16384 B | slot *i* at `0x00C0 + 16 * (i & 1023)`; fields `tag:u32, target_id:u32, value:f32, sample_offset:u32` |
 | Telemetry | `0x40C0` | 64 B | seqlock-protected — see §10.6 |
+| Meters (v2) | `0x4100` | 65 × 8 B | engine-written `{peak_l, peak_r}`; master then track slots — §10.7 |
+| Buffer table (v2) | `0x4500` | 256 × 16 B | UI-written `{byte_offset, frames, channels, _}` |
+| Arrangement A / B (v2) | `0x5500` / `0xD540` | `0x8040` each | UI-written, double-buffered clip tables |
 
-Total `SHM_BYTES = 16640` (`0x4100`). `SHM_ALIGN = 64`.
+Total `SHM_BYTES = 87424` (`0x15580`). `SHM_ALIGN = 64`.
 
 Command tags: `CMD_NOOP=0`, `CMD_TRANSPORT_PLAY=1`, `CMD_TRANSPORT_STOP=2`,
-`CMD_SET_FREQUENCY=3`, `CMD_SET_GAIN=4`.
+`CMD_SET_FREQUENCY=3`, `CMD_SET_GAIN=4`, `CMD_TRANSPORT_SEEK=5`,
+`CMD_ARRANGEMENT_SWAP=6`, `CMD_TRACK_GAIN=256`, `CMD_TRACK_PAN=257`.
 
 Telemetry status-flag bits: `ENGINE_READY=0x1`, `PLAYING=0x2`,
 `COMMAND_RING_OVERFLOW_SEEN=0x4`, `OUTPUT_CLIPPED=0x8`.
@@ -349,3 +355,30 @@ in §10 of packing related values contiguously rather than as parallel
 arrays. The worklet side is responsible for de-interleaving this into
 `outputs[0][0]`/`outputs[0][1]`'s planar `Float32Array`s that Web Audio
 expects.
+
+## Decoder module ABI (`oxidaw-project`, M2)
+
+A second, separate wasm module decodes imported audio in a Web Worker
+([ADR-0009](../adr/0009-audio-tracks.md) §1). It is **not** the engine:
+stable Rust with `std`, its own private (non-shared) memory, no imports,
+built by `npm run build:wasm-decoder` into
+`web/src/lib/audio/wasm-decoder/oxidaw-decoder.wasm` (≈1.0 MB, ≈420 KB
+gzipped). Source: `crates/oxidaw-project/src/decoder_abi.rs`; JS side:
+`web/src/lib/audio/decoder.ts`. The Worker instantiates the compiled
+module afresh per file, so a trap can't poison the next decode.
+
+| Export | Signature | Meaning |
+|---|---|---|
+| `oxd_alloc` | `(len: usize) -> *mut u8` | Buffer for the caller to fill (file bytes, extension). |
+| `oxd_free` | `(ptr, len)` | Frees an `oxd_alloc` buffer not passed to `oxd_decode`. |
+| `oxd_decode` | `(file_ptr, file_len, ext_ptr, ext_len, target_rate: u32) -> i32` | Takes ownership of both buffers (`ext_ptr` may be null); `0` ok, `-1` error. |
+| `oxd_result_samples_ptr` | `() -> usize` | Interleaved `f32` PCM at `target_rate`. |
+| `oxd_result_frames` / `oxd_result_channels` / `oxd_result_source_rate` | `() -> usize` | Result shape; channels is 1 or 2. |
+| `oxd_result_peaks_ptr` / `oxd_result_peaks_len` | `() -> usize` | `[min, max]` `f32` pairs, one per 256 frames, channels mixed. |
+| `oxd_error_ptr` / `oxd_error_len` | `() -> usize` | UTF-8 message after a `-1`. |
+| `oxd_clear` | `()` | Frees the current result. |
+
+Pointers and lengths come back as wasm `i32`; read them with `>>> 0`, and
+re-read `memory.buffer` after `oxd_decode` (decoding grows the memory,
+which detaches the old non-shared `ArrayBuffer`).
+

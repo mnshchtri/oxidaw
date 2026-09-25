@@ -5,17 +5,25 @@
 //! touches any of this directly — it only ever reaches [`Engine`] through
 //! commands drained from the [`crate::shm`] ring at the top of
 //! [`Engine::process_block`].
+//!
+//! Since layout v2 (`docs/adr/0009-audio-tracks.md`) that includes the
+//! audio tracks: each block mixes the clips of the current arrangement
+//! table through their track's smoothed gain/pan into the master bus, next
+//! to the M1 test-tone voice.
+
+use core::marker::PhantomData;
 
 use crate::shm::{
-    self, Command, ShmView, Telemetry, CMD_SET_FREQUENCY, CMD_SET_GAIN, CMD_TRANSPORT_PLAY,
-    CMD_TRANSPORT_STOP, COMMAND_RING_OVERFLOW_SEEN, ENGINE_READY, OUTPUT_CLIPPED, PLAYING,
+    self, BufferEntry, ClipEntry, Command, ShmView, Telemetry, CMD_ARRANGEMENT_SWAP,
+    CMD_SET_FREQUENCY, CMD_SET_GAIN, CMD_TRACK_GAIN, CMD_TRACK_PAN, CMD_TRANSPORT_PLAY,
+    CMD_TRANSPORT_SEEK, CMD_TRANSPORT_STOP, COMMAND_RING_OVERFLOW_SEEN, ENGINE_READY, MAX_TRACKS,
+    OUTPUT_CLIPPED, PLAYING, RENDER_QUANTUM,
 };
 use oxidaw_dsp::osc::SineOscillator;
 use oxidaw_dsp::smoothing::OnePoleSmoother;
 
-/// M1's audible default: a mid-range A so "hello audio" is unmistakably
-/// audible the instant the engine is initialized, without the frontend
-/// needing to send a command first.
+/// Test-tone default frequency: a mid-range A, heard once the transport is
+/// started (the engine itself starts stopped — see [`Engine::new`]).
 pub const DEFAULT_FREQUENCY_HZ: f32 = 440.0;
 /// Conservative default gain — audible but with headroom (a full-scale sine
 /// at 1.0 leaves no margin before `OUTPUT_CLIPPED` on the very first block).
@@ -25,6 +33,9 @@ pub const DEFAULT_GAIN: f32 = 0.2;
 /// control-rate parameter: fast enough that a knob feels responsive, slow
 /// enough to eliminate zipper noise on a step change.
 pub const SMOOTHING_TIME_CONSTANT_MS: f32 = 5.0;
+/// How fast a meter falls once the signal drops (ADR-0009): peak hold with
+/// a 20 dB/s release, applied here so the UI can sample at any rate.
+pub const METER_FALL_DB_PER_SEC: f32 = 20.0;
 
 /// §10.5's documented clamp range for `CMD_SET_FREQUENCY`.
 const MIN_FREQUENCY_HZ: f32 = 20.0;
@@ -32,14 +43,168 @@ const MAX_FREQUENCY_HZ: f32 = 20_000.0;
 /// §10.5: `CMD_SET_GAIN` "carries linear amplitude in `[0, 1]`".
 const MIN_GAIN: f32 = 0.0;
 const MAX_GAIN: f32 = 1.0;
+/// `CMD_TRACK_GAIN` clamp: up to +12 dB, matching the mixer fader's range.
+const MAX_TRACK_GAIN: f32 = 4.0;
 
 /// Number of interleaved output channels this engine writes. Matches
-/// `MAX_CHANNELS` (§10.2) — layout v1 is fixed at stereo.
+/// `MAX_CHANNELS` (§10.2) — the layout is fixed at stereo.
 pub const NUM_CHANNELS: usize = shm::MAX_CHANNELS as usize;
 
-/// The M1 render engine: one sine oscillator, frequency/gain controlled by
-/// commands, mixed identically to both output channels (no panning yet —
-/// that's M2+ mixer scope).
+const TRACKS: usize = MAX_TRACKS as usize;
+const CHUNK: usize = RENDER_QUANTUM as usize;
+
+/// The memory the buffer table's `byte_offset`s point into.
+///
+/// In the worklet that's the whole wasm linear memory (base address 0,
+/// length `memory.size`), which the main thread grows and fills with PCM;
+/// in native tests and `oxidaw-render` it's an ordinary slice. The engine
+/// never trusts an offset: [`SampleMemory::pcm`] bounds-checks every buffer
+/// against `len` before handing out a slice.
+///
+/// The `'a` lifetime ties a slice-backed `SampleMemory` to the slice it
+/// borrows, so the borrow checker stops it outliving that slice; the
+/// raw-address constructor is `unsafe` and `'static` instead, because the
+/// caller vouches for the memory directly.
+#[derive(Clone, Copy)]
+pub struct SampleMemory<'a> {
+    base_addr: usize,
+    len: usize,
+    _borrow: PhantomData<&'a [f32]>,
+}
+
+impl SampleMemory<'static> {
+    /// No sample memory: every clip is skipped.
+    pub const EMPTY: Self = Self {
+        base_addr: 0,
+        len: 0,
+        _borrow: PhantomData,
+    };
+
+    /// Sample memory at a raw address range — the wasm linear memory.
+    ///
+    /// # Safety
+    /// Every address in `base_addr..base_addr + len` must be readable for
+    /// the duration of the `process_block` call it's passed to, and any
+    /// buffer the buffer table publishes must not be written while it's
+    /// referenced by the current arrangement (ADR-0009's write-once rule).
+    #[must_use]
+    pub unsafe fn from_raw(base_addr: usize, len: usize) -> Self {
+        Self {
+            base_addr,
+            len,
+            _borrow: PhantomData,
+        }
+    }
+}
+
+impl<'a> SampleMemory<'a> {
+    /// Sample memory backed by `samples`; offsets are bytes from its start.
+    #[must_use]
+    pub fn from_slice(samples: &'a [f32]) -> Self {
+        Self {
+            // `expose_provenance` turns the pointer into a plain address
+            // while telling the compiler it may be turned back into a
+            // pointer later (in `pcm`), which is exactly what happens.
+            base_addr: samples.as_ptr().expose_provenance(),
+            len: core::mem::size_of_val(samples),
+            _borrow: PhantomData,
+        }
+    }
+
+    /// The interleaved samples of `entry`, or `None` if the entry is not
+    /// a playable buffer fully inside this memory.
+    #[must_use]
+    pub fn pcm(&self, entry: BufferEntry) -> Option<&'a [f32]> {
+        if entry.channels != 1 && entry.channels != 2 {
+            return None;
+        }
+        let offset = entry.byte_offset as usize;
+        let count = (entry.frames as usize).checked_mul(entry.channels as usize)?;
+        let end = offset.checked_add(count.checked_mul(size_of::<f32>())?)?;
+        if end > self.len {
+            return None;
+        }
+        let addr = self.base_addr.checked_add(offset)?;
+        // Address 0 is valid wasm memory but a null pointer to Rust; the
+        // main thread never places a buffer there (it's below the
+        // initial memory size), so refusing it costs nothing.
+        if addr == 0 || !addr.is_multiple_of(align_of::<f32>()) {
+            return None;
+        }
+        let ptr = core::ptr::with_exposed_provenance::<f32>(addr);
+        // SAFETY: `addr..addr + count * 4` lies inside the range the
+        // constructor vouched for (checked just above), is non-null and
+        // f32-aligned, and published buffers are never written again.
+        Some(unsafe { core::slice::from_raw_parts(ptr, count) })
+    }
+}
+
+/// Per-track-slot mixer state. The four smoothers are the per-channel
+/// gains for each pan law — mono sources use `[0]`/`[1]`, stereo sources
+/// `[2]`/`[3]` — so a pan or gain change ramps over 5 ms like every other
+/// parameter, and mute/solo (folded into the gain) is click-free.
+struct TrackState {
+    gain: f32,
+    pan: f32,
+    smoothers: [OnePoleSmoother; 4],
+    /// Peak-hold meter value, after ballistics.
+    meter: [f32; 2],
+    /// `[begin, end)` of this track's clips in the current arrangement
+    /// table, which is sorted by track slot.
+    clips: (u32, u32),
+}
+
+impl TrackState {
+    fn new(sample_rate: f32) -> Self {
+        let mut track = Self {
+            gain: 1.0,
+            pan: 0.0,
+            smoothers: [OnePoleSmoother::new(sample_rate, SMOOTHING_TIME_CONSTANT_MS, 0.0); 4],
+            meter: [0.0; 2],
+            clips: (0, 0),
+        };
+        let targets = track.channel_gains();
+        for (smoother, target) in track.smoothers.iter_mut().zip(targets) {
+            smoother.snap_to(target);
+        }
+        track
+    }
+
+    /// `[mono_l, mono_r, stereo_l, stereo_r]` for the current gain and pan.
+    ///
+    /// Mono sources use the constant-power law (-3 dB each side at centre);
+    /// stereo sources use a balance law (unity at centre, only the far
+    /// side attenuated) so centred stereo material plays back unchanged.
+    fn channel_gains(&self) -> [f32; 4] {
+        let theta = (self.pan + 1.0) * core::f32::consts::FRAC_PI_4;
+        let (left, right) = (libm::cosf(theta), libm::sinf(theta));
+        let sqrt2 = core::f32::consts::SQRT_2;
+        [
+            self.gain * left,
+            self.gain * right,
+            self.gain * (sqrt2 * left).min(1.0),
+            self.gain * (sqrt2 * right).min(1.0),
+        ]
+    }
+
+    fn retarget(&mut self) {
+        let targets = self.channel_gains();
+        for (smoother, target) in self.smoothers.iter_mut().zip(targets) {
+            smoother.set_target(target);
+        }
+    }
+}
+
+/// Per-block accumulators for telemetry and meters.
+struct BlockStats {
+    peak: [f32; NUM_CHANNELS],
+    sum_sq: [f32; NUM_CHANNELS],
+    clipped: bool,
+    track_peak: [[f32; NUM_CHANNELS]; TRACKS],
+}
+
+/// The render engine: the arrangement's audio tracks plus the M1 test-tone
+/// voice, summed into one stereo master bus.
 pub struct Engine {
     osc: SineOscillator,
     freq_smoother: OnePoleSmoother,
@@ -53,16 +218,19 @@ pub struct Engine {
     /// re-triggering on ones we've already accounted for.
     last_seen_dropped_count: u32,
     overflow_observed_count: u32,
+    tracks: [TrackState; TRACKS],
+    /// One past the highest track slot seen so far; only these are mixed.
+    active_tracks: u32,
+    /// Last `CMD_ARRANGEMENT_SWAP` generation; its low bit picks the table.
+    arrangement_generation: u32,
+    master_meter: [f32; NUM_CHANNELS],
 }
 
 impl Engine {
-    /// Creates an engine ready to render at `sample_rate`, with M1's
-    /// audible defaults already active (no ramp-in — see
-    /// [`OnePoleSmoother::snap_to`]) and the transport already "playing"
-    /// (M1 has no play/stop UI yet per `docs/MILESTONES.md`'s M1 scope;
-    /// `CMD_TRANSPORT_PLAY`/`STOP` are still honored, since their tags are
-    /// already reserved in §10.5's frozen table, for forward compatibility
-    /// with M2's real transport).
+    /// Creates an engine ready to render at `sample_rate`, with the test
+    /// tone's defaults already settled (no ramp-in — see
+    /// [`OnePoleSmoother::snap_to`]) and the transport stopped: it renders
+    /// silence and holds the playhead until `CMD_TRANSPORT_PLAY` arrives.
     #[must_use]
     pub fn new(sample_rate: f32) -> Self {
         let mut freq_smoother = OnePoleSmoother::new(
@@ -82,16 +250,25 @@ impl Engine {
             sample_rate,
             playhead: 0,
             block_counter: 0,
-            playing: true,
+            // Starts stopped: a session opening must be silent until the
+            // user presses Play. (M1 started playing immediately, before
+            // any transport UI existed.)
+            playing: false,
             last_seen_dropped_count: 0,
             overflow_observed_count: 0,
+            // `from_fn` builds an array by calling the closure once per
+            // index — `TrackState` isn't `Copy`, so `[x; N]` won't do.
+            tracks: core::array::from_fn(|_| TrackState::new(sample_rate)),
+            active_tracks: 0,
+            arrangement_generation: 0,
+            master_meter: [0.0; NUM_CHANNELS],
         }
     }
 
     /// Applies one command's effect on render state. Unrecognized tags are
     /// consumed and ignored, not treated as an error (§10.5: "so a newer UI
     /// against an older engine degrades instead of deadlocking").
-    fn apply_command(&mut self, cmd: Command) {
+    fn apply_command(&mut self, shm: ShmView, cmd: Command) {
         match cmd.tag {
             CMD_SET_FREQUENCY => {
                 let hz = cmd.value.clamp(MIN_FREQUENCY_HZ, MAX_FREQUENCY_HZ);
@@ -103,51 +280,163 @@ impl Engine {
             }
             CMD_TRANSPORT_PLAY => self.playing = true,
             CMD_TRANSPORT_STOP => self.playing = false,
+            CMD_TRANSPORT_SEEK => self.playhead = u64::from(cmd.target_id),
+            CMD_ARRANGEMENT_SWAP => {
+                self.arrangement_generation = cmd.target_id;
+                self.index_arrangement(shm);
+            }
+            CMD_TRACK_GAIN | CMD_TRACK_PAN => {
+                // `get_mut` instead of indexing: an out-of-range slot from
+                // the other thread is ignored rather than a panic.
+                let Some(track) = self.tracks.get_mut(cmd.target_id as usize) else {
+                    return;
+                };
+                // NaN would survive `clamp` and poison the smoothers.
+                if !cmd.value.is_finite() {
+                    return;
+                }
+                if cmd.tag == CMD_TRACK_GAIN {
+                    track.gain = cmd.value.clamp(0.0, MAX_TRACK_GAIN);
+                } else {
+                    track.pan = cmd.value.clamp(-1.0, 1.0);
+                }
+                track.retarget();
+                self.active_tracks = self.active_tracks.max(cmd.target_id + 1);
+            }
             _ => {} // CMD_NOOP and any reserved/unknown tag: intentionally ignored.
+        }
+    }
+
+    /// Finds each track's run of clips in the newly active table. One pass,
+    /// bounded by `MAX_CLIPS`; the table must be sorted by track slot, and
+    /// indexing stops at the first clip that breaks that order (the rest
+    /// of the table is ignored, never misread).
+    fn index_arrangement(&mut self, shm: ShmView) {
+        for track in &mut self.tracks {
+            track.clips = (0, 0);
+        }
+        let table = self.arrangement_generation;
+        let mut previous_slot = 0;
+        for index in 0..shm.clip_count(table) {
+            let Some(clip) = shm.read_clip(table, index) else {
+                break;
+            };
+            let slot = clip.track_slot;
+            if slot < previous_slot || slot >= MAX_TRACKS {
+                break;
+            }
+            let track = &mut self.tracks[slot as usize];
+            if track.clips.1 == track.clips.0 {
+                track.clips.0 = index;
+            }
+            track.clips.1 = index + 1;
+            previous_slot = slot;
+            self.active_tracks = self.active_tracks.max(slot + 1);
         }
     }
 
     /// Renders frames `[from, to)` of the current block into `out` (an
     /// interleaved buffer sized `num_frames * NUM_CHANNELS`, per
-    /// `docs/dsp/wasm-abi.md`), advancing the oscillator, smoothers, and
-    /// playhead. Also folds this range into the block's peak/RMS/clip
-    /// accumulators passed in by the caller.
-    #[allow(clippy::too_many_arguments)]
+    /// `docs/dsp/wasm-abi.md`), in chunks of at most one render quantum so
+    /// the per-track scratch buffers can live on the stack.
     fn render_range(
         &mut self,
+        shm: ShmView,
+        samples: SampleMemory<'_>,
         out: &mut [f32],
         from: u32,
         to: u32,
-        peak_acc: &mut [f32; NUM_CHANNELS],
-        sum_sq_acc: &mut [f32; NUM_CHANNELS],
-        clipped: &mut bool,
+        stats: &mut BlockStats,
     ) {
-        for frame in from..to {
+        let mut start = from as usize;
+        let to = to as usize;
+        while start < to {
+            let end = (start + CHUNK).min(to);
+            let chunk = &mut out[start * NUM_CHANNELS..end * NUM_CHANNELS];
+            self.render_chunk(shm, samples, chunk, stats);
+            start = end;
+        }
+    }
+
+    /// Renders one chunk (at most [`RENDER_QUANTUM`] frames) and advances
+    /// the smoothers and playhead past it.
+    fn render_chunk(
+        &mut self,
+        shm: ShmView,
+        samples: SampleMemory<'_>,
+        out: &mut [f32],
+        stats: &mut BlockStats,
+    ) {
+        let frames = out.len() / NUM_CHANNELS;
+
+        // The test-tone voice starts the master bus.
+        for frame in out.as_chunks_mut::<NUM_CHANNELS>().0.iter_mut() {
+            // Smoothers advance even while stopped, so a change made while
+            // stopped has ramped in by the time playback resumes. The
+            // oscillator's phase doesn't: nothing is reading it.
+            let freq = self.freq_smoother.advance();
+            let gain = self.gain_smoother.advance();
             let sample = if self.playing {
-                let freq = self.freq_smoother.advance();
-                let gain = self.gain_smoother.advance();
                 self.osc.next_sample(freq) * gain
             } else {
-                // Still advance the smoothers even when stopped, so a
-                // parameter change made while stopped is already
-                // ramped-in by the time playback resumes (no click on
-                // play). The oscillator's own phase intentionally does
-                // NOT advance while stopped — nothing is reading it.
-                let _ = self.freq_smoother.advance();
-                let _ = self.gain_smoother.advance();
                 0.0
             };
+            frame.fill(sample);
+        }
 
-            if sample.abs() >= 1.0 {
-                *clipped = true;
+        let table = self.arrangement_generation;
+        for (slot, track) in self.tracks[..self.active_tracks as usize]
+            .iter_mut()
+            .enumerate()
+        {
+            let mut gains = [[0.0f32; CHUNK]; 4];
+            for i in 0..frames {
+                for (ramp, smoother) in gains.iter_mut().zip(&mut track.smoothers) {
+                    ramp[i] = smoother.advance();
+                }
             }
-            for ch in 0..NUM_CHANNELS {
-                let idx = frame as usize * NUM_CHANNELS + ch;
-                out[idx] = sample;
-                peak_acc[ch] = peak_acc[ch].max(sample.abs());
-                sum_sq_acc[ch] += sample * sample;
+            if !self.playing {
+                continue;
             }
-            self.playhead = self.playhead.wrapping_add(1);
+
+            let mut bus = [0.0f32; CHUNK * NUM_CHANNELS];
+            let bus = &mut bus[..out.len()];
+            for index in track.clips.0..track.clips.1 {
+                if let Some(clip) = shm.read_clip(table, index) {
+                    if clip.track_slot as usize == slot {
+                        mix_clip(bus, clip, shm, samples, self.playhead, &gains);
+                    }
+                }
+            }
+
+            let peak = &mut stats.track_peak[slot];
+            for (out_frame, bus_frame) in out
+                .as_chunks_mut::<NUM_CHANNELS>()
+                .0
+                .iter_mut()
+                .zip(bus.as_chunks::<NUM_CHANNELS>().0.iter())
+            {
+                for ch in 0..NUM_CHANNELS {
+                    out_frame[ch] += bus_frame[ch];
+                    peak[ch] = peak[ch].max(bus_frame[ch].abs());
+                }
+            }
+        }
+
+        for frame in out.as_chunks::<NUM_CHANNELS>().0.iter() {
+            for (ch, &sample) in frame.iter().enumerate() {
+                if sample.abs() >= 1.0 {
+                    stats.clipped = true;
+                }
+                stats.peak[ch] = stats.peak[ch].max(sample.abs());
+                stats.sum_sq[ch] += sample * sample;
+            }
+        }
+
+        // The playhead is musical position, so it only moves while the
+        // transport runs; `block_counter` is the wall-clock heartbeat.
+        if self.playing {
+            self.playhead = self.playhead.wrapping_add(frames as u64);
         }
     }
 
@@ -161,53 +450,65 @@ impl Engine {
     ///   this doesn't just apply every pending command before rendering
     ///   anything; it renders up to each command's offset with the
     ///   *previous* target, then applies the command, then continues.
-    /// - Renders `num_frames` interleaved stereo samples into `out`.
-    /// - Writes one telemetry snapshot (§10.6) at the end.
+    /// - Renders `num_frames` interleaved stereo samples into `out`,
+    ///   reading clip audio out of `samples`.
+    /// - Writes the meters and one telemetry snapshot (§10.6) at the end.
     ///
     /// Real-time-safety: no heap allocation, no locks, no panics, no I/O —
-    /// `drain_commands` is bounded by `COMMAND_CAPACITY` iterations, and
-    /// every other loop here is bounded by `num_frames`.
-    pub fn process_block(&mut self, shm: ShmView, out: &mut [f32], num_frames: u32) {
+    /// `drain_commands` is bounded by `COMMAND_CAPACITY` iterations, clip
+    /// loops by `MAX_CLIPS`, and every other loop by `num_frames`.
+    pub fn process_block(
+        &mut self,
+        shm: ShmView,
+        samples: SampleMemory<'_>,
+        out: &mut [f32],
+        num_frames: u32,
+    ) {
         debug_assert_eq!(out.len(), num_frames as usize * NUM_CHANNELS);
 
         let mut cursor: u32 = 0;
-        let mut peak_acc = [0.0f32; NUM_CHANNELS];
-        let mut sum_sq_acc = [0.0f32; NUM_CHANNELS];
-        let mut clipped = false;
+        let mut stats = BlockStats {
+            peak: [0.0; NUM_CHANNELS],
+            sum_sq: [0.0; NUM_CHANNELS],
+            clipped: false,
+            track_peak: [[0.0; NUM_CHANNELS]; TRACKS],
+        };
 
-        // SAFETY note on the closure below: it holds the only mutable
-        // borrow of `self`/`out` for the duration of `drain_commands`,
-        // which is a plain synchronous call (not stored or re-entered) —
-        // there is no aliasing hazard here, just an ordinary Rust
-        // closure capturing `&mut self` and `&mut out` by unique
-        // reference, released as soon as `drain_commands` returns.
+        // The closure below holds the only mutable borrow of `self`/`out`
+        // for the duration of `drain_commands`, a plain synchronous call —
+        // an ordinary Rust closure capturing `&mut self` and `&mut out`
+        // by unique reference, released as soon as the call returns.
         let applied_command_count = shm.drain_commands(|cmd| {
             let apply_at = cmd.sample_offset.min(num_frames).max(cursor);
             if apply_at > cursor {
-                self.render_range(
-                    out,
-                    cursor,
-                    apply_at,
-                    &mut peak_acc,
-                    &mut sum_sq_acc,
-                    &mut clipped,
-                );
+                self.render_range(shm, samples, out, cursor, apply_at, &mut stats);
                 cursor = apply_at;
             }
-            self.apply_command(cmd);
+            self.apply_command(shm, cmd);
         });
         if cursor < num_frames {
-            self.render_range(
-                out,
-                cursor,
-                num_frames,
-                &mut peak_acc,
-                &mut sum_sq_acc,
-                &mut clipped,
-            );
+            self.render_range(shm, samples, out, cursor, num_frames, &mut stats);
         }
 
         self.block_counter = self.block_counter.wrapping_add(1);
+
+        // Meter ballistics: hold the block's peak, otherwise fall at
+        // METER_FALL_DB_PER_SEC. One `powf` per block, not per sample.
+        let block_seconds = num_frames as f32 / self.sample_rate;
+        let fall = libm::powf(10.0, -METER_FALL_DB_PER_SEC * block_seconds / 20.0);
+        for ch in 0..NUM_CHANNELS {
+            self.master_meter[ch] = stats.peak[ch].max(self.master_meter[ch] * fall);
+        }
+        shm.write_meter(0, self.master_meter);
+        for (slot, track) in self.tracks[..self.active_tracks as usize]
+            .iter_mut()
+            .enumerate()
+        {
+            for ch in 0..NUM_CHANNELS {
+                track.meter[ch] = stats.track_peak[slot][ch].max(track.meter[ch] * fall);
+            }
+            shm.write_meter(1 + slot, track.meter);
+        }
 
         let dropped_now = shm.dropped_count();
         let mut status_flags = ENGINE_READY;
@@ -227,24 +528,25 @@ impl Engine {
         } else if self.overflow_observed_count > 0 {
             status_flags |= COMMAND_RING_OVERFLOW_SEEN; // sticky once ever observed.
         }
-        if clipped {
+        if stats.clipped {
             status_flags |= OUTPUT_CLIPPED;
         }
 
         let n = num_frames.max(1) as f32;
         let rms = [
-            libm::sqrtf(sum_sq_acc[0] / n),
-            libm::sqrtf(sum_sq_acc[1] / n),
+            libm::sqrtf(stats.sum_sq[0] / n),
+            libm::sqrtf(stats.sum_sq[1] / n),
         ];
 
         shm.write_telemetry(&Telemetry {
             status_flags,
             playhead: self.playhead,
-            peak: peak_acc,
+            peak: stats.peak,
             rms,
             block_counter: self.block_counter,
             applied_command_count,
             overflow_observed_count: self.overflow_observed_count,
+            arrangement_generation: self.arrangement_generation,
         });
     }
 
@@ -261,12 +563,82 @@ impl Engine {
             .set_time_constant(sample_rate, SMOOTHING_TIME_CONSTANT_MS);
         self.gain_smoother
             .set_time_constant(sample_rate, SMOOTHING_TIME_CONSTANT_MS);
+        for track in &mut self.tracks {
+            for smoother in &mut track.smoothers {
+                smoother.set_time_constant(sample_rate, SMOOTHING_TIME_CONSTANT_MS);
+            }
+        }
     }
 
     /// The sample rate this engine was constructed/last updated with.
     #[must_use]
     pub fn sample_rate(&self) -> f32 {
         self.sample_rate
+    }
+}
+
+/// Adds the part of `clip` that overlaps this chunk (`playhead ..
+/// playhead + frames`) into `bus`, through the track's per-frame gains.
+/// Skips the clip entirely if its buffer isn't valid or the clip reads
+/// past the end of it.
+fn mix_clip(
+    bus: &mut [f32],
+    clip: ClipEntry,
+    shm: ShmView,
+    samples: SampleMemory<'_>,
+    playhead: u64,
+    gains: &[[f32; CHUNK]; 4],
+) {
+    let Some(entry) = shm.read_buffer(clip.buffer_id) else {
+        return;
+    };
+    let Some(pcm) = samples.pcm(entry) else {
+        return;
+    };
+    let frames = (bus.len() / NUM_CHANNELS) as u64;
+    let start = u64::from(clip.start_frame);
+    let from = playhead.max(start);
+    let to = (playhead + frames).min(start + u64::from(clip.length_frames));
+    if from >= to {
+        return;
+    }
+
+    let channels = entry.channels as usize;
+    let first = (from - playhead) as usize;
+    let count = (to - from) as usize;
+    let src = u64::from(clip.source_offset_frames) + (from - start);
+    // `get` returns `None` instead of panicking when the clip reads past
+    // the buffer, so a bad table can only silence a clip.
+    let Some(source) = usize::try_from(src)
+        .ok()
+        .and_then(|src| pcm.get(src * channels..(src + count) * channels))
+    else {
+        return;
+    };
+    let bus = &mut bus[first * NUM_CHANNELS..(first + count) * NUM_CHANNELS];
+
+    if channels == 1 {
+        for (i, (out, &s)) in bus
+            .as_chunks_mut::<NUM_CHANNELS>()
+            .0
+            .iter_mut()
+            .zip(source)
+            .enumerate()
+        {
+            out[0] += s * gains[0][first + i];
+            out[1] += s * gains[1][first + i];
+        }
+    } else {
+        for (i, (out, input)) in bus
+            .as_chunks_mut::<NUM_CHANNELS>()
+            .0
+            .iter_mut()
+            .zip(source.as_chunks::<2>().0.iter())
+            .enumerate()
+        {
+            out[0] += input[0] * gains[2][first + i];
+            out[1] += input[1] * gains[3][first + i];
+        }
     }
 }
 
@@ -287,6 +659,23 @@ mod tests {
     }
 
     #[test]
+    fn starts_stopped_and_silent() {
+        let mut region = new_region();
+        let view = unsafe { view_of(&mut region) };
+        view.init(SAMPLE_RATE as u32);
+
+        let mut engine = Engine::new(SAMPLE_RATE);
+        let num_frames = 128u32;
+        let mut out = vec![1.0f32; num_frames as usize * NUM_CHANNELS];
+        engine.process_block(view, SampleMemory::EMPTY, &mut out, num_frames);
+
+        assert!(out.iter().all(|&s| s == 0.0));
+        let t = view.read_telemetry().unwrap();
+        assert_eq!(t.status_flags & PLAYING, 0);
+        assert_eq!(t.playhead, 0);
+    }
+
+    #[test]
     fn produces_nonsilent_audio_with_defaults_once_playing_settles() {
         let mut region = new_region();
         let view = unsafe { view_of(&mut region) };
@@ -295,14 +684,21 @@ mod tests {
         let mut engine = Engine::new(SAMPLE_RATE);
         let num_frames = 128u32;
         let mut out = vec![0.0f32; num_frames as usize * NUM_CHANNELS];
+        view.push_command(Command {
+            tag: CMD_TRANSPORT_PLAY,
+            target_id: 0,
+            value: 0.0,
+            sample_offset: 0,
+        })
+        .unwrap();
 
         // First block only (rapid smoother settling from a snapped-to
         // default should already be producing sound within one block).
-        engine.process_block(view, &mut out, num_frames);
+        engine.process_block(view, SampleMemory::EMPTY, &mut out, num_frames);
 
         assert!(
             out.iter().any(|&s| s != 0.0),
-            "expected non-silent output from default-on oscillator"
+            "expected non-silent output once playing"
         );
         let t = view.read_telemetry().expect("untorn telemetry read");
         assert_eq!(t.status_flags & PLAYING, PLAYING);
@@ -332,7 +728,7 @@ mod tests {
 
         let num_frames = 128u32;
         let mut out = vec![0.0f32; num_frames as usize * NUM_CHANNELS];
-        engine.process_block(view, &mut out, num_frames);
+        engine.process_block(view, SampleMemory::EMPTY, &mut out, num_frames);
 
         let t = view.read_telemetry().unwrap();
         assert_eq!(t.applied_command_count, 1);
@@ -358,7 +754,7 @@ mod tests {
         let num_frames = 128u32;
         let mut out = vec![0.0f32; num_frames as usize * NUM_CHANNELS];
         for _ in 0..50 {
-            engine.process_block(view, &mut out, num_frames);
+            engine.process_block(view, SampleMemory::EMPTY, &mut out, num_frames);
         }
         assert!(
             out.iter().all(|&s| s.abs() < 1e-4),
@@ -382,7 +778,7 @@ mod tests {
         .unwrap();
         let num_frames = 128u32;
         let mut out = vec![1.0f32; num_frames as usize * NUM_CHANNELS];
-        engine.process_block(view, &mut out, num_frames);
+        engine.process_block(view, SampleMemory::EMPTY, &mut out, num_frames);
         assert!(
             out.iter().all(|&s| s == 0.0),
             "stopped transport must output silence"
@@ -398,7 +794,7 @@ mod tests {
         })
         .unwrap();
         let mut out2 = vec![0.0f32; num_frames as usize * NUM_CHANNELS];
-        engine.process_block(view, &mut out2, num_frames);
+        engine.process_block(view, SampleMemory::EMPTY, &mut out2, num_frames);
         assert!(
             out2.iter().any(|&s| s != 0.0),
             "resumed transport should produce sound again"
@@ -435,13 +831,14 @@ mod tests {
         // across the additions), and resetting phase to 0 first means the
         // very next sample lands on phase 0.25 — i.e. sin(π/2) — the
         // oscillator's true peak, deterministically.
+        engine.playing = true;
         engine.gain_smoother.snap_to(1.0);
         engine.freq_smoother.snap_to(SAMPLE_RATE / 4.0);
         engine.osc.reset_phase();
 
         let num_frames = 4u32;
         let mut out = vec![0.0f32; num_frames as usize * NUM_CHANNELS];
-        engine.process_block(view, &mut out, num_frames);
+        engine.process_block(view, SampleMemory::EMPTY, &mut out, num_frames);
 
         let t = view.read_telemetry().unwrap();
         assert_eq!(
@@ -474,7 +871,7 @@ mod tests {
 
         let num_frames = 128u32;
         let mut out = vec![0.0f32; num_frames as usize * NUM_CHANNELS];
-        engine.process_block(view, &mut out, num_frames);
+        engine.process_block(view, SampleMemory::EMPTY, &mut out, num_frames);
         let t = view.read_telemetry().unwrap();
         assert_eq!(
             t.status_flags & COMMAND_RING_OVERFLOW_SEEN,
@@ -499,9 +896,342 @@ mod tests {
         .unwrap();
         let num_frames = 128u32;
         let mut out = vec![0.0f32; num_frames as usize * NUM_CHANNELS];
-        engine.process_block(view, &mut out, num_frames); // must not panic.
+        engine.process_block(view, SampleMemory::EMPTY, &mut out, num_frames); // must not panic.
         let t = view.read_telemetry().unwrap();
         assert_eq!(t.applied_command_count, 1); // consumed (advanced read_index)...
-        assert_eq!(t.status_flags & PLAYING, PLAYING); // ...but had no other effect.
+        assert_eq!(t.status_flags & PLAYING, 0); // ...but had no other effect.
+    }
+
+    // -- layout v2: audio tracks -------------------------------------------
+
+    /// Leading padding (in f32s) so no buffer sits at offset 0.
+    const PAD: usize = 16;
+
+    fn cmd(tag: u32, target_id: u32, value: f32) -> Command {
+        Command {
+            tag,
+            target_id,
+            value,
+            sample_offset: 0,
+        }
+    }
+
+    /// An initialised region and an engine with the test tone silenced, so
+    /// the output is the clips alone.
+    fn clip_engine(region: &mut Region) -> (ShmView, Engine) {
+        let view = unsafe { view_of(region) };
+        view.init(SAMPLE_RATE as u32);
+        let mut engine = Engine::new(SAMPLE_RATE);
+        engine.gain_smoother.snap_to(0.0);
+        (view, engine)
+    }
+
+    /// Writes `pcm` into `memory` after the padding and registers it as
+    /// buffer `id`.
+    fn add_buffer(view: ShmView, memory: &mut Vec<f32>, id: u32, pcm: &[f32], channels: u32) {
+        if memory.is_empty() {
+            memory.resize(PAD, 0.0);
+        }
+        let byte_offset = (memory.len() * 4) as u32;
+        memory.extend_from_slice(pcm);
+        view.write_buffer(
+            id,
+            shm::BufferEntry {
+                byte_offset,
+                frames: pcm.len() as u32 / channels,
+                channels,
+            },
+        );
+    }
+
+    fn publish(view: ShmView, generation: u32, clips: &[shm::ClipEntry]) {
+        view.write_arrangement(generation, clips);
+        view.push_command(cmd(CMD_ARRANGEMENT_SWAP, generation, 0.0))
+            .unwrap();
+    }
+
+    fn render(engine: &mut Engine, view: ShmView, memory: &[f32], frames: u32) -> Vec<f32> {
+        let mut out = vec![0.0f32; frames as usize * NUM_CHANNELS];
+        engine.process_block(view, SampleMemory::from_slice(memory), &mut out, frames);
+        out
+    }
+
+    fn clip(buffer_id: u32, track_slot: u32, start: u32, length: u32) -> shm::ClipEntry {
+        shm::ClipEntry {
+            buffer_id,
+            track_slot,
+            start_frame: start,
+            length_frames: length,
+            source_offset_frames: 0,
+        }
+    }
+
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-5
+    }
+
+    #[test]
+    fn mono_clip_plays_at_its_start_frame_with_constant_power_centre() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = Vec::new();
+        let pcm: Vec<f32> = (1..=32).map(|i| i as f32 / 64.0).collect();
+        add_buffer(view, &mut memory, 0, &pcm, 1);
+        publish(view, 1, &[clip(0, 0, 10, 32)]);
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+
+        let out = render(&mut engine, view, &memory, 64);
+        let centre = core::f32::consts::FRAC_1_SQRT_2;
+        for frame in 0..64 {
+            let expected = if (10..42).contains(&frame) {
+                pcm[frame - 10] * centre
+            } else {
+                0.0
+            };
+            assert!(close(out[frame * 2], expected), "L frame {frame}");
+            assert!(close(out[frame * 2 + 1], expected), "R frame {frame}");
+        }
+        assert_eq!(view.read_telemetry().unwrap().arrangement_generation, 1);
+    }
+
+    #[test]
+    fn centred_stereo_clip_passes_through_unchanged() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = Vec::new();
+        let pcm: Vec<f32> = (0..64)
+            .map(|i| if i % 2 == 0 { 0.5 } else { -0.25 })
+            .collect();
+        add_buffer(view, &mut memory, 4, &pcm, 2);
+        publish(view, 1, &[clip(4, 0, 0, 32)]);
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+
+        let out = render(&mut engine, view, &memory, 32);
+        assert!(out
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .all(|f| close(f[0], 0.5) && close(f[1], -0.25)));
+    }
+
+    #[test]
+    fn pan_and_gain_commands_ramp_to_their_targets() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = Vec::new();
+        add_buffer(view, &mut memory, 0, &[0.5; 48_000], 1);
+        publish(view, 1, &[clip(0, 2, 0, 48_000)]);
+        view.push_command(cmd(CMD_TRACK_PAN, 2, -1.0)).unwrap();
+        view.push_command(cmd(CMD_TRACK_GAIN, 2, 2.0)).unwrap();
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+
+        let mut out = render(&mut engine, view, &memory, 128);
+        // Ramps from the defaults (unity, centre): the first frame is
+        // still close to the centred mono level, not a jump.
+        assert!((out[0] - 0.5 * core::f32::consts::FRAC_1_SQRT_2).abs() < 0.05);
+        for _ in 0..20 {
+            out = render(&mut engine, view, &memory, 128);
+        }
+        // Hard left at gain 2: all of it on the left, none on the right.
+        let last = out.len() - 2;
+        assert!((out[last] - 1.0).abs() < 1e-3, "L = {}", out[last]);
+        assert!(out[last + 1].abs() < 1e-3, "R = {}", out[last + 1]);
+
+        view.push_command(cmd(CMD_TRACK_GAIN, 2, 0.0)).unwrap();
+        for _ in 0..20 {
+            out = render(&mut engine, view, &memory, 128);
+        }
+        assert!(out.iter().all(|s| s.abs() < 1e-4), "muted track is silent");
+    }
+
+    #[test]
+    fn invalid_commands_are_ignored() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        view.push_command(cmd(CMD_TRACK_GAIN, MAX_TRACKS, 1.0))
+            .unwrap();
+        view.push_command(cmd(CMD_TRACK_PAN, 0, f32::NAN)).unwrap();
+        let _ = render(&mut engine, view, &[], 128);
+        assert_eq!(engine.active_tracks, 0);
+        assert!(engine.tracks[0].pan == 0.0);
+    }
+
+    #[test]
+    fn seek_moves_the_playhead_sample_accurately() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = Vec::new();
+        let pcm: Vec<f32> = (0..1000).map(|i| i as f32 / 1000.0).collect();
+        add_buffer(view, &mut memory, 0, &pcm, 2);
+        publish(view, 1, &[clip(0, 0, 0, 500)]);
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+        let _ = render(&mut engine, view, &memory, 128);
+        assert_eq!(view.read_telemetry().unwrap().playhead, 128);
+
+        // Seek to frame 300 at offset 32 of the next block.
+        view.push_command(Command {
+            sample_offset: 32,
+            ..cmd(CMD_TRANSPORT_SEEK, 300, 0.0)
+        })
+        .unwrap();
+        let out = render(&mut engine, view, &memory, 64);
+        assert!(close(out[31 * 2], pcm[(128 + 31) * 2]), "before the seek");
+        assert!(close(out[32 * 2], pcm[300 * 2]), "at the seek");
+        assert_eq!(view.read_telemetry().unwrap().playhead, 300 + 32);
+    }
+
+    #[test]
+    fn inactive_table_is_not_played_until_swapped() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = Vec::new();
+        add_buffer(view, &mut memory, 0, &[0.5; 256], 2);
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+
+        // Written but not swapped in: engine is still on generation 0.
+        view.write_arrangement(1, &[clip(0, 0, 0, 128)]);
+        let out = render(&mut engine, view, &memory, 64);
+        assert!(out.iter().all(|&s| s == 0.0));
+
+        view.push_command(cmd(CMD_ARRANGEMENT_SWAP, 1, 0.0))
+            .unwrap();
+        let out = render(&mut engine, view, &memory, 32);
+        assert!(out.iter().all(|&s| close(s, 0.5)));
+        assert_eq!(view.read_telemetry().unwrap().arrangement_generation, 1);
+
+        // Generation 2 (table 0, empty) removes the clip.
+        view.push_command(cmd(CMD_ARRANGEMENT_SWAP, 2, 0.0))
+            .unwrap();
+        let out = render(&mut engine, view, &memory, 32);
+        assert!(out.iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn clips_on_several_tracks_are_summed() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = Vec::new();
+        add_buffer(view, &mut memory, 0, &[0.25; 64], 2);
+        add_buffer(view, &mut memory, 1, &[0.125; 64], 2);
+        publish(
+            view,
+            1,
+            &[clip(0, 0, 0, 32), clip(1, 0, 0, 32), clip(1, 5, 0, 32)],
+        );
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+
+        let out = render(&mut engine, view, &memory, 32);
+        assert!(out.iter().all(|&s| close(s, 0.5)));
+        assert_eq!(engine.active_tracks, 6);
+        assert!(close(view.read_meter(1)[0], 0.375));
+        assert!(close(view.read_meter(6)[1], 0.125));
+        assert!(close(view.read_meter(0)[0], 0.5));
+    }
+
+    #[test]
+    fn invalid_clips_and_buffers_are_skipped_not_read() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = Vec::new();
+        add_buffer(view, &mut memory, 0, &[0.5; 64], 2);
+        // Buffer 1 claims more frames than the memory holds; buffer 2 has
+        // a bad channel count; buffer 3 is misaligned.
+        view.write_buffer(
+            1,
+            shm::BufferEntry {
+                byte_offset: 64,
+                frames: 1 << 20,
+                channels: 2,
+            },
+        );
+        view.write_buffer(
+            2,
+            shm::BufferEntry {
+                byte_offset: 64,
+                frames: 4,
+                channels: 3,
+            },
+        );
+        view.write_buffer(
+            3,
+            shm::BufferEntry {
+                byte_offset: 66,
+                frames: 4,
+                channels: 1,
+            },
+        );
+        let reads_past_end = shm::ClipEntry {
+            source_offset_frames: 30,
+            ..clip(0, 0, 0, 16)
+        };
+        publish(
+            view,
+            1,
+            &[
+                reads_past_end,
+                clip(1, 0, 0, 16),
+                clip(2, 0, 0, 16),
+                clip(3, 0, 0, 16),
+                clip(999, 0, 0, 16),
+            ],
+        );
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+
+        let out = render(&mut engine, view, &memory, 16);
+        assert!(out.iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn unsorted_arrangement_stops_at_the_first_out_of_order_clip() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = Vec::new();
+        add_buffer(view, &mut memory, 0, &[0.5; 64], 2);
+        publish(view, 1, &[clip(0, 3, 0, 32), clip(0, 1, 0, 32)]);
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+
+        let out = render(&mut engine, view, &memory, 32);
+        assert!(
+            out.iter().all(|&s| close(s, 0.5)),
+            "only the first clip plays"
+        );
+        assert_eq!(engine.tracks[1].clips, (0, 0));
+    }
+
+    #[test]
+    fn meters_hold_the_peak_then_fall_at_twenty_db_per_second() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = Vec::new();
+        add_buffer(view, &mut memory, 0, &[0.5; 256], 2);
+        publish(view, 1, &[clip(0, 0, 0, 128)]);
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+        let _ = render(&mut engine, view, &memory, 128);
+        assert!(close(view.read_meter(1)[0], 0.5));
+
+        // One second of silence later the meter is 20 dB (x0.1) down.
+        view.push_command(cmd(CMD_TRANSPORT_STOP, 0, 0.0)).unwrap();
+        for _ in 0..375 {
+            let _ = render(&mut engine, view, &memory, 128);
+        }
+        let meter = view.read_meter(1)[0];
+        assert!((meter - 0.05).abs() < 1e-3, "meter after 1 s: {meter}");
+    }
+
+    #[test]
+    fn sample_memory_rejects_out_of_range_buffers() {
+        let memory = [0.0f32; 32];
+        let samples = SampleMemory::from_slice(&memory);
+        let entry = |byte_offset, frames, channels| shm::BufferEntry {
+            byte_offset,
+            frames,
+            channels,
+        };
+        // 128 bytes minus the 8-byte offset leaves 15 stereo frames.
+        assert_eq!(samples.pcm(entry(8, 15, 2)).map(<[f32]>::len), Some(30));
+        assert!(samples.pcm(entry(8, 16, 2)).is_none(), "one frame too many");
+        assert!(samples.pcm(entry(u32::MAX, 1, 1)).is_none());
+        assert!(samples.pcm(entry(0, u32::MAX, 2)).is_none());
+        assert!(SampleMemory::EMPTY.pcm(entry(4, 0, 1)).is_none());
     }
 }

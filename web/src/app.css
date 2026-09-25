@@ -1,50 +1,84 @@
+/* Global theme. Components style themselves with these custom properties
+   instead of hard-coded colors, so the palette lives in one place. */
 :root {
-  --text: #6b6375;
-  --text-h: #08060d;
-  --bg: #fff;
+  --dw-bg: #0d0f14;
+  --dw-panel: #14161d;
+  --dw-panel-alt: #191c25;
+  --dw-border: #262a35;
+  --dw-border-soft: #1c1f28;
+  --dw-border-strong: #34394a;
+  --dw-text: #e7e9ee;
+  --dw-text-dim: #8890a4;
+  --dw-mono: ui-monospace, 'SFMono-Regular', 'Cascadia Code', Consolas, monospace;
+  --dw-accent: #4f8cff;
+  --dw-ok: #4ade80;
+  --dw-warn: #ffb020;
+  --dw-danger: #ff5c7a;
 
-  --sans: system-ui, 'Segoe UI', Roboto, sans-serif;
-  --heading: system-ui, 'Segoe UI', Roboto, sans-serif;
-
-  font: 18px/145% var(--sans);
-  letter-spacing: 0.18px;
-  color-scheme: light dark;
-  color: var(--text);
-  background: var(--bg);
-  font-synthesis: none;
-  text-rendering: optimizeLegibility;
-  -webkit-font-smoothing: antialiased;
-  -moz-osx-font-smoothing: grayscale;
-
-  @media (max-width: 1024px) {
-    font-size: 16px;
-  }
-}
-
-@media (prefers-color-scheme: dark) {
-  :root {
-    --text: #9ca3af;
-    --text-h: #f3f4f6;
-    --bg: #16171d;
-  }
+  color-scheme: dark;
+  font-family:
+    system-ui,
+    -apple-system,
+    sans-serif;
+  color: var(--dw-text);
+  background: var(--dw-bg);
 }
 
 body {
   margin: 0;
 }
 
-h2 {
-  font-family: var(--heading);
-  font-weight: 500;
-  color: var(--text-h);
-  font-size: 24px;
-  line-height: 118%;
-  letter-spacing: -0.24px;
-  margin: 0 0 8px;
-  @media (max-width: 1024px) {
-    font-size: 20px;
-  }
+button,
+input,
+select {
+  font: inherit;
+  color: inherit;
 }
-p {
-  margin: 0;
+
+/* Fields often sit inside dimmed labels; their values shouldn't look dimmed too. */
+input,
+select {
+  color: var(--dw-text);
+}
+
+button {
+  background: var(--dw-panel-alt);
+  border: 1px solid var(--dw-border);
+  border-radius: 4px;
+  padding: 0.3rem 0.7rem;
+  cursor: pointer;
+}
+
+button:hover:not(:disabled) {
+  border-color: var(--dw-border-strong);
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+button.primary {
+  background: var(--dw-accent);
+  border-color: var(--dw-accent);
+  color: #fff;
+}
+
+button.danger {
+  border-color: var(--dw-danger);
+  color: var(--dw-danger);
+}
+
+input[type='text'],
+input[type='number'],
+select {
+  background: var(--dw-bg);
+  border: 1px solid var(--dw-border);
+  border-radius: 4px;
+  padding: 0.3rem 0.5rem;
+}
+
+:focus-visible {
+  outline: 2px solid var(--dw-accent);
+  outline-offset: 1px;
 }

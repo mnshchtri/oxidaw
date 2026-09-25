@@ -1,13 +1,11 @@
 <script lang="ts">
-  // Visual UI shell (M0) + M1 "hello audio" engine wiring. The DAW layout
-  // lives in lib/daw/DawShell.svelte (+ lib/mock-data.ts for everything that
-  // is still mock — tracks/clips/mixer channels stay mock until M2/M3, see
-  // docs/MILESTONES.md); real transport/engine control and live telemetry are
-  // wired into DawShell's toolbar/engine panel/mixer as of M1 — see
-  // lib/audio/engine-store.svelte.ts for the shared reactive engine state
-  // both DawShell's children read from. Uses Svelte 5 runes per docs/adr/0003.
+  // App root: the cross-origin isolation banner plus the current route —
+  // the project hub (`#/`) or a DAW session (`#/project/<id>`), per
+  // docs/adr/0008. Uses Svelte 5 runes per docs/adr/0003.
   import { currentIsolationStatus } from './lib/cross-origin-isolation';
-  import DawShell from './lib/daw/DawShell.svelte';
+  import ProjectHub from './lib/hub/ProjectHub.svelte';
+  import SessionView from './lib/session/SessionView.svelte';
+  import { router } from './lib/router.svelte';
 
   // Read once: cross-origin isolation is fixed for the lifetime of a document,
   // so there is nothing to react to. See src/lib/cross-origin-isolation.ts.
@@ -36,24 +34,29 @@
     >
   </p>
 
-  <DawShell />
+  <div class="route">
+    {#if router.route.name === 'session'}
+      <!-- Keyed so switching projects tears the old session down (save, dispose engine) first. -->
+      {#key router.route.projectId}
+        <SessionView projectId={router.route.projectId} />
+      {/key}
+    {:else}
+      <ProjectHub />
+    {/if}
+  </div>
 </div>
 
 <style>
-  :global(body) {
-    margin: 0;
-    background: #0d0f14;
-    color: #e7e9ee;
-    font-family:
-      system-ui,
-      -apple-system,
-      sans-serif;
-  }
-
   .app-root {
     display: flex;
     flex-direction: column;
     height: 100vh;
+  }
+
+  .route {
+    flex: 1;
+    min-height: 0;
+    overflow: auto;
   }
 
   .isolation-status {
@@ -63,7 +66,7 @@
     margin: 0;
     padding: 0.35rem 1rem;
     font-size: 0.75rem;
-    border-bottom: 1px solid #262a35;
+    border-bottom: 1px solid var(--dw-border);
     flex: 0 0 auto;
   }
 
@@ -75,10 +78,5 @@
   .isolation-status.degraded {
     background: #241c14;
     color: #e0b070;
-  }
-
-  .app-root :global(.daw-shell) {
-    flex: 1;
-    min-height: 0;
   }
 </style>

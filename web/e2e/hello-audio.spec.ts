@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { openEngineDrawer } from './helpers';
 
 // M1 "hello audio" — docs/MILESTONES.md CI adjustment #4: asserts
 // self.crossOriginIsolated, AudioContext.state === 'running', and a
@@ -16,6 +17,9 @@ import { test, expect } from '@playwright/test';
 // a second, differently-headered preview server, which is out of scope for
 // M1's smoke test.
 //
+// The M1 panel lives in a session's Engine drawer, so each test first
+// creates a project and opens that drawer.
+//
 // See playwright.config.ts for why Chromium is launched with
 // --autoplay-policy=no-user-gesture-required.
 
@@ -26,7 +30,7 @@ function firstNumber(text: string | null): number {
 }
 
 test('hello audio: engine starts, plays, and produces non-silent telemetry', async ({ page }) => {
-  await page.goto('/');
+  await openEngineDrawer(page);
 
   expect(await page.evaluate(() => self.crossOriginIsolated)).toBe(true);
 
@@ -111,7 +115,7 @@ test('hello audio: engine starts, plays, and produces non-silent telemetry', asy
 });
 
 test('latency instrumentation reports a measured round-trip time', async ({ page }) => {
-  await page.goto('/');
+  await openEngineDrawer(page);
 
   await page.getByTestId('start-audio-button').click();
   await expect(page.getByTestId('engine-status')).toHaveAttribute('data-engine-state', 'ready', {

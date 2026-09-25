@@ -4,9 +4,11 @@
 // "single TransportChannel interface" ADR-0002's Consequences section calls
 // for so engine-facing code doesn't care which transport is live.
 //
-// M1 scope: a single voice (voiceId 0), frequency + gain only, play/stop.
-// Multi-voice/graph commands are M2+ (§10.5 reserves tag ranges for them).
+// M1: a single test-tone voice (voiceId 0), frequency + gain, play/stop.
+// M2 (ADR-0009): seek, per-track gain/pan, and — on the shared-memory path
+// only — the arrangement tables and meters through `shared`.
 
+import type { SharedEngineView } from './shared-engine';
 import type { TelemetrySnapshot } from './telemetry';
 
 export type TransportKind = 'shared-array-buffer' | 'message-port';
@@ -20,6 +22,16 @@ export interface TransportChannel {
   setGain(voiceId: number, linearGain: number): void;
   play(): void;
   stop(): void;
+  /** Moves the playhead to timeline frame `frame`. */
+  seek(frame: number): void;
+  /** Linear gain for a track slot, mute/solo already folded in. */
+  setTrackGain(slot: number, linearGain: number): void;
+  setTrackPan(slot: number, pan: number): void;
+  /** Push `CMD_ARRANGEMENT_SWAP(generation)` once table `generation & 1` is written through `shared`. */
+  swapArrangement(generation: number): void;
+
+  /** Buffer/arrangement tables and meters; `null` on the MessagePort fallback, which can't play clips. */
+  readonly shared: SharedEngineView | null;
 
   /** Latest telemetry snapshot. Cheap to call every rAF tick — never blocks (§10.6 / ADR-0002). */
   getTelemetry(): TelemetrySnapshot;
@@ -40,5 +52,6 @@ export const SILENT_TELEMETRY: TelemetrySnapshot = {
   blockCounter: 0,
   appliedCommandCount: 0,
   overflowObservedCount: 0,
+  arrangementGeneration: 0,
   fresh: false,
 };

@@ -53,14 +53,39 @@ const PROCESSOR_NAME = 'oxidaw-engine';
 /** How long to wait for the worklet's one-time `{ type: 'ready' }` message (§10.1 step 4) before giving up. Generous — this is compile+instantiate latency, not per-block. */
 const READY_TIMEOUT_MS = 10_000;
 
-/** §10.1: `new WebAssembly.Memory({ initial: 256, maximum: 4096, shared: true })` — 16 MiB, grows up to 256 MiB. `maximum` is mandatory for shared memory. */
-const MEMORY_INITIAL_PAGES = 256;
-const MEMORY_MAXIMUM_PAGES = 4096;
+/**
+ * §10.1's shared memory: 16 MiB initially, growable to 1 GiB for decoded
+ * clip audio (ADR-0009 §2; must match `--max-memory` in .cargo/config.toml).
+ * `maximum` is mandatory for shared memory.
+ */
+export const MEMORY_INITIAL_PAGES = 256;
+export const MEMORY_MAXIMUM_PAGES = 16_384;
+
+/** A fresh engine memory, or `null` when the page can't use shared memory (MessagePort fallback). */
+export function createEngineMemory(): WebAssembly.Memory | null {
+  if (!currentIsolationStatus().usable) return null;
+  return new WebAssembly.Memory({
+    initial: MEMORY_INITIAL_PAGES,
+    maximum: MEMORY_MAXIMUM_PAGES,
+    shared: true,
+  });
+}
 
 export class EngineLoadTimeoutError extends Error {
   constructor(mode: TransportKind) {
     super(`Timed out waiting for the AudioWorkletProcessor to report readiness (mode: ${mode}).`);
   }
+}
+
+export interface LoadEngineOptions {
+  /**
+   * The shared memory to run the engine in. A session creates it up front
+   * (`createEngineMemory`) so imported audio can be copied in before the
+   * first Play. Omitted: a fresh one (the diagnostics panel).
+   */
+  memory?: WebAssembly.Memory | null;
+  /** AudioContext rate — a session's project rate, since clips are resampled to it. Omitted: the device default. */
+  sampleRate?: number;
 }
 
 export interface LoadEngineResult {
@@ -99,13 +124,15 @@ function waitForReady(node: AudioWorkletNode, mode: TransportKind): Promise<numb
  * `SharedArrayBuffer` usable (§11), `MessagePortTransport` otherwise
  * (ADR-0002's fallback).
  */
-export async function loadEngine(): Promise<LoadEngineResult> {
-  const isolation = currentIsolationStatus();
-  const mode: TransportKind = isolation.usable ? 'shared-array-buffer' : 'message-port';
+export async function loadEngine(options: LoadEngineOptions = {}): Promise<LoadEngineResult> {
+  const memory = options.memory ?? createEngineMemory();
+  const mode: TransportKind = memory ? 'shared-array-buffer' : 'message-port';
 
   // Must be constructed (and resume() called) synchronously within the
   // caller's user-gesture handler — nothing awaited before this point.
-  const audioContext = new AudioContext();
+  const audioContext = new AudioContext(
+    options.sampleRate ? { sampleRate: options.sampleRate } : undefined,
+  );
   const resumePromise = audioContext.resume();
 
   await audioContext.audioWorklet.addModule(workletUrl);
@@ -117,13 +144,7 @@ export async function loadEngine(): Promise<LoadEngineResult> {
   // processorOptions; instantiation happens inside the worklet constructor.
   const module = await WebAssembly.compile(wasmBytes);
 
-  if (mode === 'shared-array-buffer') {
-    const memory = new WebAssembly.Memory({
-      initial: MEMORY_INITIAL_PAGES,
-      maximum: MEMORY_MAXIMUM_PAGES,
-      shared: true,
-    });
-
+  if (memory) {
     const node = new AudioWorkletNode(audioContext, PROCESSOR_NAME, {
       outputChannelCount: [2],
       processorOptions: { module, mode: 'sab', memory, sampleRate: audioContext.sampleRate },

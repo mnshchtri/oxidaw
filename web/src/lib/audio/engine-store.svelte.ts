@@ -2,18 +2,16 @@
 // class fields, a `.svelte.ts`-only feature: https://svelte.dev/docs/svelte/$state
 // under "Classes"). A single module-level instance (`engineStore`, exported
 // at the bottom) is the one engine-lifecycle object for the whole app, so
-// TopToolbar's transport buttons, the docked AudioPanel, and MixerPanel's
-// live channel strip can all read/drive the same real `TransportChannel`
-// without prop-drilling it through DawShell.
+// the session toolbar and the engine diagnostics panel drive/read the same
+// real `TransportChannel` without prop-drilling it.
 //
-// This is a straight extraction of what used to be local `$state` inside
-// AudioPanel.svelte (M1's original, self-contained debug panel) — same
-// fields, same startup/telemetry-polling logic, just hoisted so more than
-// one component can see it. See docs/MILESTONES.md's M1 section for the
-// scope this covers (single test-tone voice, play/stop, frequency/gain).
+// Two users today: the session transport (`playSession`/`pauseSession`,
+// `seek`) and the M1 diagnostics panel (`play`/`stop`, frequency/gain of
+// the single test-tone voice, and latency measurement). See
+// docs/MILESTONES.md.
 
 import { dbToLinear } from './layout';
-import { loadEngine } from './engine-loader';
+import { loadEngine, type LoadEngineOptions } from './engine-loader';
 import { SILENT_TELEMETRY, type TransportChannel, type TransportKind } from './transport';
 import type { TelemetrySnapshot } from './telemetry';
 
@@ -33,6 +31,8 @@ class EngineStore {
   playing = $state(false);
 
   telemetry = $state<TelemetrySnapshot>(SILENT_TELEMETRY);
+  /** The AudioContext's rate, needed to turn `telemetry.playheadFrames` into time. `null` until started. */
+  sampleRate = $state<number | null>(null);
 
   // --- Latency instrumentation -----------------------------------------
   //
@@ -91,10 +91,32 @@ class EngineStore {
   private latencyPollChannel: MessageChannel | null = null;
 
   private rafHandle: number | null = null;
+  private options: LoadEngineOptions = {};
+  private readonly tickListeners = new Set<(transport: TransportChannel) => void>();
 
   /** `null` until `start()` succeeds — convenience derived-ish getter for display (e.g. the isolation/fallback banner). */
   get transportKind(): TransportKind | null {
     return this.transport?.kind ?? null;
+  }
+
+  /**
+   * Sets the memory and sample rate the next `start()` uses — an open
+   * session's, so its uploaded clip audio is in the engine's memory and
+   * clip frames match the AudioContext rate. A running engine with
+   * different options is stopped; the next Play starts the right one.
+   */
+  configure(options: LoadEngineOptions): void {
+    if (options.memory === this.options.memory && options.sampleRate === this.options.sampleRate) {
+      return;
+    }
+    this.options = options;
+    if (this.engineState !== 'idle') void this.dispose();
+  }
+
+  /** Runs `listener` on every animation frame while the engine runs, after telemetry is read. Returns the unsubscribe function. */
+  onTick(listener: (transport: TransportChannel) => void): () => void {
+    this.tickListeners.add(listener);
+    return () => this.tickListeners.delete(listener);
   }
 
   /**
@@ -109,9 +131,10 @@ class EngineStore {
     this.engineState = 'loading';
     this.errorMessage = null;
     try {
-      const result = await loadEngine();
+      const result = await loadEngine(this.options);
       this.transport = result.transport;
       this.audioContextState = result.audioContext.state;
+      this.sampleRate = result.audioContext.sampleRate;
       result.audioContext.addEventListener('statechange', () => {
         this.audioContextState = result.audioContext.state;
       });
@@ -129,6 +152,7 @@ class EngineStore {
   private tick = (): void => {
     if (this.transport) {
       this.telemetry = this.transport.getTelemetry();
+      for (const listener of this.tickListeners) listener(this.transport);
     }
     this.rafHandle = requestAnimationFrame(this.tick);
   };
@@ -157,14 +181,29 @@ class EngineStore {
     this.playing = false;
   }
 
-  /** Convenience for a single toolbar Play/Pause button — no-op until the engine is ready. */
-  togglePlay(): void {
-    if (this.engineState !== 'ready') return;
-    if (this.playing) {
-      this.stop();
-    } else {
-      this.play();
-    }
+  /**
+   * The session's Play button: plays the arrangement, with the M1
+   * test-tone voice muted. Starts the engine on first use, so call it from
+   * a click handler (autoplay policy — see `start()`).
+   */
+  async playSession(): Promise<void> {
+    if (this.engineState === 'idle' || this.engineState === 'error') await this.start();
+    if (!this.transport) return;
+    this.transport.setGain(0, 0);
+    this.transport.play();
+    this.playing = true;
+  }
+
+  pauseSession(): void {
+    if (!this.transport) return;
+    this.transport.stop();
+    this.playing = false;
+  }
+
+  /** Moves the playhead to `frame`. Before the engine starts, the playhead is 0 anyway. */
+  seek(frame: number): void {
+    if (!this.transport) return;
+    this.transport.seek(Math.max(0, Math.round(frame)));
   }
 
   measureLatency(): void {
@@ -223,6 +262,8 @@ class EngineStore {
     this.transport = null;
     this.engineState = 'idle';
     this.playing = false;
+    this.sampleRate = null;
+    this.telemetry = SILENT_TELEMETRY;
     await transport?.close();
   }
 }

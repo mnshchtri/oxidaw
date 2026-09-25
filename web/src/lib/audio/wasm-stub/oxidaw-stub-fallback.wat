@@ -64,7 +64,7 @@
 
 (module
   ;; Non-shared memory: this is the whole point of this file existing
-  ;; separately from oxidaw-stub.wat. A regular (non-shared)
+  ;; separately from the real engine (shared memory). A regular (non-shared)
   ;; `WebAssembly.Memory` can be constructed and a module can import it
   ;; regardless of cross-origin isolation, which is what makes this variant
   ;; loadable at all on the page the MessagePort fallback targets. It is the
@@ -181,6 +181,10 @@
           (then (global.set $freq_target (call $clampf (local.get $val) (f32.const 20) (f32.const 20000)))))
         (if (i32.eq (local.get $tag) (i32.const 4)) ;; CMD_SET_GAIN
           (then (global.set $gain_target (call $clampf (local.get $val) (f32.const 0) (f32.const 1)))))
+        (if (i32.eq (local.get $tag) (i32.const 5)) ;; CMD_TRANSPORT_SEEK (layout v2): playhead = target_id
+          (then
+            (i32.store offset=0x40C8 (local.get $base) (i32.load offset=4 (local.get $slot)))
+            (i32.store offset=0x40CC (local.get $base) (i32.const 0))))
         (local.set $applied (i32.add (local.get $applied) (i32.const 1)))
         (local.set $r (i32.add (local.get $r) (i32.const 1)))
         (br $drain)))

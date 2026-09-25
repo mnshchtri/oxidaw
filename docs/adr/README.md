@@ -12,4 +12,6 @@ An ADR is immutable once accepted — if a decision changes later, write a new A
 | [0004](0004-timeline-waveform-meter-rendering.md) | Timeline/waveform/meter rendering: DOM + Canvas 2D (OffscreenCanvas), not WebGL | Accepted |
 | [0005](0005-audio-decoding.md) | Audio decoding: symphonia (Rust) everywhere, not `decodeAudioData` | Accepted |
 | [0006](0006-backend-stack.md) | Backend: Axum + Tokio + sqlx/PostgreSQL + S3-compatible storage + JWT | Accepted |
-| [0007](0007-project-model-undo-crdt-readiness.md) | Project model & undo: command-pattern stack now, CRDT-ready shape, no CRDT until M8 | Accepted |
+| [0007](0007-project-model-undo-crdt-readiness.md) | Project model & undo: command-pattern stack now, CRDT-ready shape, no CRDT until M8 | Accepted (undo/live-model parts superseded by 0008) |
+| [0008](0008-project-sessions-local-persistence.md) | Projects & sessions: TypeScript-owned editing model, Rust-owned schema, local-first persistence | Accepted (partially supersedes 0007) |
+| [0009](0009-audio-tracks.md) | Audio tracks: import in a decode Worker, shared sample memory, layout v2 double-buffered arrangement | Accepted |
