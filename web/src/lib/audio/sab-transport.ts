@@ -3,6 +3,7 @@
 
 import { CommandRingProducer } from './command-ring';
 import { OXIDAW_LAYOUT_VERSION, OXIDAW_SHM_MAGIC } from './layout';
+import { SharedEngineView } from './shared-engine';
 import { TelemetryReader, type TelemetrySnapshot } from './telemetry';
 import type { TransportChannel } from './transport';
 
@@ -47,6 +48,7 @@ export interface SabTransportDeps {
 
 export class SabTransport implements TransportChannel {
   readonly kind = 'shared-array-buffer' as const;
+  readonly shared: SharedEngineView;
 
   private readonly producer: CommandRingProducer;
   private readonly telemetryReader: TelemetryReader;
@@ -57,6 +59,7 @@ export class SabTransport implements TransportChannel {
     verifyLayout(deps.controlBlock, deps.byteOffset ?? 0);
     this.producer = new CommandRingProducer(deps.controlBlock, deps.byteOffset ?? 0);
     this.telemetryReader = new TelemetryReader(deps.controlBlock, deps.byteOffset ?? 0);
+    this.shared = new SharedEngineView(deps.controlBlock, deps.byteOffset ?? 0);
     this.node = deps.node;
     this.audioContext = deps.audioContext;
   }
@@ -75,6 +78,22 @@ export class SabTransport implements TransportChannel {
 
   stop(): void {
     this.producer.stop();
+  }
+
+  seek(frame: number): void {
+    this.producer.seek(frame);
+  }
+
+  setTrackGain(slot: number, linearGain: number): void {
+    this.producer.setTrackGain(slot, linearGain);
+  }
+
+  setTrackPan(slot: number, pan: number): void {
+    this.producer.setTrackPan(slot, pan);
+  }
+
+  swapArrangement(generation: number): void {
+    this.producer.arrangementSwap(generation);
   }
 
   getTelemetry(): TelemetrySnapshot {

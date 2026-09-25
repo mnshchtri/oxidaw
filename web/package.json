@@ -14,7 +14,8 @@
     "test": "vitest run",
     "e2e": "playwright test",
     "build:wasm-stub": "node scripts/build-wasm-stub.mjs",
-    "build:wasm-engine": "node scripts/build-wasm-engine.mjs"
+    "build:wasm-engine": "node scripts/build-wasm-engine.mjs",
+    "build:wasm-decoder": "node scripts/build-wasm-decoder.mjs"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

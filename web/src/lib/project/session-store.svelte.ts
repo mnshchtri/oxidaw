@@ -3,7 +3,7 @@
 // timeline, and mixer all edit the same project without prop-drilling.
 
 import { History, type Edit } from './history.svelte';
-import type { Project } from './model';
+import { pruneUnusedAssets, type Project } from './model';
 import { loadProject, saveProject } from './storage';
 
 export type SessionStatus = 'idle' | 'loading' | 'ready' | 'missing' | 'error';
@@ -34,11 +34,13 @@ class SessionStore {
         this.status = 'missing';
         return;
       }
+      const pruned = pruneUnusedAssets(loaded);
       this.project = loaded;
       // Hand History the *proxied* project (read back from the $state
       // field), not `loaded`: edits must mutate the proxy for the UI to update.
       this.history = new History(this.project, () => this.changed());
       this.saveState = 'saved';
+      if (pruned) this.changed();
       this.status = 'ready';
     } catch (error) {
       this.errorMessage = error instanceof Error ? error.message : String(error);

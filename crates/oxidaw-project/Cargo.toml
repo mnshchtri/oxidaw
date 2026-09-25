@@ -10,12 +10,12 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
-
-# uuid's v4 generation needs an explicit randomness source on wasm32 (no OS
-# RNG to call into); native targets get one for free via getrandom's default
-# backend. This is additive to the workspace `uuid` features above — Cargo
-# unions feature sets for the same dependency rather than overriding them.
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-uuid = { workspace = true, features = ["js"] }
+# Audio import (docs/adr/0009-audio-tracks.md): decode with symphonia
+# (ADR-0005's single decoder), resample to the project rate with rubato's
+# FFT resampler. Only the four v1 formats' codecs/containers are enabled.
+# symphonia is MPL-2.0 — see deny.toml's scoped exception and ADR-0009.
+symphonia = { version = "0.5", default-features = false, features = ["wav", "pcm", "flac", "ogg", "vorbis", "mp3"] }
+rubato = "5"
+audioadapter-buffers = "5"
 
 [dev-dependencies]

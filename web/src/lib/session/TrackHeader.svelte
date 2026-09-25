@@ -1,13 +1,26 @@
 <script lang="ts">
   // The left-hand header of one timeline row: color, kind, name, mute,
-  // solo, volume, delete. Deleting is undoable, so it doesn't ask first.
+  // solo, volume, delete — and for audio tracks, import and a meter.
+  // Deleting is undoable, so it doesn't ask first.
   import Icon from '../ui/Icon.svelte';
   import NameInput from '../ui/NameInput.svelte';
-  import { TRACK_KINDS, VOLUME_RANGE_DB, type Track } from '../project/model';
-  import { deleteTrack, formatVolume, updateTrack } from './actions';
+  import { engineStore } from '../audio/engine-store.svelte';
+  import { sessionAudio } from '../audio/session-audio.svelte';
+  import { TRACK_KINDS, VOLUME_RANGE_DB, type Project, type Track } from '../project/model';
+  import Meter from './Meter.svelte';
+  import { deleteTrack, formatVolume, snapToBeat, updateTrack } from './actions';
   import { TRACK_KIND_ICONS } from './track-kind-icons';
 
-  let { track }: { track: Track } = $props();
+  let { track, project }: { track: Track; project: Project } = $props();
+
+  let fileInput = $state<HTMLInputElement>();
+
+  function importPicked(input: HTMLInputElement): void {
+    // Imported clips start at the playhead, on the nearest beat.
+    const start = snapToBeat(engineStore.telemetry.playheadFrames, project);
+    for (const file of input.files ?? []) void sessionAudio.importFile(file, track.id, start);
+    input.value = ''; // so picking the same file again still fires `change`
+  }
 </script>
 
 <div class="track-header" style:--track-color={track.color} data-testid="track-header">
@@ -28,6 +41,27 @@
       testid="track-name-input"
       onCommit={(name) => updateTrack(track.id, 'name', name)}
     />
+    {#if track.kind === 'audio'}
+      <button
+        type="button"
+        class="icon-button"
+        aria-label={`Import audio to ${track.name}`}
+        title="Import audio (or drop files on the lane)"
+        onclick={() => fileInput?.click()}
+        data-testid="import-audio-button"
+      >
+        <Icon name="import" size={14} />
+      </button>
+      <input
+        bind:this={fileInput}
+        type="file"
+        accept="audio/*,.wav,.flac,.ogg,.mp3"
+        multiple
+        hidden
+        onchange={(e) => importPicked(e.currentTarget)}
+        data-testid="import-audio-input"
+      />
+    {/if}
     <button
       type="button"
       class="icon-button delete"
@@ -70,6 +104,9 @@
       ondblclick={() => updateTrack(track.id, 'volumeDb', 0)}
     />
   </div>
+  {#if track.kind === 'audio'}
+    <Meter trackId={track.id} orientation="horizontal" label={`${track.name} level`} />
+  {/if}
 </div>
 
 <style>

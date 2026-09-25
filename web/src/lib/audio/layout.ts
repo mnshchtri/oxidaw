@@ -1,8 +1,9 @@
-// Shared-memory layout v1 — TypeScript half of the Rust <-> TS ABI contract.
+// Shared-memory layout v2 — TypeScript half of the Rust <-> TS ABI contract.
 //
 // This file is the byte-exact mirror of docs/ARCHITECTURE.md §10
-// ("Shared-memory layout (ADR-0001 / ADR-0002)"), which is frozen as of M1
-// (PR #2). Every number below must match that table exactly — see
+// ("Shared-memory layout (ADR-0001 / ADR-0002)"): v1 was frozen at M1
+// (PR #2); v2 (docs/adr/0009-audio-tracks.md) only fills reserved fields and
+// appends regions after 0x4100, so the first 0x4100 bytes are unchanged. Every number below must match that table exactly — see
 // layout.test.ts, which asserts each one individually against the doc so a
 // drift is a loud test failure, not a silent runtime bug shared with the
 // Rust-core agent's `#[repr(C)]` structs.
@@ -19,7 +20,7 @@
 /** `"OXDW"`, little-endian u32. */
 export const OXIDAW_SHM_MAGIC = 0x5744584f;
 
-export const OXIDAW_LAYOUT_VERSION = 1;
+export const OXIDAW_LAYOUT_VERSION = 2;
 
 /** Power-of-two command ring capacity (slots). Required for the `index & (capacity - 1)` mask trick in §10.4. */
 export const OXIDAW_COMMAND_CAPACITY = 1024;
@@ -30,8 +31,15 @@ export const OXIDAW_COMMAND_SLOT_SIZE = 16;
 /** Layout v1 caps channel count at 2 (stereo). */
 export const OXIDAW_MAX_CHANNELS = 2;
 
-/** Total size of the control block (header + ring indices + command slots + telemetry). */
-export const OXIDAW_SHM_BYTES = 0x4100; // 16640
+/** Track slots addressable by commands and clips (v2). */
+export const OXIDAW_MAX_TRACKS = 64;
+/** Entries in the sample-buffer table (v2). */
+export const OXIDAW_MAX_BUFFERS = 256;
+/** Clips per arrangement table (v2). */
+export const OXIDAW_MAX_CLIPS = 1024;
+
+/** Total size of the control block (v1's 0x4100 plus v2's meters, buffer table and two arrangement tables). */
+export const OXIDAW_SHM_BYTES = 0x15580; // 87424
 
 /**
  * Render quantum (frames per `process()` call). Fixed by the Web Audio API's
@@ -54,7 +62,13 @@ export const HEADER_OFFSET = {
   COMMAND_SLOTS_OFFSET: 0x0018,
   TELEMETRY_OFFSET: 0x001c,
   RENDER_QUANTUM: 0x0020,
-  // 0x0024-0x003F reserved, zero.
+  METERS_OFFSET: 0x0024,
+  BUFFER_TABLE_OFFSET: 0x0028,
+  ARRANGEMENT_OFFSET: 0x002c,
+  MAX_TRACKS: 0x0030,
+  MAX_BUFFERS: 0x0034,
+  MAX_CLIPS: 0x0038,
+  // 0x003C-0x003F reserved, zero.
 } as const;
 
 /** Expected value of `command_slots_offset` in the header — see §10.5. */
@@ -104,7 +118,16 @@ export const CommandTag = {
   TRANSPORT_STOP: 2,
   SET_FREQUENCY: 3,
   SET_GAIN: 4,
-  // 5-255 reserved: transport/global. 256-1023 reserved: graph/effect commands (M2+).
+  /** `target_id` = timeline frame to jump to. */
+  TRANSPORT_SEEK: 5,
+  /** `target_id` = arrangement generation; the engine switches to table `generation & 1`. */
+  ARRANGEMENT_SWAP: 6,
+  // 7-255 reserved: transport/global.
+  /** `target_id` = track slot, `value` = linear gain in [0, 4]. */
+  TRACK_GAIN: 256,
+  /** `target_id` = track slot, `value` = pan in [-1, 1]. */
+  TRACK_PAN: 257,
+  // 258-1023 reserved: graph/effect commands.
 } as const;
 export type CommandTagValue = (typeof CommandTag)[keyof typeof CommandTag];
 
@@ -112,6 +135,8 @@ export type CommandTagValue = (typeof CommandTag)[keyof typeof CommandTag];
 export const FREQUENCY_RANGE_HZ = { min: 20, max: 20000 } as const;
 /** `CMD_SET_GAIN` carries *linear* amplitude in this range (§10.5), not dB. */
 export const GAIN_RANGE_LINEAR = { min: 0, max: 1 } as const;
+/** `CMD_TRACK_GAIN`'s linear range: up to +12 dB, the engine clamps the same. */
+export const TRACK_GAIN_RANGE_LINEAR = { min: 0, max: 4 } as const;
 
 // ---------------------------------------------------------------------------
 // §10.6 Telemetry block — 0x40C0-0x40FF (seqlock, single writer = audio thread)
@@ -129,7 +154,9 @@ export const TELEMETRY_FIELD_OFFSET = {
   BLOCK_COUNTER: 0x20,
   APPLIED_COMMAND_COUNT: 0x24,
   OVERFLOW_OBSERVED_COUNT: 0x28,
-  // 0x2C-0x3F reserved, zero.
+  /** v2: the last arrangement generation the engine switched to. */
+  ARRANGEMENT_GENERATION: 0x2c,
+  // 0x30-0x3F reserved, zero.
 } as const;
 
 /** `status_flags` bits (§10.6) — all others reserved, zero. */
@@ -142,6 +169,38 @@ export const StatusFlag = {
 
 /** §10.6: bounded seqlock-read retries before the reader gives up and reuses the previous frame's values. */
 export const TELEMETRY_READ_MAX_RETRIES = 4;
+
+// ---------------------------------------------------------------------------
+// v2 regions (ADR-0009) — all written/read with plain or Relaxed accesses
+// ---------------------------------------------------------------------------
+
+/** `(1 + MAX_TRACKS)` `{peak_l, peak_r}` f32 pairs: entry 0 = master, entry `1 + slot` = track. Written by the engine. */
+export const METERS_OFFSET = 0x4100;
+export const METER_ENTRY_SIZE = 8;
+
+/** `MAX_BUFFERS` × 16 B `{byte_offset, frames, channels, reserved}` u32s. Written by the main thread. */
+export const BUFFER_TABLE_OFFSET = 0x4500;
+export const BUFFER_ENTRY_SIZE = 16;
+
+/** Arrangement table 0; table 1 follows directly. Each: 0x40 header (`clip_count` u32 at +0) + `MAX_CLIPS` × 32 B clips. */
+export const ARRANGEMENT_OFFSET = 0x5500;
+export const ARRANGEMENT_TABLE_SIZE = 0x8040;
+export const ARRANGEMENT_HEADER_SIZE = 0x40;
+export const CLIP_ENTRY_SIZE = 32;
+
+/** Field offsets within a 32-byte clip record; +0x14..0x1F reserved, zero. */
+export const CLIP_FIELD_OFFSET = {
+  BUFFER_ID: 0x00,
+  TRACK_SLOT: 0x04,
+  START_FRAME: 0x08,
+  LENGTH_FRAMES: 0x0c,
+  SOURCE_OFFSET_FRAMES: 0x10,
+} as const;
+
+/** Byte offset of arrangement table `table & 1`. */
+export function arrangementTableOffset(table: number): number {
+  return ARRANGEMENT_OFFSET + (table & 1) * ARRANGEMENT_TABLE_SIZE;
+}
 
 // ---------------------------------------------------------------------------
 // Derived sanity checks (also exercised individually in layout.test.ts)
@@ -158,7 +217,28 @@ export function assertLayoutIsSelfConsistent(): void {
     );
   }
   const telemetryBlockSize = 0x40; // 0x40C0-0x40FF inclusive = 64 bytes.
-  const totalBytes = TELEMETRY_OFFSET + telemetryBlockSize;
+  const regions: [string, number, number][] = [
+    ['meters', METERS_OFFSET, 0x400],
+    ['buffer table', BUFFER_TABLE_OFFSET, OXIDAW_MAX_BUFFERS * BUFFER_ENTRY_SIZE],
+    [
+      'arrangement tables',
+      ARRANGEMENT_OFFSET,
+      2 * (ARRANGEMENT_HEADER_SIZE + OXIDAW_MAX_CLIPS * CLIP_ENTRY_SIZE),
+    ],
+  ];
+  let totalBytes = TELEMETRY_OFFSET + telemetryBlockSize;
+  for (const [name, offset, size] of regions) {
+    if (offset !== totalBytes) {
+      throw new Error(
+        `layout.ts is internally inconsistent: ${name} starts at 0x${offset.toString(16)}, ` +
+          `expected 0x${totalBytes.toString(16)}`,
+      );
+    }
+    totalBytes += size;
+  }
+  if ((1 + OXIDAW_MAX_TRACKS) * METER_ENTRY_SIZE > 0x400) {
+    throw new Error('layout.ts is internally inconsistent: meters overflow their region');
+  }
   if (totalBytes !== OXIDAW_SHM_BYTES) {
     throw new Error(
       `layout.ts is internally inconsistent: computed total ${totalBytes}, but OXIDAW_SHM_BYTES = ${OXIDAW_SHM_BYTES}`,

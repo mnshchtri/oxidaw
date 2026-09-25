@@ -1,8 +1,8 @@
 <script lang="ts">
-  // One mixer channel: volume fader, pan, mute, solo. There is no level
-  // meter yet — the engine doesn't report per-track levels until tracks
-  // actually play (M2), and a fake meter would be lying.
+  // One mixer channel: volume fader, pan, mute, solo, and — for audio
+  // tracks, the only ones the engine plays so far — a level meter.
   import { VOLUME_RANGE_DB, type Track } from '../project/model';
+  import Meter from './Meter.svelte';
   import { formatPan, formatVolume, updateTrack } from './actions';
 
   let { track, audible }: { track: Track; audible: boolean } = $props();
@@ -29,18 +29,23 @@
       data-testid="pan-slider"
     />
   </label>
-  <input
-    type="range"
-    class="fader"
-    min={VOLUME_RANGE_DB[0]}
-    max={VOLUME_RANGE_DB[1]}
-    step="0.1"
-    value={track.volumeDb}
-    aria-label={`${track.name} volume`}
-    oninput={(e) => updateTrack(track.id, 'volumeDb', Number(e.currentTarget.value))}
-    ondblclick={() => updateTrack(track.id, 'volumeDb', 0)}
-    data-testid="volume-fader"
-  />
+  <div class="fader-row">
+    <input
+      type="range"
+      class="fader"
+      min={VOLUME_RANGE_DB[0]}
+      max={VOLUME_RANGE_DB[1]}
+      step="0.1"
+      value={track.volumeDb}
+      aria-label={`${track.name} volume`}
+      oninput={(e) => updateTrack(track.id, 'volumeDb', Number(e.currentTarget.value))}
+      ondblclick={() => updateTrack(track.id, 'volumeDb', 0)}
+      data-testid="volume-fader"
+    />
+    {#if track.kind === 'audio'}
+      <Meter trackId={track.id} label={`${track.name} level`} />
+    {/if}
+  </div>
   <span class="value" data-testid="volume-readout">{formatVolume(track.volumeDb)}</span>
   <div class="buttons">
     <button
@@ -107,6 +112,11 @@
     direction: rtl;
     height: 7.5rem;
     accent-color: var(--track-color);
+  }
+
+  .fader-row {
+    display: flex;
+    gap: 0.3rem;
   }
 
   .value {

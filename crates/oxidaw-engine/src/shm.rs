@@ -1,5 +1,6 @@
 //! The shared-memory control block: byte-exact implementation of
-//! `docs/ARCHITECTURE.md` §10 ("Shared-memory layout", layout v1, frozen).
+//! `docs/ARCHITECTURE.md` §10 ("Shared-memory layout", layout v2 — a strict
+//! extension of the frozen v1, see `docs/adr/0009-audio-tracks.md`).
 //!
 //! This module is the Rust side of a hand-maintained contract with the
 //! TypeScript main-thread code (ADR-0001/ADR-0002's documented cost: "any
@@ -32,17 +33,23 @@ pub const SHM_MAGIC: u32 = 0x5744_584F;
 /// reading this field back out of the header after `oxidaw_init` returns
 /// and refusing to start if it disagrees — see [`OXIDAW_ERR_LAYOUT_VERSION`]
 /// and `docs/dsp/wasm-abi.md`'s "Deviations from ADR-0001" section.
-pub const LAYOUT_VERSION: u32 = 1;
+pub const LAYOUT_VERSION: u32 = 2;
 /// Must stay a power of two — the SPSC index math (`index & (capacity-1)`)
 /// depends on it.
 pub const COMMAND_CAPACITY: u32 = 1024;
 /// Bytes per command slot: `tag`, `target_id`, `value`, `sample_offset`,
 /// each a 4-byte field (§10.5).
 pub const COMMAND_SLOT_SIZE: u32 = 16;
-/// Fixed channel count for layout v1 (stereo).
+/// Fixed output channel count (stereo).
 pub const MAX_CHANNELS: u32 = 2;
-/// Total size of the control block. `0x4100`.
-pub const SHM_BYTES: usize = 16640;
+/// Track slots addressable by `CMD_TRACK_*` and clip records (v2).
+pub const MAX_TRACKS: u32 = 64;
+/// Entries in the sample-buffer table (v2).
+pub const MAX_BUFFERS: u32 = 256;
+/// Clip records per arrangement table (v2).
+pub const MAX_CLIPS: u32 = 1024;
+/// Total size of the control block. `0x15580`.
+pub const SHM_BYTES: usize = 87424;
 /// The engine renders in fixed 128-frame quanta (Web Audio's native
 /// render quantum), independent of whatever block size a native host might
 /// choose to call `process_block` with — see [`crate::Engine::process_block`].
@@ -50,7 +57,15 @@ pub const RENDER_QUANTUM: u32 = 128;
 
 const _: () = assert!(COMMAND_CAPACITY.is_power_of_two());
 const _: () = assert!(
-    HEADER_LEN + PRODUCER_LEN + CONSUMER_LEN + COMMAND_SLOTS_LEN + TELEMETRY_LEN == SHM_BYTES
+    HEADER_LEN
+        + PRODUCER_LEN
+        + CONSUMER_LEN
+        + COMMAND_SLOTS_LEN
+        + TELEMETRY_LEN
+        + METERS_LEN
+        + BUFFER_TABLE_LEN
+        + 2 * ARRANGEMENT_TABLE_LEN
+        == SHM_BYTES
 );
 
 // ---------------------------------------------------------------------
@@ -66,6 +81,13 @@ const OFF_CHANNEL_COUNT: usize = 0x0014;
 const OFF_COMMAND_SLOTS_OFFSET: usize = 0x0018;
 const OFF_TELEMETRY_OFFSET: usize = 0x001C;
 const OFF_RENDER_QUANTUM: usize = 0x0020;
+// v2 fields, in what v1 reserved (and zeroed).
+const OFF_METERS_OFFSET: usize = 0x0024;
+const OFF_BUFFER_TABLE_OFFSET: usize = 0x0028;
+const OFF_ARRANGEMENT_OFFSET: usize = 0x002C;
+const OFF_MAX_TRACKS: usize = 0x0030;
+const OFF_MAX_BUFFERS: usize = 0x0034;
+const OFF_MAX_CLIPS: usize = 0x0038;
 const HEADER_LEN: usize = 0x0040;
 
 // ---------------------------------------------------------------------
@@ -109,6 +131,16 @@ pub const CMD_SET_FREQUENCY: u32 = 3;
 /// Sets the oscillator's target gain, as **linear** amplitude in `[0, 1]`
 /// (not dB — the UI converts before writing, per §10.5).
 pub const CMD_SET_GAIN: u32 = 4;
+/// Moves the playhead to frame `target_id` (v2). `value` ignored.
+pub const CMD_TRANSPORT_SEEK: u32 = 5;
+/// Switches the engine to arrangement generation `target_id` (v2); the
+/// clips are read from table `target_id & 1`. See [`ARRANGEMENT_OFFSET`].
+pub const CMD_ARRANGEMENT_SWAP: u32 = 6;
+/// Sets track slot `target_id`'s gain, linear, clamped to `[0, 4]` (v2).
+/// Mute/solo arrive already folded in as `0`.
+pub const CMD_TRACK_GAIN: u32 = 256;
+/// Sets track slot `target_id`'s pan, clamped to `[-1, 1]` (v2).
+pub const CMD_TRACK_PAN: u32 = 257;
 
 /// One command slot's payload, decoded from its 16 bytes. `target_id`
 /// addresses parameters/voices numerically (never by name/string — see
@@ -150,6 +182,7 @@ const T_OFF_RMS1: usize = 0x1C;
 const T_OFF_BLOCK_COUNTER: usize = 0x20;
 const T_OFF_APPLIED_COMMAND_COUNT: usize = 0x24;
 const T_OFF_OVERFLOW_OBSERVED_COUNT: usize = 0x28;
+const T_OFF_ARRANGEMENT_GENERATION: usize = 0x2C;
 
 /// Engine has been initialized via `oxidaw_init` and is ready to process.
 pub const ENGINE_READY: u32 = 0x1;
@@ -181,6 +214,67 @@ pub struct Telemetry {
     /// Running total of dropped commands the engine has observed via
     /// `command_dropped_count` (monotonic once any overflow occurs).
     pub overflow_observed_count: u32,
+    /// The last `CMD_ARRANGEMENT_SWAP` generation applied (v2) — the
+    /// main thread's ack that the other table is free to rewrite.
+    pub arrangement_generation: u32,
+}
+
+// ---------------------------------------------------------------------
+// v2 regions — meters, buffer table, arrangement tables (ADR-0009)
+// ---------------------------------------------------------------------
+
+/// Byte offset of the meters: `(1 + MAX_TRACKS)` `{peak_l, peak_r}` f32
+/// pairs, entry 0 the master bus, entry `1 + slot` each track. Written
+/// with Relaxed atomics, no seqlock — a meter tolerates tearing.
+pub const METERS_OFFSET: usize = 0x4100;
+const METERS_LEN: usize = 0x0400;
+const METER_ENTRY_SIZE: usize = 8;
+
+/// Byte offset of the sample-buffer table: `MAX_BUFFERS` 16-byte
+/// `{byte_offset, frames, channels, reserved}` entries, written by the
+/// main thread before any arrangement that references them is published.
+pub const BUFFER_TABLE_OFFSET: usize = 0x4500;
+const BUFFER_TABLE_LEN: usize = 0x1000;
+const BUFFER_ENTRY_SIZE: usize = 16;
+
+/// Byte offset of arrangement table 0; table 1 follows it directly. Each
+/// is a 0x40 header (`clip_count` at +0) and `MAX_CLIPS` 32-byte clips.
+pub const ARRANGEMENT_OFFSET: usize = 0x5500;
+const ARRANGEMENT_TABLE_LEN: usize = 0x8040;
+const ARRANGEMENT_HEADER_LEN: usize = 0x40;
+const CLIP_SIZE: usize = 32;
+
+const _: () = assert!(METERS_LEN >= (1 + MAX_TRACKS as usize) * METER_ENTRY_SIZE);
+const _: () = assert!(BUFFER_TABLE_LEN == MAX_BUFFERS as usize * BUFFER_ENTRY_SIZE);
+const _: () =
+    assert!(ARRANGEMENT_TABLE_LEN == ARRANGEMENT_HEADER_LEN + MAX_CLIPS as usize * CLIP_SIZE);
+
+/// One buffer-table entry: interleaved f32 PCM at `byte_offset` in the
+/// engine's linear memory (see [`crate::engine::SampleMemory`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct BufferEntry {
+    /// Address of the first sample, relative to the sample memory's base.
+    pub byte_offset: u32,
+    /// Frames (samples per channel).
+    pub frames: u32,
+    /// 1 or 2; anything else makes the buffer unplayable.
+    pub channels: u32,
+}
+
+/// One clip record in an arrangement table. Frames are at the project
+/// (= engine) sample rate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ClipEntry {
+    /// Index into the buffer table.
+    pub buffer_id: u32,
+    /// Track slot this clip plays on. Tables are sorted by this field.
+    pub track_slot: u32,
+    /// Timeline frame the clip starts at.
+    pub start_frame: u32,
+    /// Frames the clip plays for.
+    pub length_frames: u32,
+    /// Frame within the buffer that plays at `start_frame`.
+    pub source_offset_frames: u32,
 }
 
 /// `oxidaw_init` return codes (§10.1). Kept as plain `i32` constants rather
@@ -318,7 +412,13 @@ impl ShmView {
             self.write_u32_plain(OFF_COMMAND_SLOTS_OFFSET, COMMAND_SLOTS_OFFSET as u32);
             self.write_u32_plain(OFF_TELEMETRY_OFFSET, TELEMETRY_OFFSET as u32);
             self.write_u32_plain(OFF_RENDER_QUANTUM, RENDER_QUANTUM);
-            for off in (0x0024..HEADER_LEN).step_by(4) {
+            self.write_u32_plain(OFF_METERS_OFFSET, METERS_OFFSET as u32);
+            self.write_u32_plain(OFF_BUFFER_TABLE_OFFSET, BUFFER_TABLE_OFFSET as u32);
+            self.write_u32_plain(OFF_ARRANGEMENT_OFFSET, ARRANGEMENT_OFFSET as u32);
+            self.write_u32_plain(OFF_MAX_TRACKS, MAX_TRACKS);
+            self.write_u32_plain(OFF_MAX_BUFFERS, MAX_BUFFERS);
+            self.write_u32_plain(OFF_MAX_CLIPS, MAX_CLIPS);
+            for off in (OFF_MAX_CLIPS + 4..HEADER_LEN).step_by(4) {
                 self.write_u32_plain(off, 0);
             }
         }
@@ -332,6 +432,12 @@ impl ShmView {
             .store(0, Ordering::Relaxed);
         self.atomic_u32_at_pub(OFF_COMMAND_READ_INDEX)
             .store(0, Ordering::Relaxed);
+
+        // v2 regions: no meters, no buffers, both arrangement tables
+        // empty. Nothing else is running yet, same as the header above.
+        for off in (METERS_OFFSET..SHM_BYTES).step_by(4) {
+            unsafe { self.write_u32_plain(off, 0) };
+        }
 
         self.write_telemetry(&Telemetry {
             status_flags: ENGINE_READY,
@@ -516,6 +622,8 @@ impl ShmView {
             .store(t.applied_command_count, Ordering::Relaxed);
         self.atomic_u32_at_pub(base + T_OFF_OVERFLOW_OBSERVED_COUNT)
             .store(t.overflow_observed_count, Ordering::Relaxed);
+        self.atomic_u32_at_pub(base + T_OFF_ARRANGEMENT_GENERATION)
+            .store(t.arrangement_generation, Ordering::Relaxed);
 
         seq.store(s.wrapping_add(2), Ordering::SeqCst); // back to even: "stable", publishes every field above.
     }
@@ -571,6 +679,9 @@ impl ShmView {
             let overflow_observed_count = self
                 .atomic_u32_at_pub(base + T_OFF_OVERFLOW_OBSERVED_COUNT)
                 .load(Ordering::Relaxed);
+            let arrangement_generation = self
+                .atomic_u32_at_pub(base + T_OFF_ARRANGEMENT_GENERATION)
+                .load(Ordering::Relaxed);
 
             let s2 = seq.load(Ordering::SeqCst);
             if s1 == s2 {
@@ -587,6 +698,7 @@ impl ShmView {
                     block_counter,
                     applied_command_count,
                     overflow_observed_count,
+                    arrangement_generation,
                 });
             }
             // s1 != s2: a write happened during our read, retry.
@@ -610,8 +722,125 @@ impl ShmView {
                 command_slots_offset: self.read_u32_plain(OFF_COMMAND_SLOTS_OFFSET),
                 telemetry_offset: self.read_u32_plain(OFF_TELEMETRY_OFFSET),
                 render_quantum: self.read_u32_plain(OFF_RENDER_QUANTUM),
+                meters_offset: self.read_u32_plain(OFF_METERS_OFFSET),
+                buffer_table_offset: self.read_u32_plain(OFF_BUFFER_TABLE_OFFSET),
+                arrangement_offset: self.read_u32_plain(OFF_ARRANGEMENT_OFFSET),
+                max_tracks: self.read_u32_plain(OFF_MAX_TRACKS),
+                max_buffers: self.read_u32_plain(OFF_MAX_BUFFERS),
+                max_clips: self.read_u32_plain(OFF_MAX_CLIPS),
             }
         }
+    }
+
+    // -- v2: meters, buffer table, arrangement tables --------------------
+    //
+    // Everything below that the *engine* reads was written by the main
+    // thread, so it's read with Relaxed atomics rather than plain loads:
+    // the ring's Release/Acquire (a `CMD_ARRANGEMENT_SWAP` is published
+    // after the tables it points at) is what orders the data, and the
+    // atomics keep a protocol violation from being a Rust-level data race
+    // — it can make audio wrong, never undefined. Indices are masked or
+    // bounds-checked so every offset stays inside SHM_BYTES.
+
+    fn load(self, offset: usize) -> u32 {
+        self.atomic_u32_at_pub(offset).load(Ordering::Relaxed)
+    }
+
+    fn store(self, offset: usize, value: u32) {
+        self.atomic_u32_at_pub(offset)
+            .store(value, Ordering::Relaxed);
+    }
+
+    /// Writes meter entry `index` (0 = master, `1 + slot` = track).
+    /// Out-of-range indices are ignored.
+    pub fn write_meter(self, index: usize, peak: [f32; 2]) {
+        if index > MAX_TRACKS as usize {
+            return;
+        }
+        let off = METERS_OFFSET + index * METER_ENTRY_SIZE;
+        self.store(off, peak[0].to_bits());
+        self.store(off + 4, peak[1].to_bits());
+    }
+
+    /// Reads meter entry `index`; `[0, 0]` when out of range.
+    #[must_use]
+    pub fn read_meter(self, index: usize) -> [f32; 2] {
+        if index > MAX_TRACKS as usize {
+            return [0.0; 2];
+        }
+        let off = METERS_OFFSET + index * METER_ENTRY_SIZE;
+        [
+            f32::from_bits(self.load(off)),
+            f32::from_bits(self.load(off + 4)),
+        ]
+    }
+
+    /// Reads buffer-table entry `id`, or `None` past `MAX_BUFFERS`.
+    #[must_use]
+    pub fn read_buffer(self, id: u32) -> Option<BufferEntry> {
+        if id >= MAX_BUFFERS {
+            return None;
+        }
+        let off = BUFFER_TABLE_OFFSET + id as usize * BUFFER_ENTRY_SIZE;
+        Some(BufferEntry {
+            byte_offset: self.load(off),
+            frames: self.load(off + 4),
+            channels: self.load(off + 8),
+        })
+    }
+
+    /// Writes buffer-table entry `id` (the main thread's job; used by
+    /// tests and `oxidaw-render`). Ignored past `MAX_BUFFERS`.
+    pub fn write_buffer(self, id: u32, entry: BufferEntry) {
+        if id >= MAX_BUFFERS {
+            return;
+        }
+        let off = BUFFER_TABLE_OFFSET + id as usize * BUFFER_ENTRY_SIZE;
+        self.store(off, entry.byte_offset);
+        self.store(off + 4, entry.frames);
+        self.store(off + 8, entry.channels);
+    }
+
+    fn table_offset(table: u32) -> usize {
+        ARRANGEMENT_OFFSET + (table & 1) as usize * ARRANGEMENT_TABLE_LEN
+    }
+
+    /// Clip count of arrangement table `table & 1`, clamped to `MAX_CLIPS`.
+    #[must_use]
+    pub fn clip_count(self, table: u32) -> u32 {
+        self.load(Self::table_offset(table)).min(MAX_CLIPS)
+    }
+
+    /// Reads clip `index` of table `table & 1`, or `None` past `MAX_CLIPS`.
+    #[must_use]
+    pub fn read_clip(self, table: u32, index: u32) -> Option<ClipEntry> {
+        if index >= MAX_CLIPS {
+            return None;
+        }
+        let off = Self::table_offset(table) + ARRANGEMENT_HEADER_LEN + index as usize * CLIP_SIZE;
+        Some(ClipEntry {
+            buffer_id: self.load(off),
+            track_slot: self.load(off + 4),
+            start_frame: self.load(off + 8),
+            length_frames: self.load(off + 12),
+            source_offset_frames: self.load(off + 16),
+        })
+    }
+
+    /// Replaces table `table & 1` with `clips` (truncated to `MAX_CLIPS`).
+    /// The main thread's job; used by tests and `oxidaw-render`.
+    pub fn write_arrangement(self, table: u32, clips: &[ClipEntry]) {
+        let base = Self::table_offset(table);
+        let count = clips.len().min(MAX_CLIPS as usize);
+        for (i, clip) in clips.iter().take(count).enumerate() {
+            let off = base + ARRANGEMENT_HEADER_LEN + i * CLIP_SIZE;
+            self.store(off, clip.buffer_id);
+            self.store(off + 4, clip.track_slot);
+            self.store(off + 8, clip.start_frame);
+            self.store(off + 12, clip.length_frames);
+            self.store(off + 16, clip.source_offset_frames);
+        }
+        self.store(base, count as u32);
     }
 }
 
@@ -645,6 +874,18 @@ pub struct Header {
     pub telemetry_offset: u32,
     /// Expected AudioWorklet render quantum size in frames (usually 128).
     pub render_quantum: u32,
+    /// Byte offset of the meters region (v2).
+    pub meters_offset: u32,
+    /// Byte offset of the sample-buffer table (v2).
+    pub buffer_table_offset: u32,
+    /// Byte offset of arrangement table 0 (v2).
+    pub arrangement_offset: u32,
+    /// [`MAX_TRACKS`] (v2).
+    pub max_tracks: u32,
+    /// [`MAX_BUFFERS`] (v2).
+    pub max_buffers: u32,
+    /// [`MAX_CLIPS`] (v2).
+    pub max_clips: u32,
 }
 
 #[cfg(test)]
@@ -672,11 +913,14 @@ mod tests {
     #[test]
     fn layout_constants_match_architecture_doc_section_10() {
         assert_eq!(SHM_MAGIC, 0x5744_584F);
-        assert_eq!(LAYOUT_VERSION, 1);
+        assert_eq!(LAYOUT_VERSION, 2);
         assert_eq!(COMMAND_CAPACITY, 1024);
         assert_eq!(COMMAND_SLOT_SIZE, 16);
         assert_eq!(MAX_CHANNELS, 2);
-        assert_eq!(SHM_BYTES, 0x4100);
+        assert_eq!(SHM_BYTES, 0x15580);
+        assert_eq!(MAX_TRACKS, 64);
+        assert_eq!(MAX_BUFFERS, 256);
+        assert_eq!(MAX_CLIPS, 1024);
         assert_eq!(RENDER_QUANTUM, 128);
 
         assert_eq!(OFF_MAGIC, 0x0000);
@@ -688,6 +932,12 @@ mod tests {
         assert_eq!(OFF_COMMAND_SLOTS_OFFSET, 0x0018);
         assert_eq!(OFF_TELEMETRY_OFFSET, 0x001C);
         assert_eq!(OFF_RENDER_QUANTUM, 0x0020);
+        assert_eq!(OFF_METERS_OFFSET, 0x0024);
+        assert_eq!(OFF_BUFFER_TABLE_OFFSET, 0x0028);
+        assert_eq!(OFF_ARRANGEMENT_OFFSET, 0x002C);
+        assert_eq!(OFF_MAX_TRACKS, 0x0030);
+        assert_eq!(OFF_MAX_BUFFERS, 0x0034);
+        assert_eq!(OFF_MAX_CLIPS, 0x0038);
 
         assert_eq!(OFF_COMMAND_WRITE_INDEX, 0x0040);
         assert_eq!(OFF_COMMAND_DROPPED_COUNT, 0x0044);
@@ -707,6 +957,12 @@ mod tests {
         assert_eq!(TELEMETRY_OFFSET + T_OFF_BLOCK_COUNTER, 0x40E0);
         assert_eq!(TELEMETRY_OFFSET + T_OFF_APPLIED_COMMAND_COUNT, 0x40E4);
         assert_eq!(TELEMETRY_OFFSET + T_OFF_OVERFLOW_OBSERVED_COUNT, 0x40E8);
+        assert_eq!(TELEMETRY_OFFSET + T_OFF_ARRANGEMENT_GENERATION, 0x40EC);
+
+        assert_eq!(METERS_OFFSET, 0x4100);
+        assert_eq!(BUFFER_TABLE_OFFSET, 0x4500);
+        assert_eq!(ARRANGEMENT_OFFSET, 0x5500);
+        assert_eq!(ARRANGEMENT_OFFSET + ARRANGEMENT_TABLE_LEN, 0xD540);
     }
 
     #[test]
@@ -725,6 +981,12 @@ mod tests {
         assert_eq!(h.command_slots_offset, COMMAND_SLOTS_OFFSET as u32);
         assert_eq!(h.telemetry_offset, TELEMETRY_OFFSET as u32);
         assert_eq!(h.render_quantum, RENDER_QUANTUM);
+        assert_eq!(h.meters_offset, METERS_OFFSET as u32);
+        assert_eq!(h.buffer_table_offset, BUFFER_TABLE_OFFSET as u32);
+        assert_eq!(h.arrangement_offset, ARRANGEMENT_OFFSET as u32);
+        assert_eq!(h.max_tracks, MAX_TRACKS);
+        assert_eq!(h.max_buffers, MAX_BUFFERS);
+        assert_eq!(h.max_clips, MAX_CLIPS);
 
         let t = view
             .read_telemetry()
@@ -870,6 +1132,7 @@ mod tests {
             block_counter: 42,
             applied_command_count: 7,
             overflow_observed_count: 0,
+            arrangement_generation: 9,
         };
         view.write_telemetry(&t);
         let read_back = view.read_telemetry().expect("untorn read");
@@ -931,5 +1194,80 @@ mod tests {
                 .expect("untorn read after a complete write");
             assert_eq!(t.playhead, i);
         }
+    }
+
+    #[test]
+    fn meters_round_trip_and_ignore_out_of_range() {
+        let mut region = new_region();
+        let view = unsafe { view_of(&mut region) };
+        view.init(48_000);
+
+        view.write_meter(0, [0.5, 0.25]);
+        view.write_meter(MAX_TRACKS as usize, [1.0, 0.75]);
+        view.write_meter(MAX_TRACKS as usize + 1, [9.0, 9.0]); // ignored.
+        assert_eq!(view.read_meter(0), [0.5, 0.25]);
+        assert_eq!(view.read_meter(MAX_TRACKS as usize), [1.0, 0.75]);
+        assert_eq!(view.read_meter(MAX_TRACKS as usize + 1), [0.0, 0.0]);
+        // The last meter ends before the buffer table starts.
+        assert!(
+            METERS_OFFSET + (MAX_TRACKS as usize + 1) * METER_ENTRY_SIZE <= BUFFER_TABLE_OFFSET
+        );
+    }
+
+    #[test]
+    fn buffer_table_round_trips_and_rejects_out_of_range_ids() {
+        let mut region = new_region();
+        let view = unsafe { view_of(&mut region) };
+        view.init(48_000);
+
+        let entry = BufferEntry {
+            byte_offset: 0x0100_0000,
+            frames: 48_000,
+            channels: 2,
+        };
+        view.write_buffer(MAX_BUFFERS - 1, entry);
+        assert_eq!(view.read_buffer(MAX_BUFFERS - 1), Some(entry));
+        assert_eq!(view.read_buffer(0), Some(BufferEntry::default()));
+        assert_eq!(view.read_buffer(MAX_BUFFERS), None);
+    }
+
+    #[test]
+    fn arrangement_tables_are_independent() {
+        let mut region = new_region();
+        let view = unsafe { view_of(&mut region) };
+        view.init(48_000);
+
+        let clip = ClipEntry {
+            buffer_id: 3,
+            track_slot: 1,
+            start_frame: 100,
+            length_frames: 200,
+            source_offset_frames: 50,
+        };
+        view.write_arrangement(1, &[clip, clip]);
+        assert_eq!(view.clip_count(0), 0);
+        assert_eq!(view.clip_count(1), 2);
+        assert_eq!(view.clip_count(3), 2, "table index is taken mod 2");
+        assert_eq!(view.read_clip(1, 1), Some(clip));
+        assert_eq!(view.read_clip(1, MAX_CLIPS), None);
+
+        // The very last clip slot of table 1 is the last bytes of the block.
+        let last = ClipEntry {
+            buffer_id: 7,
+            ..clip
+        };
+        let full = [last; MAX_CLIPS as usize];
+        view.write_arrangement(1, &full);
+        assert_eq!(view.read_clip(1, MAX_CLIPS - 1), Some(last));
+        assert_eq!(view.clip_count(0), 0);
+    }
+
+    #[test]
+    fn v1_region_is_unchanged_by_v2() {
+        // The fallback stub still writes a v1 block; every v1 offset a
+        // reader uses must mean the same thing in v2.
+        assert_eq!(COMMAND_SLOTS_OFFSET + COMMAND_SLOTS_LEN, TELEMETRY_OFFSET);
+        assert_eq!(TELEMETRY_OFFSET + TELEMETRY_LEN, 0x4100);
+        assert_eq!(METERS_OFFSET, 0x4100);
     }
 }

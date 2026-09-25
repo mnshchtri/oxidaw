@@ -1,8 +1,9 @@
 // Local project storage (docs/adr/0008): one IndexedDB object store of
-// schema-v1 project documents, keyed by project id. Audio bytes will live in
-// OPFS once import lands; only JSON documents are stored here.
+// project documents, keyed by project id. Imported audio lives in OPFS
+// (../audio/opfs.ts, ADR-0009); only JSON documents are stored here.
 
-import { validateProject, type Project } from './model';
+import { deleteProjectFiles } from '../audio/opfs';
+import { migrateProject, validateProject, type Project } from './model';
 
 const DB_NAME = 'oxidaw';
 const DB_VERSION = 1;
@@ -59,10 +60,11 @@ export async function listProjects(): Promise<ProjectSummary[]> {
 
 /** Loads and validates a project. Resolves `null` when there is no project with that id. */
 export async function loadProject(id: string): Promise<Project | null> {
-  const project = await request(
-    (await store('readonly')).get(id) as IDBRequest<Project | undefined>,
-  );
-  if (!project) return null;
+  const stored = await request((await store('readonly')).get(id) as IDBRequest<unknown>);
+  if (!stored) return null;
+  // Older documents are upgraded in memory; the next save writes them back
+  // in the current schema.
+  const project = migrateProject(stored) as Project;
   const problem = validateProject(project);
   if (problem) throw new Error(`stored project is invalid: ${problem}`);
   return project;
@@ -70,7 +72,7 @@ export async function loadProject(id: string): Promise<Project | null> {
 
 export async function saveProject(project: Project): Promise<void> {
   // The session's project is a Svelte $state proxy, which IndexedDB's
-  // structured clone rejects. A JSON round trip yields a plain schema-v1
+  // structured clone rejects. A JSON round trip yields a plain
   // document, exactly what the Rust side will read.
   const plain = JSON.parse(JSON.stringify(project)) as Project;
   const problem = validateProject(plain);
@@ -80,6 +82,7 @@ export async function saveProject(project: Project): Promise<void> {
 
 export async function deleteProject(id: string): Promise<void> {
   await request((await store('readwrite')).delete(id));
+  await deleteProjectFiles(id);
 }
 
 /**

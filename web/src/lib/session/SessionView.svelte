@@ -1,14 +1,19 @@
 <script lang="ts">
   // A DAW session for one project (`#/project/<id>`). Opens the project
-  // from IndexedDB, owns the engine's lifetime while the session is open,
-  // and hosts the toolbar, timeline, mixer, and engine diagnostics drawer.
+  // from IndexedDB and its audio from OPFS, owns the engine's lifetime
+  // while the session is open, and hosts the toolbar, timeline, mixer, and
+  // engine diagnostics drawer.
+  import { untrack } from 'svelte';
   import AudioPanel from '../audio/AudioPanel.svelte';
   import { engineStore } from '../audio/engine-store.svelte';
+  import { sessionAudio } from '../audio/session-audio.svelte';
   import { sessionStore } from '../project/session-store.svelte';
   import { hubHref } from '../router.svelte';
   import Mixer from './Mixer.svelte';
   import SessionToolbar from './SessionToolbar.svelte';
   import Timeline from './Timeline.svelte';
+  import { deleteSelectedClip } from './actions';
+  import { selection } from './selection.svelte';
   import { playheadSeconds } from './timecode';
 
   let { projectId }: { projectId: string } = $props();
@@ -21,6 +26,25 @@
     return () => {
       void sessionStore.close();
       void engineStore.dispose();
+    };
+  });
+
+  // The loaded project's id: changes when a project finishes opening, not
+  // on every edit, so the audio is opened once per project.
+  const readyProjectId = $derived(
+    sessionStore.status === 'ready' ? (sessionStore.project?.id ?? null) : null,
+  );
+
+  $effect(() => {
+    if (readyProjectId === null) return;
+    // `untrack`: open() reads the whole project; without it every edit
+    // would re-run this effect and reopen the audio.
+    untrack(() => {
+      if (sessionStore.project) sessionAudio.open(sessionStore.project);
+    });
+    return () => {
+      sessionAudio.close();
+      selection.clip = null;
     };
   });
 
@@ -48,6 +72,11 @@
     } else if (mod && key === 'y') {
       event.preventDefault();
       sessionStore.redo();
+    } else if (key === 'home' && !mod) {
+      event.preventDefault();
+      engineStore.seek(0);
+    } else if ((key === 'delete' || key === 'backspace') && !mod) {
+      if (deleteSelectedClip()) event.preventDefault();
     } else if (key === ' ' && !mod) {
       // A focused button or select would otherwise also act on Space.
       if (event.target instanceof HTMLButtonElement || event.target instanceof HTMLSelectElement) {
@@ -69,6 +98,28 @@
 {#if sessionStore.status === 'ready' && sessionStore.project}
   <div class="session" data-testid="session-view">
     <SessionToolbar project={sessionStore.project} {playheadSec} bind:mixerOpen bind:engineOpen />
+    {#if !sessionAudio.canPlay}
+      <p class="notice" data-testid="playback-unavailable">
+        Clips can't play in this browser session: clip playback needs cross-origin isolation
+        (SharedArrayBuffer). Your project and audio files are still safe.
+      </p>
+    {/if}
+    {#if sessionAudio.importing > 0}
+      <p class="notice" data-testid="import-progress">
+        Importing {sessionAudio.importing} file{sessionAudio.importing === 1 ? '' : 's'}…
+      </p>
+    {/if}
+    {#if sessionAudio.importError}
+      <p class="notice error" role="alert" data-testid="import-error">
+        {sessionAudio.importError}
+        <button type="button" onclick={() => (sessionAudio.importError = null)}>Dismiss</button>
+      </p>
+    {/if}
+    {#if sessionAudio.syncStatus.tracksWithoutSlot > 0 || sessionAudio.syncStatus.clipsDropped > 0}
+      <p class="notice" data-testid="engine-limits">
+        Some audio won't play: the engine plays up to 64 audio tracks and 1024 clips.
+      </p>
+    {/if}
     <Timeline project={sessionStore.project} {playheadSec} />
     {#if mixerOpen}
       <Mixer tracks={sessionStore.project.tracks} />
@@ -110,6 +161,27 @@
     max-height: 40%;
     overflow: auto;
     border-top: 1px solid var(--dw-border);
+  }
+
+  .notice {
+    display: flex;
+    align-items: center;
+    gap: 0.6rem;
+    margin: 0;
+    padding: 0.35rem 0.8rem;
+    font-size: 0.78rem;
+    color: var(--dw-warn);
+    background: var(--dw-panel);
+    border-bottom: 1px solid var(--dw-border);
+  }
+
+  .notice.error {
+    color: var(--dw-danger);
+  }
+
+  .notice button {
+    padding: 0.1rem 0.5rem;
+    font-size: 0.72rem;
   }
 
   .status {

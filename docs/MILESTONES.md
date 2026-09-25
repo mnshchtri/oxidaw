@@ -7,7 +7,7 @@ Status legend: ✅ done · 🔄 in progress · ⬜ not started
 | M0 — Research + ADRs + ARCHITECTURE.md + repo skeleton + CI | ✅ done |
 | M1 — Hello audio (WASM sine wave in AudioWorklet, SAB command queue, latency report) | ⬜ |
 | S — Project hub + DAW sessions ([ADR-0008](adr/0008-project-sessions-local-persistence.md)), phase 1 | 🔄 |
-| M2 — Engine core: transport, tempo, tracks, mixer, metering | ⬜ |
+| M2 — Engine core: transport, tempo, tracks, mixer, metering | 🔄 audio tracks done ([ADR-0009](adr/0009-audio-tracks.md)); tempo map open |
 | M3 — DSP effects + preset system + effects rack UI | ⬜ |
 | M4 — Timeline editing, undo/redo, recording | ⬜ |
 | M5 — Backend: auth, project save/load, uploads, presets | ⬜ |
@@ -121,19 +121,15 @@ session *shell*, and later milestones fill it with sound.
 - [x] Removed the M0 visual mock (`lib/daw/*`, `mock-data.ts`) and the
   unused SAB WASM stub.
 
-**What phase 1 deliberately does not do:** tracks make no sound yet —
-Play runs the transport silently. Mute/solo/volume/pan are stored and
-shown (mute/solo dim the affected lanes) but not yet applied to audio,
-because the engine has no per-track graph until M2. There are no level
-meters, because showing fake ones would be misleading. There is no
-return-to-start: that needs a seek command, which the frozen §10 ABI
-doesn't have (M2 adds it).
+**What phase 1 deliberately did not do** (all of it landed with M2's
+audio tracks, below): tracks made no sound and Play ran the transport
+silently; mute/solo/volume/pan were stored but not applied to audio; there
+were no level meters, since fake ones would mislead; and there was no
+return-to-start, which needed a seek command the v1 ABI lacked.
 
 **Next phases** (each folds into the milestone that owns the engine work):
 
-1. Audio tracks (M2): file import + `symphonia` decode, audio in OPFS,
-   clips on lanes, multitrack playback, per-track gain/pan/mute/solo in
-   the engine, meters, seek/return-to-start.
+1. ✅ Audio tracks (M2) — see the M2 checklist below.
 2. Editing and recording (M4): move/trim/split clips, snap, loop,
    recording into audio tracks, latency calibration.
 3. Instrument and drum tracks (M7): Web MIDI input, synth, drum machine
@@ -146,6 +142,28 @@ doesn't have (M2 adds it).
 - Import pipeline: `symphonia` decode (ADR-0005) in a Web Worker, feeding write-once shared PCM storage.
 - Mixer: gain, constant-power pan, mute/solo, peak+RMS metering (ADR-0002 telemetry ring → Canvas meters per ADR-0004).
 - Minimal read-only timeline view (adjustment #1 above).
+
+**Status** ([ADR-0009](adr/0009-audio-tracks.md), layout v2, schema v2):
+
+- [x] Import (file picker per audio track, or drop files on its lane):
+  `symphonia` decode + rubato resample to the project rate in a Web Worker
+  (WAV, FLAC, OGG/Vorbis, MP3); originals stored in OPFS and decoded again
+  on session open; orphaned files cleaned up on open and with the project.
+- [x] Decoded PCM in the engine's shared memory (`memory.grow` per buffer,
+  1 GiB cap, reported as "sample memory full").
+- [x] Clips on lanes with canvas waveforms; select + Delete (undoable).
+- [x] Multitrack playback: double-buffered arrangement tables, per-track
+  gain/pan (mute and solo folded into gain), master bus.
+- [x] Meters: per-track and master peak meters on canvas (engine-side
+  ballistics). Master RMS stays in telemetry.
+- [x] Seek: click the ruler; return to start (button, Home).
+- [ ] Tempo map — single tempo only so far.
+- [x] Commands apply at their `sample_offset` within a block (the UI
+  sends `0` for now; nothing is scheduled ahead yet).
+
+Known limits: 64 audio tracks, 256 imported files and 1024 clips per
+session; no clip playback on the MessagePort fallback (no shared memory);
+channels beyond two are dropped; no declick on seek or clip edges (M4).
 
 ## M3 — DSP effects + presets
 

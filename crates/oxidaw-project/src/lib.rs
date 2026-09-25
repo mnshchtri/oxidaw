@@ -1,4 +1,4 @@
-//! Versioned project document format (schema v1): the JSON a project is
+//! Versioned project document format (schema v2): the JSON a project is
 //! saved as, in the browser today (IndexedDB) and on the server from M5.
 //!
 //! Per `docs/adr/0008-project-sessions-local-persistence.md`, the *live*
@@ -6,19 +6,23 @@
 //! (`web/src/lib/project/`). This crate owns the *document format*: the
 //! serde types, validation, and migrations, so that native code
 //! (`oxidaw-render` at M6, `oxidaw-server` at M5) reads exactly what the
-//! browser writes. `tests/fixtures/project-v1.json` is the golden document
-//! both sides test against.
+//! browser writes. `tests/fixtures/project-v2.json` is the golden document
+//! both sides test against; `project-v1.json` is kept to test migration.
 //!
 //! ADR-0007's CRDT-readiness rules still apply: every addressable entity
 //! carries a stable UUID, and nothing is addressed by array position.
 
 #![warn(missing_docs)]
 
+pub mod audio;
+#[cfg(target_arch = "wasm32")]
+pub mod decoder_abi;
+
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// The schema version this crate writes, and the newest it can read.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Inclusive tempo range accepted by validation, in beats per minute.
 pub const TEMPO_RANGE_BPM: (f64, f64) = (20.0, 999.0);
@@ -57,6 +61,48 @@ pub struct Project {
     /// Tracks in display order (top to bottom). Order is meaningful for
     /// display only; tracks are addressed by [`Track::id`], never by index.
     pub tracks: Vec<Track>,
+    /// Imported audio files, referenced by [`Clip::asset_id`]. The original
+    /// bytes live outside the document (OPFS in the browser; ADR-0009).
+    pub assets: Vec<Asset>,
+}
+
+/// One imported audio file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Asset {
+    /// Stable asset identity; also the original file's storage key.
+    pub id: Uuid,
+    /// User-visible name (the file name without its extension, initially).
+    pub name: String,
+    /// The imported file's name, kept for its extension (a decoder hint).
+    pub file_name: String,
+    /// The imported file's MIME type as the browser reported it (may be empty).
+    pub mime_type: String,
+    /// Size of the original file in bytes.
+    pub size_bytes: u64,
+    /// The file's own sample rate, before resampling to the project rate.
+    pub source_sample_rate: u32,
+    /// Channels after decoding: 1 or 2 (extra channels are dropped).
+    pub channels: u16,
+    /// Length in frames at the *project* sample rate.
+    pub frames: u64,
+}
+
+/// A region of an [`Asset`] placed on an audio track's timeline. All
+/// positions are in frames at the project sample rate.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Clip {
+    /// Stable clip identity.
+    pub id: Uuid,
+    /// The asset this clip plays.
+    pub asset_id: Uuid,
+    /// Timeline position of the clip's first frame.
+    pub start_frame: u64,
+    /// Offset into the asset where the clip starts playing.
+    pub offset_frames: u64,
+    /// Clip length; `offset_frames + length_frames` must not pass the asset's end.
+    pub length_frames: u64,
 }
 
 /// A musical time signature, e.g. 4/4 or 6/8.
@@ -89,6 +135,8 @@ pub struct Track {
     pub muted: bool,
     /// Channel solo.
     pub soloed: bool,
+    /// Clips on this track, in no particular order. Only audio tracks have any.
+    pub clips: Vec<Clip>,
 }
 
 /// What a track records/plays. Serialized as a camelCase string
@@ -133,11 +181,38 @@ pub fn load(json: &str) -> Result<Project, ProjectError> {
     if version > u64::from(SCHEMA_VERSION) {
         return Err(ProjectError::UnsupportedVersion { found: version });
     }
-    // v1 is the first version, so there is nothing to migrate from yet.
-    // Future versions add `migrate_v1_to_v2(value) -> Value` steps here.
+    // Each step upgrades a document by one version, so any older document
+    // walks the chain up to the current one.
+    let mut value = value;
+    if version == 1 {
+        value = migrate_v1_to_v2(value)?;
+    }
     let project: Project = serde_json::from_value(value)?;
     project.validate()?;
     Ok(project)
+}
+
+/// v2 adds `assets` (project-wide) and `clips` (per track), both empty in
+/// a migrated document.
+fn migrate_v1_to_v2(mut value: serde_json::Value) -> Result<serde_json::Value, ProjectError> {
+    use serde_json::{json, Value};
+    let malformed =
+        || ProjectError::Invalid("v1 document is not an object with a tracks array".into());
+
+    let project = value.as_object_mut().ok_or_else(malformed)?;
+    project.insert("schemaVersion".into(), json!(2));
+    project.insert("assets".into(), json!([]));
+    let tracks = project
+        .get_mut("tracks")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(malformed)?;
+    for track in tracks {
+        track
+            .as_object_mut()
+            .ok_or_else(malformed)?
+            .insert("clips".into(), json!([]));
+    }
+    Ok(value)
 }
 
 impl Project {
@@ -176,14 +251,73 @@ impl Project {
             return invalid("updatedAtMs is earlier than createdAtMs".into());
         }
 
-        let mut seen = std::collections::HashSet::with_capacity(self.tracks.len());
-        for track in &self.tracks {
+        // One id space for tracks, assets and clips: ids are UUIDs, so a
+        // collision across kinds means a corrupted document either way.
+        let mut seen = std::collections::HashSet::new();
+        let mut assets = std::collections::HashMap::with_capacity(self.assets.len());
+        for asset in &self.assets {
             // `HashSet::insert` returns false when the value was already
             // present, which is exactly the duplicate check we need.
+            if !seen.insert(asset.id) {
+                return invalid(format!("duplicate id {}", asset.id));
+            }
+            asset.validate()?;
+            assets.insert(asset.id, asset);
+        }
+        for track in &self.tracks {
             if !seen.insert(track.id) {
-                return invalid(format!("duplicate track id {}", track.id));
+                return invalid(format!("duplicate id {}", track.id));
             }
             track.validate()?;
+            if track.kind != TrackKind::Audio && !track.clips.is_empty() {
+                return invalid(format!(
+                    "track {} is not an audio track but has clips",
+                    track.id
+                ));
+            }
+            for clip in &track.clips {
+                if !seen.insert(clip.id) {
+                    return invalid(format!("duplicate id {}", clip.id));
+                }
+                // let-else: bind on success, otherwise run the (diverging) else block.
+                let Some(asset) = assets.get(&clip.asset_id) else {
+                    return invalid(format!(
+                        "clip {} references missing asset {}",
+                        clip.id, clip.asset_id
+                    ));
+                };
+                let end = clip.offset_frames.checked_add(clip.length_frames);
+                if clip.length_frames == 0 || end.is_none_or(|end| end > asset.frames) {
+                    return invalid(format!(
+                        "clip {} does not fit inside asset {}",
+                        clip.id, asset.id
+                    ));
+                }
+                if clip.start_frame.checked_add(clip.length_frames).is_none() {
+                    return invalid(format!("clip {} ends past the end of time", clip.id));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+impl Asset {
+    fn validate(&self) -> Result<(), ProjectError> {
+        let invalid = |msg: String| Err(ProjectError::Invalid(msg));
+
+        validate_name("asset name", &self.name)?;
+        if !matches!(self.channels, 1 | 2) {
+            return invalid(format!(
+                "asset {} has {} channels, not 1 or 2",
+                self.id, self.channels
+            ));
+        }
+        if self.frames == 0 {
+            return invalid(format!("asset {} is empty", self.id));
+        }
+        if self.source_sample_rate == 0 {
+            return invalid(format!("asset {} has no source sample rate", self.id));
         }
         Ok(())
     }
@@ -237,7 +371,8 @@ fn is_hex_color(s: &str) -> bool {
 mod tests {
     use super::*;
 
-    const FIXTURE: &str = include_str!("../tests/fixtures/project-v1.json");
+    const FIXTURE: &str = include_str!("../tests/fixtures/project-v2.json");
+    const FIXTURE_V1: &str = include_str!("../tests/fixtures/project-v1.json");
 
     fn fixture() -> Project {
         load(FIXTURE).expect("golden fixture loads")
@@ -249,6 +384,7 @@ mod tests {
         assert_eq!(project.schema_version, SCHEMA_VERSION);
         assert_eq!(project.tracks.len(), 3);
         assert_eq!(project.tracks[2].kind, TrackKind::DrumMachine);
+        assert_eq!(project.tracks[0].clips[0].asset_id, project.assets[0].id);
 
         let reserialized = serde_json::to_string(&project).unwrap();
         assert_eq!(load(&reserialized).unwrap(), project);
@@ -264,11 +400,20 @@ mod tests {
 
     #[test]
     fn rejects_newer_schema_version() {
-        let json = FIXTURE.replacen("\"schemaVersion\": 1", "\"schemaVersion\": 2", 1);
+        let json = FIXTURE.replacen("\"schemaVersion\":2", "\"schemaVersion\":3", 1);
         assert!(matches!(
             load(&json),
-            Err(ProjectError::UnsupportedVersion { found: 2 })
+            Err(ProjectError::UnsupportedVersion { found: 3 })
         ));
+    }
+
+    #[test]
+    fn migrates_v1_documents() {
+        let project = load(FIXTURE_V1).expect("v1 fixture migrates");
+        assert_eq!(project.schema_version, SCHEMA_VERSION);
+        assert!(project.assets.is_empty());
+        assert!(project.tracks.iter().all(|t| t.clips.is_empty()));
+        assert_eq!(project.tracks[1].volume_db, -6.5);
     }
 
     #[test]
@@ -292,7 +437,7 @@ mod tests {
     fn rejects_out_of_range_values() {
         // An array of plain function pointers: closures that capture nothing
         // coerce to `fn(&mut Project)`, so they can share one array type.
-        let cases: [fn(&mut Project); 8] = [
+        let cases: [fn(&mut Project); 16] = [
             |p| p.tempo_bpm = 10.0,
             |p| p.time_signature.denominator = 3,
             |p| p.time_signature.numerator = 0,
@@ -301,6 +446,17 @@ mod tests {
             |p| p.tracks[0].pan = 1.5,
             |p| p.tracks[0].color = "red".into(),
             |p| p.updated_at_ms = p.created_at_ms - 1,
+            |p| p.assets[0].channels = 3,
+            |p| p.assets[0].frames = 0,
+            |p| p.assets[0].id = p.tracks[0].id,
+            |p| p.tracks[0].clips[0].asset_id = p.tracks[1].id,
+            |p| p.tracks[0].clips[0].length_frames = 0,
+            |p| p.tracks[0].clips[0].offset_frames = 16_001, // 16_001 + 144_000 > 160_000
+            |p| p.tracks[0].clips[0].start_frame = u64::MAX,
+            |p| {
+                let clip = p.tracks[0].clips.remove(0);
+                p.tracks[1].clips.push(clip); // an instrument track
+            },
         ];
         for (i, mutate) in cases.iter().enumerate() {
             let mut project = fixture();

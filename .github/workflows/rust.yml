@@ -50,10 +50,9 @@ jobs:
     # is the "nightly-adjacent build config" ADR-0001 anticipated — see
     # .cargo/config.toml and docs/dsp/wasm-abi.md for the full explanation.
     #
-    # wasm-pack test --headless (mentioned in docs/MILESTONES.md's original
-    # scope) is NOT run yet: it requires wasm-bindgen-test cases, which only
-    # exist once oxidaw-wasm's non-realtime surface (decode/peak generation,
-    # ADR-0001) is implemented at M2. Add that job alongside that work.
+    # There is no wasm-pack test job: M2's decode/peak surface landed in
+    # oxidaw-project as a raw-ABI module (ADR-0009), tested natively by
+    # `cargo test` and in wasm form by web/src/lib/audio/decoder.test.ts.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

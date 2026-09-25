@@ -15,6 +15,7 @@ import {
   OXIDAW_COMMAND_CAPACITY,
   PRODUCER_OFFSET,
   CONSUMER_OFFSET,
+  TRACK_GAIN_RANGE_LINEAR,
   CommandTag,
   type CommandTagValue,
 } from './layout';
@@ -137,6 +138,46 @@ export class CommandRingProducer {
 
   stop(sampleOffset = 0): boolean {
     return this.push({ tag: CommandTag.TRANSPORT_STOP, targetId: 0, value: 0, sampleOffset });
+  }
+
+  /** `CMD_TRANSPORT_SEEK`: move the playhead to timeline frame `frame` (a u32). */
+  seek(frame: number, sampleOffset = 0): boolean {
+    return this.push({
+      tag: CommandTag.TRANSPORT_SEEK,
+      targetId: clamp(Math.floor(frame), 0, 0xffff_ffff),
+      value: 0,
+      sampleOffset,
+    });
+  }
+
+  /** `CMD_ARRANGEMENT_SWAP`: switch the engine to table `generation & 1`, which must already be written. */
+  arrangementSwap(generation: number): boolean {
+    return this.push({
+      tag: CommandTag.ARRANGEMENT_SWAP,
+      targetId: generation >>> 0,
+      value: 0,
+      sampleOffset: 0,
+    });
+  }
+
+  /** `CMD_TRACK_GAIN`: linear gain for a track slot (mute/solo already folded in). */
+  setTrackGain(slot: number, linearGain: number): boolean {
+    return this.push({
+      tag: CommandTag.TRACK_GAIN,
+      targetId: slot,
+      value: clamp(linearGain, TRACK_GAIN_RANGE_LINEAR.min, TRACK_GAIN_RANGE_LINEAR.max),
+      sampleOffset: 0,
+    });
+  }
+
+  /** `CMD_TRACK_PAN`: −1 (left) … +1 (right) for a track slot. */
+  setTrackPan(slot: number, pan: number): boolean {
+    return this.push({
+      tag: CommandTag.TRACK_PAN,
+      targetId: slot,
+      value: clamp(pan, -1, 1),
+      sampleOffset: 0,
+    });
   }
 
   /** Diagnostics only — reads the producer-visible dropped-write counter (§10.4). */

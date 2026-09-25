@@ -1,6 +1,38 @@
 import { describe, expect, it } from 'vitest';
-import { addTrack, removeTrack, setTimeSignature, setTrackField } from './edits';
-import { createProject, createTrack, DEFAULT_PROJECT_OPTIONS } from './model';
+import {
+  addTrack,
+  importClip,
+  removeClip,
+  removeTrack,
+  setTimeSignature,
+  setTrackField,
+} from './edits';
+import {
+  createProject,
+  createTrack,
+  DEFAULT_PROJECT_OPTIONS,
+  validateProject,
+  type Asset,
+  type Clip,
+} from './model';
+
+const asset: Asset = {
+  id: 'a0000000-0000-4000-8000-000000000001',
+  name: 'Take',
+  fileName: 'take.wav',
+  mimeType: 'audio/wav',
+  sizeBytes: 1000,
+  sourceSampleRate: 48000,
+  channels: 1,
+  frames: 48000,
+};
+const clip: Clip = {
+  id: 'c0000000-0000-4000-8000-000000000001',
+  assetId: asset.id,
+  startFrame: 0,
+  offsetFrames: 0,
+  lengthFrames: 48000,
+};
 
 function projectWithTracks(n: number) {
   const project = createProject(DEFAULT_PROJECT_OPTIONS);
@@ -62,5 +94,40 @@ describe('edits', () => {
     setTimeSignature(project, ts).apply(project);
     ts.numerator = 7;
     expect(project.timeSignature.numerator).toBe(3);
+  });
+
+  it('importClip adds the asset and clip as one undo step', () => {
+    const project = projectWithTracks(1);
+    const trackId = project.tracks[0].id;
+    const edit = importClip(asset, trackId, clip);
+    edit.apply(project);
+    expect(project.assets).toHaveLength(1);
+    expect(project.tracks[0].clips).toEqual([clip]);
+    expect(validateProject(project)).toBeNull();
+    edit.revert(project);
+    expect(project.assets).toEqual([]);
+    expect(project.tracks[0].clips).toEqual([]);
+  });
+
+  it('removeClip keeps the asset and restores the clip on undo', () => {
+    const project = projectWithTracks(1);
+    const trackId = project.tracks[0].id;
+    importClip(asset, trackId, clip).apply(project);
+    const edit = removeClip(project, trackId, clip.id);
+    edit.apply(project);
+    expect(project.tracks[0].clips).toEqual([]);
+    expect(project.assets).toHaveLength(1);
+    edit.revert(project);
+    expect(project.tracks[0].clips).toEqual([clip]);
+  });
+
+  it('removeTrack restores the track with its clips', () => {
+    const project = projectWithTracks(1);
+    const trackId = project.tracks[0].id;
+    importClip(asset, trackId, clip).apply(project);
+    const edit = removeTrack(project, trackId);
+    edit.apply(project);
+    edit.revert(project);
+    expect(project.tracks[0].clips).toEqual([clip]);
   });
 });

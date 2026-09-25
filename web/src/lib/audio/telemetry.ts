@@ -24,6 +24,8 @@ export interface TelemetrySnapshot {
   blockCounter: number;
   appliedCommandCount: number;
   overflowObservedCount: number;
+  /** Last arrangement generation the engine switched to (layout v2; always 0 from the v1 fallback stub). */
+  arrangementGeneration: number;
   /**
    * `false` when every read attempt hit a torn write within the retry
    * budget and the reader fell back to the previous frame's values (§10.6:
@@ -46,6 +48,7 @@ const STALE_SNAPSHOT: TelemetrySnapshot = {
   blockCounter: 0,
   appliedCommandCount: 0,
   overflowObservedCount: 0,
+  arrangementGeneration: 0,
   fresh: false,
 };
 
@@ -95,6 +98,8 @@ export class TelemetryReader {
       this.u32[this.base + TELEMETRY_FIELD_OFFSET.APPLIED_COMMAND_COUNT / 4];
     const overflowObservedCount =
       this.u32[this.base + TELEMETRY_FIELD_OFFSET.OVERFLOW_OBSERVED_COUNT / 4];
+    const arrangementGeneration =
+      this.u32[this.base + TELEMETRY_FIELD_OFFSET.ARRANGEMENT_GENERATION / 4];
 
     const seqAfter = Atomics.load(this.i32, this.seqWord) >>> 0;
     if (seqAfter !== seqBefore) return null; // torn: writer completed (or started another write) mid-read
@@ -112,6 +117,7 @@ export class TelemetryReader {
       blockCounter,
       appliedCommandCount,
       overflowObservedCount,
+      arrangementGeneration,
       fresh: true,
     };
   }

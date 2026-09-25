@@ -58,5 +58,5 @@ rustflags = [
     "-C", "target-feature=+atomics,+bulk-memory",
     "-C", "link-arg=--shared-memory",
     "-C", "link-arg=--import-memory",
-    "-C", "link-arg=--max-memory=268435456", # 256 MiB ceiling: 4096 pages * 64 KiB, matching the `maximum: 4096` example in ARCHITECTURE.md §10.1's WebAssembly.Memory snippet.
+    "-C", "link-arg=--max-memory=1073741824", # 1 GiB ceiling (16384 pages * 64 KiB), matching the JS `WebAssembly.Memory` `maximum` — decoded clip audio lives in this memory (docs/adr/0009-audio-tracks.md).
 ]

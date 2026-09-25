@@ -239,22 +239,22 @@ sequenceDiagram
 
 ## 10. Shared-memory layout (ADR-0001 / ADR-0002)
 
-**Layout version 1 — normative. Frozen as of M1.** This section is the single source of truth for the Rust↔TypeScript shared-memory contract. Rust defines it as `#[repr(C)]` structs with compile-time size/offset assertions; TypeScript mirrors it as a `LAYOUT` constant with a unit test asserting every offset below. Neither side may change a number here without changing this table and bumping `layout_version`.
+**Layout version 2 — normative. Frozen as of M2** ([ADR-0009](adr/0009-audio-tracks.md)); v2 is a strict extension of M1's v1: the first `0x4100` bytes are byte-identical, v2 only fills previously reserved words and appends regions (§10.7). This section is the single source of truth for the Rust↔TypeScript shared-memory contract. Rust defines it as `#[repr(C)]` structs with compile-time size/offset assertions; TypeScript mirrors it as a `LAYOUT` constant with a unit test asserting every offset below. Neither side may change a number here without changing this table and bumping `layout_version`.
 
 The `SharedArrayBuffer`-backed WASM linear memory holds three regions:
 
-- **Control block** — the command ring and the telemetry block, specified byte-for-byte in §10.1–§10.6 below.
-- **Audio sample memory** — decoded PCM buffers (write-once at decode time, read-only from the audio thread thereafter — no locking needed). Not part of layout v1; specified at M2 with the decode pipeline.
+- **Control block** — the command ring, the telemetry block, the meters, and the buffer/arrangement tables, specified byte-for-byte in §10.1–§10.7 below.
+- **Audio sample memory** — decoded PCM buffers, one `memory.grow` each, written by the main thread at import/session-open and read-only from the audio thread thereafter — no locking needed. Located through the buffer table (§10.7).
 
 ### 10.1 Shared memory creation and handoff
 
 The audio-thread WASM module is built with `-C target-feature=+atomics,+bulk-memory` (ADR-0001) and **imports** its memory as `env.memory`. The **main thread** creates it, which is what makes the same `SharedArrayBuffer` reachable from both threads without a handshake:
 
 ```js
-const memory = new WebAssembly.Memory({ initial: 256, maximum: 4096, shared: true }); // 16 MiB → 256 MiB
+const memory = new WebAssembly.Memory({ initial: 256, maximum: 16384, shared: true }); // 16 MiB → 1 GiB
 ```
 
-`maximum` is mandatory for shared memory. `memory.buffer` is a `SharedArrayBuffer` (this is the only reason §11's COOP/COEP headers exist).
+`maximum` is mandatory for shared memory. A session creates the memory when it opens (not when the engine starts), so audio imported before the first Play is already in place (ADR-0009 §2). `memory.buffer` is a `SharedArrayBuffer` (this is the only reason §11's COOP/COEP headers exist).
 
 Startup order, per ADR-0001 (compile on the main thread, hand the `Module` through `processorOptions`):
 
@@ -273,11 +273,14 @@ The control block is a statically reserved, 64-byte-aligned region inside the mo
 | Constant | Value |
 |---|---|
 | `OXIDAW_SHM_MAGIC` | `0x5744584F` (`"OXDW"`, little-endian) |
-| `OXIDAW_LAYOUT_VERSION` | `1` |
+| `OXIDAW_LAYOUT_VERSION` | `2` |
 | `OXIDAW_COMMAND_CAPACITY` | `1024` slots (power of two — required) |
 | `OXIDAW_COMMAND_SLOT_SIZE` | `16` bytes |
 | `OXIDAW_MAX_CHANNELS` | `2` (layout v1) |
-| `OXIDAW_SHM_BYTES` | `16640` (`0x4100`) |
+| `OXIDAW_MAX_TRACKS` | `64` track slots |
+| `OXIDAW_MAX_BUFFERS` | `256` sample buffers |
+| `OXIDAW_MAX_CLIPS` | `1024` clips per arrangement table |
+| `OXIDAW_SHM_BYTES` | `87424` (`0x15580`) |
 
 All multi-byte values are **little-endian** (wasm32 linear memory is LE). TypeScript should use typed-array views for the hot path — `Uint32Array` / `Float32Array` over the `SharedArrayBuffer` — and reserve `DataView` (with `littleEndian = true` passed explicitly) for tests. The base pointer is 64-byte aligned and every field is naturally 4-byte aligned, which is what the atomic accesses below require.
 
@@ -296,7 +299,13 @@ The three cache-line-separated regions (header / producer / consumer) exist to k
 | `0x0018` | `u32` | `command_slots_offset` (= `0x00C0`) |
 | `0x001C` | `u32` | `telemetry_offset` (= `0x40C0`) |
 | `0x0020` | `u32` | `render_quantum` (= `128`) |
-| `0x0024`–`0x003F` | — | reserved, zero |
+| `0x0024` | `u32` | `meters_offset` (= `0x4100`) — v2 |
+| `0x0028` | `u32` | `buffer_table_offset` (= `0x4500`) — v2 |
+| `0x002C` | `u32` | `arrangement_offset` (= `0x5500`) — v2 |
+| `0x0030` | `u32` | `max_tracks` (= `64`) — v2 |
+| `0x0034` | `u32` | `max_buffers` (= `256`) — v2 |
+| `0x0038` | `u32` | `max_clips` (= `1024`) — v2 |
+| `0x003C`–`0x003F` | — | reserved, zero |
 
 ### 10.4 Ring indices
 
@@ -337,8 +346,12 @@ Tags:
 | `2` | `CMD_TRANSPORT_STOP` | `0` | ignored |
 | `3` | `CMD_SET_FREQUENCY` | voice id (`0` at M1) | Hz, finite; engine clamps to `[20, 20000]` |
 | `4` | `CMD_SET_GAIN` | voice id (`0` at M1) | **linear** amplitude in `[0, 1]` |
-| `5`–`255` | reserved — transport/global | | |
-| `256`–`1023` | reserved — graph/effect commands (M2+) | | |
+| `5` | `CMD_TRANSPORT_SEEK` | frame (`u32`) | ignored |
+| `6` | `CMD_ARRANGEMENT_SWAP` | generation (`u32`); table = `generation & 1` | ignored |
+| `7`–`255` | reserved — transport/global | | |
+| `256` | `CMD_TRACK_GAIN` | track slot | **linear** gain, clamped `[0, 4]`; mute/solo folded in by the UI |
+| `257` | `CMD_TRACK_PAN` | track slot | pan, clamped `[-1, 1]` |
+| `258`–`1023` | reserved — graph/effect commands | | |
 
 `CMD_SET_GAIN` carries linear amplitude, not dB. The UI's slider is in dB and the UI converts (`10 ** (dB / 20)`) before writing, so the audio thread never evaluates a transcendental per command. The engine smooths both frequency and gain per-sample toward the target (principle §1.2) — the ring carries targets, not ramps. The engine must consume and ignore tags it does not recognise rather than stopping the drain, so a newer UI against an older engine degrades instead of deadlocking.
 
@@ -372,7 +385,8 @@ Bounded by `capacity` iterations per block, no allocation, no logging.
 | `+0x20` | `u32` | `block_counter` |
 | `+0x24` | `u32` | `applied_command_count` |
 | `+0x28` | `u32` | `overflow_observed_count` |
-| `+0x2C`–`0x3F` | — | reserved, zero |
+| `+0x2C` | `u32` | `arrangement_generation` — the last `CMD_ARRANGEMENT_SWAP` applied (v2) |
+| `+0x30`–`0x3F` | — | reserved, zero |
 
 `status_flags` bits (all others reserved, zero):
 
@@ -391,6 +405,21 @@ The playhead is split into two `u32` halves rather than an `f64` so that the who
 
 `peak`/`rms` are latest-value-wins, not a queue — the UI wants what's current, not meter history. A rAF tick at ~16.7ms skips roughly 3–6 blocks' worth of writes by design.
 
+### 10.7 Meters, buffer table, arrangement tables — `0x4100`–`0x1557F` (v2)
+
+| Region | Offset | Size | Written by | Contents |
+|---|---|---|---|---|
+| meters | `0x4100` | `0x400` | audio thread | `(1 + MAX_TRACKS) × { peak_l f32, peak_r f32 }`; entry 0 = master, entry `1 + slot` = track. Relaxed stores, no seqlock (tearing between tracks is harmless); the engine applies the ballistics (hold, 20 dB/s fall). |
+| buffer table | `0x4500` | `0x1000` | UI thread | `MAX_BUFFERS × 16 B { byte_offset u32, frames u32, channels u32, reserved }` — interleaved `f32` PCM in linear memory. |
+| arrangement A | `0x5500` | `0x8040` | UI thread | `0x40` header `{ clip_count u32 }` + `MAX_CLIPS × 32 B` clip records |
+| arrangement B | `0xD540` | `0x8040` | UI thread | same |
+
+Clip record: `buffer_id u32, track_slot u32, start_frame u32, length_frames u32, source_offset_frames u32`, 12 reserved bytes. All frames are at the project sample rate (the session runs its AudioContext at that rate). Records are sorted by `track_slot`.
+
+**Publishing (UI thread).** Write only when the engine has acknowledged the previous generation (`telemetry.arrangement_generation == published`): write any new buffer-table entries and table `(published + 1) & 1`, then push `CMD_ARRANGEMENT_SWAP(published + 1)`. The ring's publish store (§10.5 step 4) orders the plain table writes before the command, and the engine only ever reads the table it last acknowledged, so no table is read and written at once. Track gain/pan commands for a slot are sent before its clips are published.
+
+**Validation (audio thread).** The engine bounds-checks every clip against the buffer table and every buffer against the current memory size; an invalid entry is skipped (silent), never read out of bounds. `oxidaw_init` zeroes these regions, so the UI rewrites the buffer table on every new engine instance.
+
 ## 11. Cross-origin isolation requirement
 
 `oxidaw-server` serves the frontend with:
@@ -402,7 +431,7 @@ This unlocks `SharedArrayBuffer` (ADR-0002) and unthrottled `performance.now()`,
 
 ## 12. What's not decided yet
 
-- ~~Exact shared-memory struct layout (byte-level) — finalized at M1.~~ **Decided:** layout v1 is frozen in §10 above. Audio sample memory (decoded PCM region) is still open and lands at M2 with the decode pipeline.
+- ~~Exact shared-memory struct layout (byte-level) — finalized at M1.~~ **Decided:** layout v1 froze at M1; v2 (audio sample memory, meters, arrangement tables — ADR-0009) is frozen in §10 above.
 - Reverb algorithm choice (Freeverb vs. FDN) — to be decided and documented in `docs/dsp/reverb.md` at M3, per the brief's request to "pick and justify."
 - OIDC federation — explicitly deferred per [ADR-0006](adr/0006-backend-stack.md); revisit if a concrete identity-provider requirement appears.
 - M8 collaborative-undo design — explicitly deferred per [ADR-0007](adr/0007-project-model-undo-crdt-readiness.md); gets its own ADR if M8 is undertaken.

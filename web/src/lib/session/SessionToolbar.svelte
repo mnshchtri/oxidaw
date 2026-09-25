@@ -2,8 +2,8 @@
   // Session toolbar: back to the hub, project name, undo/redo, transport,
   // timecode, tempo and meter, save state, and the panel toggles.
   //
-  // The transport is Play/Pause only: returning to bar 1 needs a seek
-  // command the §10 ABI doesn't have yet (docs/MILESTONES.md).
+  // Return to start (Home) and Play/Pause (Space); clicking the ruler
+  // seeks anywhere.
   import Icon from '../ui/Icon.svelte';
   import NameInput from '../ui/NameInput.svelte';
   import { engineStore } from '../audio/engine-store.svelte';
@@ -97,6 +97,17 @@
   </div>
 
   <div class="group transport">
+    <button
+      type="button"
+      class="icon-button"
+      onclick={() => engineStore.seek(0)}
+      disabled={engineStore.engineState !== 'ready'}
+      aria-label="Return to start"
+      title="Return to start (Home)"
+      data-testid="return-to-start-button"
+    >
+      <Icon name="to-start" size={16} />
+    </button>
     <button
       type="button"
       class="play"

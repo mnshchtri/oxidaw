@@ -1,12 +1,23 @@
 <script lang="ts">
   // Arrangement view: bar ruler, one row per track (header + lane), and the
-  // playhead. Lanes are empty until clips exist (M2 audio import, M7 MIDI);
-  // the bar/beat grid is drawn with CSS gradients, not one element per line.
+  // playhead. Audio lanes hold clips (dropping files on one imports them);
+  // MIDI clips come in M7. Clicking the ruler moves the playhead. The
+  // bar/beat grid is drawn with CSS gradients, not one element per line.
   import Icon from '../ui/Icon.svelte';
-  import { secondsPerBar, TRACK_KINDS, type Project, type TrackKind } from '../project/model';
+  import { engineStore } from '../audio/engine-store.svelte';
+  import { sessionAudio } from '../audio/session-audio.svelte';
+  import {
+    secondsPerBar,
+    TRACK_KINDS,
+    type Project,
+    type Track,
+    type TrackKind,
+  } from '../project/model';
   import AddTrackMenu from './AddTrackMenu.svelte';
+  import Clip from './Clip.svelte';
   import TrackHeader from './TrackHeader.svelte';
-  import { addTrackOfKind, isAudible } from './actions';
+  import { addTrackOfKind, isAudible, snapToBeat } from './actions';
+  import { selection } from './selection.svelte';
   import { TRACK_KIND_ICONS } from './track-kind-icons';
 
   let { project, playheadSec }: { project: Project; playheadSec: number } = $props();
@@ -16,8 +27,52 @@
 
   const barSeconds = $derived(secondsPerBar(project));
   const playheadPx = $derived((playheadSec / barSeconds) * PX_PER_BAR);
-  // Keep a few bars of room ahead of the playhead so it never runs off the grid.
-  const barCount = $derived(Math.max(MIN_BARS, Math.ceil(playheadSec / barSeconds) + 8));
+  const pxPerFrame = $derived(PX_PER_BAR / (barSeconds * project.sampleRate));
+  const lastClipEndSec = $derived(
+    Math.max(
+      0,
+      ...project.tracks.flatMap((t) =>
+        t.clips.map((c) => (c.startFrame + c.lengthFrames) / project.sampleRate),
+      ),
+    ),
+  );
+  // Keep a few bars of room past the playhead and the last clip so neither
+  // runs off the grid.
+  const barCount = $derived(
+    Math.max(MIN_BARS, Math.ceil(Math.max(playheadSec, lastClipEndSec) / barSeconds) + 8),
+  );
+  const assetsById = $derived(new Map(project.assets.map((a) => [a.id, a])));
+  let dropTarget = $state<string | null>(null);
+
+  /** The project frame under `clientX` in an element whose left edge is frame 0. */
+  function frameAt(element: HTMLElement, clientX: number): number {
+    const x = clientX - element.getBoundingClientRect().left;
+    return Math.max(0, x / pxPerFrame);
+  }
+
+  function seekTo(event: MouseEvent): void {
+    engineStore.seek(frameAt(event.currentTarget as HTMLElement, event.clientX));
+  }
+
+  function hasFiles(event: DragEvent): boolean {
+    return event.dataTransfer?.types.includes('Files') ?? false;
+  }
+
+  function onDragOver(event: DragEvent, track: Track): void {
+    if (track.kind !== 'audio' || !hasFiles(event)) return;
+    event.preventDefault(); // allows the drop
+    dropTarget = track.id;
+  }
+
+  function onDrop(event: DragEvent, track: Track): void {
+    dropTarget = null;
+    if (track.kind !== 'audio' || !event.dataTransfer) return;
+    event.preventDefault();
+    const start = snapToBeat(frameAt(event.currentTarget as HTMLElement, event.clientX), project);
+    for (const file of event.dataTransfer.files) {
+      void sessionAudio.importFile(file, track.id, start);
+    }
+  }
   const beatPx = $derived(PX_PER_BAR / project.timeSignature.numerator);
   const kinds = Object.keys(TRACK_KINDS) as TrackKind[];
 </script>
@@ -33,7 +88,9 @@
     <div class="corner">
       <AddTrackMenu onAdd={addTrackOfKind} />
     </div>
-    <div class="ruler" aria-hidden="true">
+    <!-- Mouse-only by design: the keyboard's way to seek is Home (return to start). -->
+    <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+    <div class="ruler" onclick={seekTo} title="Click to move the playhead" data-testid="ruler">
       {#each { length: barCount }, i (i)}
         <span class="bar-number" style:left="{i * PX_PER_BAR}px">{i + 1}</span>
       {/each}
@@ -41,14 +98,25 @@
 
     {#each project.tracks as track (track.id)}
       <div class="header-cell">
-        <TrackHeader {track} />
+        <TrackHeader {track} {project} />
       </div>
+      <!-- Clicking empty lane space only clears the clip selection. -->
+      <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
       <div
         class="lane"
         class:silenced={!isAudible(track, project.tracks)}
+        class:drop-target={dropTarget === track.id}
         style:--track-color={track.color}
+        onclick={() => (selection.clip = null)}
+        ondragover={(e) => onDragOver(e, track)}
+        ondragleave={() => (dropTarget = null)}
+        ondrop={(e) => onDrop(e, track)}
         data-testid="track-lane"
-      ></div>
+      >
+        {#each track.clips as clip (clip.id)}
+          <Clip {clip} trackId={track.id} asset={assetsById.get(clip.assetId)} {pxPerFrame} />
+        {/each}
+      </div>
     {/each}
 
     <div class="playhead" style:translate="{playheadPx}px 0" data-testid="playhead"></div>
@@ -123,6 +191,7 @@
 
   .ruler {
     z-index: 4;
+    cursor: pointer;
     background-color: var(--dw-panel);
     background-image: linear-gradient(to right, var(--dw-border-strong) 1px, transparent 1px);
     background-size: var(--bar-px) 100%;
@@ -138,6 +207,7 @@
   }
 
   .lane {
+    position: relative;
     border-bottom: 1px solid var(--dw-border-soft);
     background-color: color-mix(in srgb, var(--track-color) 4%, var(--dw-bg));
     background-image:
@@ -146,6 +216,11 @@
     background-size:
       var(--bar-px) 100%,
       var(--beat-px) 100%;
+  }
+
+  .lane.drop-target {
+    outline: 2px dashed var(--dw-accent);
+    outline-offset: -2px;
   }
 
   .lane.silenced {

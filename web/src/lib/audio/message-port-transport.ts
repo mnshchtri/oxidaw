@@ -83,6 +83,8 @@ function isReadyMessage(data: unknown): data is { type: 'ready' } {
 
 export class MessagePortTransport implements TransportChannel {
   readonly kind = 'message-port' as const;
+  /** No shared memory here, so no sample buffers or arrangement (ADR-0009 §2). */
+  readonly shared = null;
 
   private readonly port: PortLike;
   private readonly node?: AudioWorkletNode;
@@ -172,6 +174,22 @@ export class MessagePortTransport implements TransportChannel {
   stop(): void {
     this.enqueue({ tag: CommandTag.TRANSPORT_STOP, targetId: 0, value: 0, sampleOffset: 0 });
   }
+
+  seek(frame: number): void {
+    this.enqueue({
+      tag: CommandTag.TRANSPORT_SEEK,
+      targetId: Math.max(0, Math.floor(frame)) >>> 0,
+      value: 0,
+      sampleOffset: 0,
+    });
+  }
+
+  // Track gain/pan and arrangement swaps are harmless no-ops for the
+  // fallback engine (unknown tags are consumed and ignored, §10.5), but
+  // there are no clips to hear, so they aren't sent at all.
+  setTrackGain(): void {}
+  setTrackPan(): void {}
+  swapArrangement(): void {}
 
   getTelemetry(): TelemetrySnapshot {
     return this.latestTelemetry;

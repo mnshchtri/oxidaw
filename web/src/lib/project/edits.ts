@@ -3,7 +3,7 @@
 // ADR-0007, so it can later be re-targeted to CRDT operations (M8).
 
 import type { Edit } from './history.svelte';
-import type { Project, TimeSignature, Track } from './model';
+import type { Asset, Clip, Project, TimeSignature, Track } from './model';
 
 function trackById(project: Project, id: string): Track {
   const track = project.tracks.find((t) => t.id === id);
@@ -25,8 +25,13 @@ export function addTrack(track: Track): Edit {
   };
 }
 
+/** A deep, plain copy — tracks hold arrays (clips), and the live project is a Svelte proxy. */
+function copy<T>(value: T): T {
+  return JSON.parse(JSON.stringify(value)) as T;
+}
+
 export function removeTrack(project: Project, id: string): Edit {
-  const snapshot = { ...trackById(project, id) };
+  const snapshot = copy(trackById(project, id));
   let index = -1;
   return {
     label: `Delete ${snapshot.name}`,
@@ -35,13 +40,51 @@ export function removeTrack(project: Project, id: string): Edit {
       p.tracks = p.tracks.filter((t) => t.id !== id);
     },
     revert: (p) => {
-      p.tracks.splice(index, 0, { ...snapshot });
+      p.tracks.splice(index, 0, copy(snapshot));
     },
   };
 }
 
-/** Fields a track edit may change. `id` and `kind` are fixed for a track's lifetime. */
-export type EditableTrackField = Exclude<keyof Track, 'id' | 'kind'>;
+/**
+ * Adds an imported file and its first clip in one undo step. Undo leaves
+ * the asset's bytes in OPFS; they're cleaned up the next time the session
+ * opens without a clip that uses them (ADR-0009 §1).
+ */
+export function importClip(asset: Asset, trackId: string, clip: Clip): Edit {
+  return {
+    label: `Import ${asset.name}`,
+    apply: (p) => {
+      if (!p.assets.some((a) => a.id === asset.id)) p.assets.push({ ...asset });
+      trackById(p, trackId).clips.push({ ...clip });
+    },
+    revert: (p) => {
+      const track = trackById(p, trackId);
+      track.clips = track.clips.filter((c) => c.id !== clip.id);
+      p.assets = p.assets.filter((a) => a.id !== asset.id);
+    },
+  };
+}
+
+/** Deletes a clip. Its asset stays in the project, so undo can bring the clip back. */
+export function removeClip(project: Project, trackId: string, clipId: string): Edit {
+  const track = trackById(project, trackId);
+  const index = track.clips.findIndex((c) => c.id === clipId);
+  if (index < 0) throw new Error(`no clip ${clipId} on track ${trackId}`);
+  const snapshot = copy(track.clips[index]);
+  return {
+    label: 'Delete clip',
+    apply: (p) => {
+      const t = trackById(p, trackId);
+      t.clips = t.clips.filter((c) => c.id !== clipId);
+    },
+    revert: (p) => {
+      trackById(p, trackId).clips.splice(index, 0, copy(snapshot));
+    },
+  };
+}
+
+/** Fields a track edit may change. `id` and `kind` are fixed for a track's lifetime; clips have their own edits. */
+export type EditableTrackField = Exclude<keyof Track, 'id' | 'kind' | 'clips'>;
 
 const TRACK_FIELD_LABELS: Record<EditableTrackField, string> = {
   name: 'Rename track',

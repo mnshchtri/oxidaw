@@ -1,9 +1,22 @@
 // Thin wrappers that turn UI intents into edits on the open session, so
 // components don't each repeat "get the project, build the edit, apply it".
 
-import { addTrack, removeTrack, setTrackField, type EditableTrackField } from '../project/edits';
-import { createTrack, type Track, type TrackKind } from '../project/model';
+import {
+  addTrack,
+  removeClip,
+  removeTrack,
+  setTrackField,
+  type EditableTrackField,
+} from '../project/edits';
+import {
+  createTrack,
+  secondsPerBar,
+  type Project,
+  type Track,
+  type TrackKind,
+} from '../project/model';
 import { sessionStore } from '../project/session-store.svelte';
+import { selection } from './selection.svelte';
 
 export function addTrackOfKind(kind: TrackKind): void {
   const project = sessionStore.project;
@@ -22,6 +35,30 @@ export function updateTrack<K extends EditableTrackField>(
 ): void {
   const project = sessionStore.project;
   if (project) sessionStore.apply(setTrackField(project, id, field, value));
+}
+
+/** Deletes the selected clip, if any. Returns whether there was one. */
+export function deleteSelectedClip(): boolean {
+  const project = sessionStore.project;
+  const selected = selection.clip;
+  selection.clip = null;
+  if (!project || !selected) return false;
+  const track = project.tracks.find((t) => t.id === selected.trackId);
+  // Undo may have removed the clip since it was selected.
+  if (!track?.clips.some((c) => c.id === selected.clipId)) return false;
+  sessionStore.apply(removeClip(project, selected.trackId, selected.clipId));
+  return true;
+}
+
+/** Project frames per beat (clip positions are frames at the project rate). */
+export function framesPerBeat(project: Project): number {
+  return (secondsPerBar(project) / project.timeSignature.numerator) * project.sampleRate;
+}
+
+/** `frame` moved to the nearest beat, as a whole frame. */
+export function snapToBeat(frame: number, project: Project): number {
+  const beat = framesPerBeat(project);
+  return Math.max(0, Math.round(Math.round(frame / beat) * beat));
 }
 
 /**

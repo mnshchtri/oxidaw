@@ -94,6 +94,37 @@ describe('CommandRingProducer', () => {
     expect(drained[1].tag).toBe(CommandTag.TRANSPORT_STOP);
   });
 
+  it('seek carries the frame as target_id, clamped to u32', () => {
+    producer.seek(96_000.7);
+    producer.seek(-3);
+    producer.seek(2 ** 40);
+    const drained = drainAsConsumer(sab);
+    expect(drained.map((c) => c.tag)).toEqual(Array(3).fill(CommandTag.TRANSPORT_SEEK));
+    expect(drained.map((c) => c.targetId)).toEqual([96_000, 0, 0xffff_ffff]);
+  });
+
+  it('arrangementSwap carries the generation as a wrapping u32', () => {
+    producer.arrangementSwap(7);
+    producer.arrangementSwap(2 ** 32 + 1);
+    const drained = drainAsConsumer(sab);
+    expect(drained[0]).toMatchObject({ tag: CommandTag.ARRANGEMENT_SWAP, targetId: 7 });
+    expect(drained[1].targetId).toBe(1);
+  });
+
+  it('track gain clamps to [0, 4] linear and pan to [-1, 1], addressed by slot', () => {
+    producer.setTrackGain(3, 10);
+    producer.setTrackGain(3, -1);
+    producer.setTrackPan(63, -2);
+    producer.setTrackPan(63, 0.25);
+    const drained = drainAsConsumer(sab);
+    expect(drained.map((c) => [c.tag, c.targetId, c.value])).toEqual([
+      [CommandTag.TRACK_GAIN, 3, 4],
+      [CommandTag.TRACK_GAIN, 3, 0],
+      [CommandTag.TRACK_PAN, 63, -1],
+      [CommandTag.TRACK_PAN, 63, 0.25],
+    ]);
+  });
+
   it('preserves FIFO order across many commands, and the consumer can drain them incrementally', () => {
     for (let i = 0; i < 10; i++) {
       producer.setFrequency(0, 100 + i);

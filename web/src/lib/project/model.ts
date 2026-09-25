@@ -1,10 +1,10 @@
-// Project document model, schema v1 — the TypeScript mirror of
-// crates/oxidaw-project/src/lib.rs (docs/adr/0008). The Rust crate owns the
-// format; this file must stay in step with it. model.test.ts loads the same
-// golden fixture (crates/oxidaw-project/tests/fixtures/project-v1.json) the
-// Rust tests do, so a change on one side only fails CI.
+// Project document model, schema v2 — the TypeScript mirror of
+// crates/oxidaw-project/src/lib.rs (docs/adr/0008, 0009). The Rust crate
+// owns the format; this file must stay in step with it. model.test.ts loads
+// the same golden fixtures (crates/oxidaw-project/tests/fixtures/) the Rust
+// tests do, so a change on one side only fails CI.
 
-export const SCHEMA_VERSION = 1;
+export const SCHEMA_VERSION = 2;
 export const TEMPO_RANGE_BPM = [20, 999] as const;
 /** The bottom of the range means silence (−∞ dB), not literally −60 dB. */
 export const VOLUME_RANGE_DB = [-60, 6] as const;
@@ -29,6 +29,34 @@ export interface Track {
   pan: number;
   muted: boolean;
   soloed: boolean;
+  /** Clips on this track, in no particular order. Only audio tracks have any. */
+  clips: Clip[];
+}
+
+/** One imported audio file. Its original bytes live in OPFS (ADR-0009), not in the document. */
+export interface Asset {
+  id: string;
+  name: string;
+  /** Kept for its extension, a decoder hint. */
+  fileName: string;
+  /** As the browser reported it; may be empty. */
+  mimeType: string;
+  sizeBytes: number;
+  /** The file's own rate, before resampling to the project rate. */
+  sourceSampleRate: number;
+  /** 1 or 2 after decoding (extra channels are dropped). */
+  channels: number;
+  /** Length in frames at the *project* sample rate. */
+  frames: number;
+}
+
+/** A region of an asset on an audio track's timeline. All positions are frames at the project rate. */
+export interface Clip {
+  id: string;
+  assetId: string;
+  startFrame: number;
+  offsetFrames: number;
+  lengthFrames: number;
 }
 
 export interface Project {
@@ -42,6 +70,7 @@ export interface Project {
   sampleRate: number;
   /** Display order, top to bottom. Always address tracks by `id`, never by index (ADR-0007). */
   tracks: Track[];
+  assets: Asset[];
 }
 
 export interface TrackKindInfo {
@@ -105,6 +134,7 @@ export function createProject(options: NewProjectOptions, now = Date.now()): Pro
     timeSignature: { ...options.timeSignature },
     sampleRate: options.sampleRate,
     tracks: [],
+    assets: [],
   };
 }
 
@@ -121,7 +151,27 @@ export function createTrack(project: Project, kind: TrackKind): Track {
     pan: 0,
     muted: false,
     soloed: false,
+    clips: [],
   };
+}
+
+/**
+ * Upgrades an older stored document to the current schema, mirroring
+ * `load()` in Rust. Returns the input unchanged when it's already current
+ * (or unrecognisable — `validateProject` reports that).
+ */
+export function migrateProject(doc: unknown): unknown {
+  if (typeof doc !== 'object' || doc === null) return doc;
+  const p = doc as { schemaVersion?: unknown; tracks?: unknown };
+  if (p.schemaVersion === 1 && Array.isArray(p.tracks)) {
+    return {
+      ...p,
+      schemaVersion: 2,
+      assets: [],
+      tracks: p.tracks.map((t: object) => ({ ...t, clips: [] })),
+    };
+  }
+  return doc;
 }
 
 /** Mirrors `Project::validate` in Rust. Returns the first problem found, or `null` if valid. */
@@ -142,9 +192,23 @@ export function validateProject(p: Project): string | null {
   }
   if (p.updatedAtMs < p.createdAtMs) return 'updatedAtMs is earlier than createdAtMs';
 
+  // One id space for tracks, assets and clips, as in Rust.
   const seen = new Set<string>();
+  const assets = new Map<string, Asset>();
+  for (const a of p.assets) {
+    if (seen.has(a.id)) return `duplicate id ${a.id}`;
+    seen.add(a.id);
+    const assetNameError = validateName('asset name', a.name);
+    if (assetNameError) return assetNameError;
+    if (a.channels !== 1 && a.channels !== 2) return `asset ${a.id} has ${a.channels} channels`;
+    if (!isCount(a.frames) || a.frames === 0) return `asset ${a.id} is empty`;
+    if (!isCount(a.sourceSampleRate) || a.sourceSampleRate === 0) {
+      return `asset ${a.id} has no source sample rate`;
+    }
+    assets.set(a.id, a);
+  }
   for (const t of p.tracks) {
-    if (seen.has(t.id)) return `duplicate track id ${t.id}`;
+    if (seen.has(t.id)) return `duplicate id ${t.id}`;
     seen.add(t.id);
     const trackNameError = validateName('track name', t.name);
     if (trackNameError) return trackNameError;
@@ -152,8 +216,35 @@ export function validateProject(p: Project): string | null {
     if (!/^#[0-9a-fA-F]{6}$/.test(t.color)) return `track ${t.id} color is not #rrggbb`;
     if (!inRange(t.volumeDb, VOLUME_RANGE_DB)) return `track ${t.id} volume out of range`;
     if (!inRange(t.pan, [-1, 1])) return `track ${t.id} pan out of range`;
+    if (t.kind !== 'audio' && t.clips.length > 0) return `track ${t.id} is not audio but has clips`;
+    for (const c of t.clips) {
+      if (seen.has(c.id)) return `duplicate id ${c.id}`;
+      seen.add(c.id);
+      const asset = assets.get(c.assetId);
+      if (!asset) return `clip ${c.id} references missing asset ${c.assetId}`;
+      if (!isCount(c.startFrame) || !isCount(c.offsetFrames) || !isCount(c.lengthFrames)) {
+        return `clip ${c.id} has a non-integer or negative position`;
+      }
+      if (c.lengthFrames === 0 || c.offsetFrames + c.lengthFrames > asset.frames) {
+        return `clip ${c.id} does not fit inside asset ${asset.id}`;
+      }
+    }
   }
   return null;
+}
+
+/**
+ * Drops assets no clip uses — what deleting a clip leaves behind, kept
+ * until now so undo could restore the clip. Done when a session opens,
+ * since its fresh history can't undo back to those clips (ADR-0009 §1).
+ * Returns whether anything was dropped.
+ */
+export function pruneUnusedAssets(p: Project): boolean {
+  const used = new Set(p.tracks.flatMap((t) => t.clips.map((c) => c.assetId)));
+  const kept = p.assets.filter((a) => used.has(a.id));
+  if (kept.length === p.assets.length) return false;
+  p.assets = kept;
+  return true;
 }
 
 export function validateName(what: string, name: string): string | null {
@@ -163,6 +254,11 @@ export function validateName(what: string, name: string): string | null {
   if ([...name].length > MAX_NAME_CHARS)
     return `${what} is longer than ${MAX_NAME_CHARS} characters`;
   return null;
+}
+
+/** A non-negative integer small enough to be exact in a double (Rust's `u64` fields). */
+function isCount(v: number): boolean {
+  return Number.isSafeInteger(v) && v >= 0;
 }
 
 function inRange(v: number, [lo, hi]: readonly [number, number]): boolean {

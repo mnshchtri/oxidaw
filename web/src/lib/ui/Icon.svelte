@@ -6,6 +6,8 @@
     | 'logo-mark'
     | 'play'
     | 'pause'
+    | 'to-start'
+    | 'import'
     | 'undo'
     | 'redo'
     | 'plus'
@@ -46,6 +48,13 @@
   {:else if name === 'pause'}
     <rect x="5" y="4" width="4" height="16" rx="1" fill="currentColor" stroke="none" />
     <rect x="15" y="4" width="4" height="16" rx="1" fill="currentColor" stroke="none" />
+  {:else if name === 'to-start'}
+    <line x1="5" y1="4" x2="5" y2="20" />
+    <polygon points="19 4 8 12 19 20" fill="currentColor" stroke="none" />
+  {:else if name === 'import'}
+    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+    <polyline points="7 10 12 15 17 10" />
+    <line x1="12" y1="15" x2="12" y2="3" />
   {:else if name === 'undo'}
     <polyline points="9 14 4 9 9 4" />
     <path d="M4 9h11a5 5 0 0 1 0 10h-4" />
