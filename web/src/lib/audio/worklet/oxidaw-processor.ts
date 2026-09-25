@@ -46,16 +46,41 @@ import { OXIDAW_MAX_CHANNELS, OXIDAW_RENDER_QUANTUM, type CommandTagValue } from
 import { TelemetryReader, type TelemetrySnapshot } from '../telemetry';
 
 /**
- * Where this stub engine's `oxidaw_process` writes its planar output, in
- * WASM linear-memory bytes. NOT part of the §10 control-block contract —
- * ADR-0001 does not pin down a `ptr_out` convention (flagged in the M1
- * report as TBC against the real engine's ABI). Chosen here as a
- * page-aligned address safely past the 0x4100-byte control block, with
- * headroom for channel counts/block sizes larger than layout v1's current
- * 2 channels / 128 frames.
+ * Where the MessagePort-fallback stub engine's `oxidaw_process` writes its
+ * planar output, in WASM linear-memory bytes. NOT part of the §10
+ * control-block contract, and NOT how the real `oxidaw-wasm` engine works
+ * (see `RealEngineAudioBuffers` below) — this offset convention is only
+ * used in 'message-port' mode, where the hand-rolled WASM stub
+ * (wasm-stub/oxidaw-stub-fallback.wat) is still the engine, per M1's
+ * documented scope decision (see the file-header comment on this file and
+ * docs/MILESTONES.md's M1 "Known limitations" note): the real engine
+ * requires shared memory to instantiate at all, so the non-isolated
+ * fallback path keeps using this stub to prove the transport/protocol,
+ * not to produce real DSP audio.
  */
 const OUTPUT_SCRATCH_BYTE_OFFSET = 0x10000;
 const OUTPUT_SCRATCH_MAX_FRAMES = 4096;
+
+/**
+ * Real-engine ('sab' mode) interleaved audio scratch buffers — fixes M1
+ * integration Bug 1 (wrong audio buffer addressing). Unlike the stub above,
+ * `oxidaw-wasm` does NOT use a fixed offset the caller has to know in
+ * advance: it exposes two statically-allocated interleaved `f32` scratch
+ * buffers via `oxidaw_audio_in_ptr()`/`oxidaw_audio_out_ptr()`, at
+ * compiler-chosen addresses elsewhere in linear memory (see
+ * docs/dsp/wasm-abi.md, "`oxidaw_audio_in_ptr`/`oxidaw_audio_out_ptr` are
+ * new"). Call both once after `oxidaw_init()` succeeds and cache the
+ * returned pointers/views — they are stable for the lifetime of the
+ * instance (backed by `static`s, not heap-allocated), so there is no need
+ * to re-query them every block. Samples are interleaved
+ * (`[frame0_ch0, frame0_ch1, frame1_ch0, frame1_ch1, ...]`), not planar.
+ */
+interface RealEngineAudioBuffers {
+  inPtr: number;
+  outPtr: number;
+  /** One interleaved view over the out-buffer, `RENDER_QUANTUM * MAX_CHANNELS` floats. */
+  interleavedOut: Float32Array;
+}
 
 /** Private-memory (`message-port` mode) command relay + telemetry throttle. */
 const TELEMETRY_POST_EVERY_N_BLOCKS = 8; // ~23ms at 128 frames / 48kHz.
@@ -76,6 +101,12 @@ interface OxidawExports {
   oxidaw_shm_len(): number;
   oxidaw_init(sampleRate: number, ptr: number, len: number): number;
   oxidaw_process(ptrIn: number, ptrOut: number, numFrames: number): void;
+  // Only present on the real engine (this file's 'sab' mode) — the
+  // MessagePort-fallback stub doesn't export these (Bug 1 fix, see
+  // `RealEngineAudioBuffers` above), so they're optional here rather than
+  // required on `OxidawExports` as a whole.
+  oxidaw_audio_in_ptr?(): number;
+  oxidaw_audio_out_ptr?(): number;
   memory?: WebAssembly.Memory;
 }
 
@@ -101,8 +132,13 @@ class OxidawProcessor extends AudioWorkletProcessor {
   private memoryBuffer: ArrayBuffer | SharedArrayBuffer | null = null;
   private shmPtr = 0;
 
+  // message-port (stub engine) mode only — planar fixed-offset scratch views.
   private outputView0: Float32Array | null = null;
   private outputView1: Float32Array | null = null;
+
+  // sab (real engine) mode only — interleaved scratch buffers at the
+  // engine's own compiler-chosen addresses (Bug 1 fix).
+  private realAudio: RealEngineAudioBuffers | null = null;
 
   // message-port mode only:
   private readonly mode: TransportMode;
@@ -143,12 +179,29 @@ class OxidawProcessor extends AudioWorkletProcessor {
     }
 
     this.shmPtr = ptr;
-    this.outputView0 = new Float32Array(this.memoryBuffer, OUTPUT_SCRATCH_BYTE_OFFSET, OUTPUT_SCRATCH_MAX_FRAMES);
-    this.outputView1 = new Float32Array(
-      this.memoryBuffer,
-      OUTPUT_SCRATCH_BYTE_OFFSET + OUTPUT_SCRATCH_MAX_FRAMES * 4,
-      OUTPUT_SCRATCH_MAX_FRAMES,
-    );
+
+    if (opts.mode === 'sab') {
+      // Bug 1 fix: query the real engine's own audio-buffer pointers
+      // instead of assuming a fixed offset inside the control block. Safe
+      // to call unconditionally here — 'sab' mode only ever instantiates
+      // the real `oxidaw-wasm` module, which always exports these two.
+      const inPtr = exports.oxidaw_audio_in_ptr!();
+      const outPtr = exports.oxidaw_audio_out_ptr!();
+      this.realAudio = {
+        inPtr,
+        outPtr,
+        interleavedOut: new Float32Array(this.memoryBuffer, outPtr, OXIDAW_RENDER_QUANTUM * OXIDAW_MAX_CHANNELS),
+      };
+    } else {
+      // message-port mode: the hand-rolled stub engine (see this file's
+      // header comment) uses the legacy fixed-offset planar convention.
+      this.outputView0 = new Float32Array(this.memoryBuffer, OUTPUT_SCRATCH_BYTE_OFFSET, OUTPUT_SCRATCH_MAX_FRAMES);
+      this.outputView1 = new Float32Array(
+        this.memoryBuffer,
+        OUTPUT_SCRATCH_BYTE_OFFSET + OUTPUT_SCRATCH_MAX_FRAMES * 4,
+        OUTPUT_SCRATCH_MAX_FRAMES,
+      );
+    }
 
     if (opts.mode === 'message-port') {
       this.commandRelay = new CommandRingProducer(this.memoryBuffer, 0);
@@ -191,7 +244,7 @@ class OxidawProcessor extends AudioWorkletProcessor {
 
   process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
     const output = outputs[0];
-    if (!this.ready || !this.exports || !this.outputView0 || !this.outputView1) {
+    if (!this.ready || !this.exports) {
       // Silence until instantiation + oxidaw_init complete (ADR-0001: no
       // promise awaited here, just a flag checked every block).
       for (const channel of output) channel.fill(0);
@@ -199,12 +252,31 @@ class OxidawProcessor extends AudioWorkletProcessor {
     }
 
     const numFrames = output[0]?.length ?? OXIDAW_RENDER_QUANTUM;
-    this.exports.oxidaw_process(0, OUTPUT_SCRATCH_BYTE_OFFSET, numFrames);
 
-    const channelViews = [this.outputView0, this.outputView1];
-    for (let ch = 0; ch < output.length; ch++) {
-      const src = channelViews[Math.min(ch, OXIDAW_MAX_CHANNELS - 1)];
-      output[ch].set(src.subarray(0, numFrames));
+    if (this.realAudio) {
+      // sab mode, real engine — Bug 1 fix: pass the engine's own
+      // in/out pointers (not a fixed offset), and de-interleave its
+      // interleaved output into Web Audio's planar channel arrays.
+      this.exports.oxidaw_process(this.realAudio.inPtr, this.realAudio.outPtr, numFrames);
+      const interleaved = this.realAudio.interleavedOut;
+      for (let ch = 0; ch < output.length; ch++) {
+        const srcCh = Math.min(ch, OXIDAW_MAX_CHANNELS - 1);
+        const dst = output[ch];
+        for (let frame = 0; frame < numFrames; frame++) {
+          dst[frame] = interleaved[frame * OXIDAW_MAX_CHANNELS + srcCh];
+        }
+      }
+    } else if (this.outputView0 && this.outputView1) {
+      // message-port mode, stub engine — legacy fixed-offset planar layout.
+      this.exports.oxidaw_process(0, OUTPUT_SCRATCH_BYTE_OFFSET, numFrames);
+      const channelViews = [this.outputView0, this.outputView1];
+      for (let ch = 0; ch < output.length; ch++) {
+        const src = channelViews[Math.min(ch, OXIDAW_MAX_CHANNELS - 1)];
+        output[ch].set(src.subarray(0, numFrames));
+      }
+    } else {
+      for (const channel of output) channel.fill(0);
+      return true;
     }
 
     this.maybePostTelemetry();
