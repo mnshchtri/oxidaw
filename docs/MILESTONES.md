@@ -5,10 +5,10 @@ Status legend: ✅ done · 🔄 in progress · ⬜ not started
 | Milestone | Status |
 |---|---|
 | M0 — Research + ADRs + ARCHITECTURE.md + repo skeleton + CI | ✅ done |
-| M1 — Hello audio (WASM sine wave in AudioWorklet, SAB command queue, latency report) | ⬜ |
+| M1 — Hello audio (WASM sine wave in AudioWorklet, SAB command queue, latency report) | ✅ (Firefox/Safari latency numbers pending) |
 | S — Project hub + DAW sessions ([ADR-0008](adr/0008-project-sessions-local-persistence.md)), phase 1 | 🔄 |
 | M2 — Engine core: transport, tempo, tracks, mixer, metering | ✅ ([ADR-0009](adr/0009-audio-tracks.md), [ADR-0010](adr/0010-tempo-map.md)) |
-| M3 — DSP effects + preset system + effects rack UI | ⬜ |
+| M3 — DSP effects + preset system + effects rack UI | ⬜ design proposed ([ADR-0011](adr/0011-effects.md)) |
 | M4 — Timeline editing, undo/redo, recording | ⬜ |
 | M5 — Backend: auth, project save/load, uploads, presets | ⬜ |
 | M6 — Offline export + WASM/native parity test | ⬜ |
