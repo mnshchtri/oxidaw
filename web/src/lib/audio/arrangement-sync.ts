@@ -8,7 +8,7 @@
 // chains (built by EffectSync) and the tempo table. The engine reads all
 // three from table `generation & 1`, so every publish writes all three.
 
-import { VOLUME_RANGE_DB, type Project } from '../project/model';
+import { VOLUME_RANGE_DB, type Project, type Track } from '../project/model';
 import { TempoMap } from '../project/tempo';
 import { EffectArena, EffectSync } from './effect-sync';
 import {
@@ -19,14 +19,19 @@ import {
 } from './layout';
 import type { SampleBank } from './sample-bank';
 import type { ClipEntry, TempoEntry } from './shared-engine';
-import type { TransportChannel } from './transport';
+import type { MonitorMode, TransportChannel } from './transport';
 
 const U32_MAX = 0xffff_ffff;
 
 /** What the sync needs from the engine; a `TransportChannel` with shared memory satisfies it. */
 export type ArrangementTarget = Pick<
   TransportChannel,
-  'setTrackGain' | 'setTrackPan' | 'swapArrangement' | 'setEffectParam' | 'setEffectEnabled'
+  | 'setTrackGain'
+  | 'setTrackPan'
+  | 'swapArrangement'
+  | 'setEffectParam'
+  | 'setEffectEnabled'
+  | 'setTrackMonitor'
 > & {
   shared: NonNullable<TransportChannel['shared']>;
 };
@@ -57,6 +62,8 @@ export class ArrangementSync {
   private target: ArrangementTarget | null = null;
   private sentGain: number[] = [];
   private sentPan: number[] = [];
+  /** Per slot; a missing entry is 0 (off), which is what a new engine starts with. */
+  private sentMonitor: MonitorMode[] = [];
   private buffersWritten = 0;
   private published = 0;
   private publishedClips: ClipEntry[] = [];
@@ -73,13 +80,16 @@ export class ArrangementSync {
 
   /**
    * `bufferIdOf` maps an asset id to its uploaded buffer (undefined while
-   * it's still decoding); `ackedGeneration` is the engine's telemetry.
+   * it's still decoding); `ackedGeneration` is the engine's telemetry;
+   * `monitorOf` says what each audio track should monitor right now (it
+   * depends on arming, which isn't in the project).
    */
   sync(
     project: Project,
     target: ArrangementTarget,
     ackedGeneration: number,
     bufferIdOf: (assetId: string) => number | undefined,
+    monitorOf: (track: Track) => MonitorMode = () => 0,
   ): SyncStatus {
     if (target !== this.target) this.reset(target);
     const status: SyncStatus = { tracksWithoutSlot: 0, clipsDropped: 0, effectsDropped: 0 };
@@ -107,6 +117,7 @@ export class ArrangementSync {
         this.sentPan[slot] = track.pan;
       }
     }
+    this.syncMonitoring(audioTracks, target, monitorOf);
 
     // Clips are placed in beats (ADR-0010); the engine plays frames, so
     // each start is resolved through the current tempo map here. A tempo
@@ -170,11 +181,35 @@ export class ArrangementSync {
     return status;
   }
 
-  /** A new engine starts at generation 0 with an empty arrangement and unit gains. */
+  /**
+   * Monitoring sounds without any clips, so a slot whose track was deleted
+   * must be switched off explicitly. A dropped command (full ring) isn't
+   * recorded as sent, so the next frame retries it.
+   */
+  private syncMonitoring(
+    audioTracks: Track[],
+    target: ArrangementTarget,
+    monitorOf: (track: Track) => MonitorMode,
+  ): void {
+    const wanted: MonitorMode[] = [];
+    for (const track of audioTracks) {
+      const slot = this.slots.get(track.id);
+      if (slot !== undefined) wanted[slot] = monitorOf(track);
+    }
+    for (let slot = 0; slot < OXIDAW_MAX_TRACKS; slot++) {
+      const mode = wanted[slot] ?? 0;
+      if ((this.sentMonitor[slot] ?? 0) !== mode && target.setTrackMonitor(slot, mode)) {
+        this.sentMonitor[slot] = mode;
+      }
+    }
+  }
+
+  /** A new engine starts at generation 0 with an empty arrangement, unit gains and no monitoring. */
   private reset(target: ArrangementTarget): void {
     this.target = target;
     this.sentGain = [];
     this.sentPan = [];
+    this.sentMonitor = [];
     this.buffersWritten = 0;
     this.published = 0;
     this.publishedClips = [];

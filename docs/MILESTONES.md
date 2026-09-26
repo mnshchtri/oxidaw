@@ -8,7 +8,8 @@ Status legend: ✅ done · 🔄 in progress · ⬜ not started
 | M1 — Hello audio (WASM sine wave in AudioWorklet, SAB command queue, latency report) | ✅ (Firefox/Safari latency numbers pending) |
 | S — Project hub + DAW sessions ([ADR-0008](adr/0008-project-sessions-local-persistence.md)), phase 1 | 🔄 |
 | M2 — Engine core: transport, tempo, tracks, mixer, metering | ✅ ([ADR-0009](adr/0009-audio-tracks.md), [ADR-0010](adr/0010-tempo-map.md)) |
-| M3 — DSP effects + preset system + effects rack UI | 🔄 phase 3a done ([ADR-0011](adr/0011-effects.md)) |
+| M3 — DSP effects + preset system + effects rack UI | 🔄 phase 3a done ([ADR-0011](adr/0011-effects.md)); 3b–3d after R |
+| R — Recording from an audio interface, pulled ahead of M3 3b ([ADR-0012](adr/0012-audio-recording.md)) | 🔄 R1 (record) done; R2 (calibration, metronome) next |
 | M4 — Timeline editing, undo/redo, recording | ⬜ |
 | M5 — Backend: auth, project save/load, uploads, presets | ⬜ |
 | M6 — Offline export + WASM/native parity test | ⬜ |
@@ -185,12 +186,19 @@ Delivered in four phases ([ADR-0011](adr/0011-effects.md) §8):
 - [ ] **3c — time and modulation:** `delay` (tempo sync), `chorus`, `reverb`; `docs/dsp/reverb.md`.
 - [ ] **3d — distortion + presets:** `distortion` (4× oversampling), preset format, factory and user presets.
 
+## R — Recording ([ADR-0012](adr/0012-audio-recording.md))
+
+Pulled ahead of M3 3b–3d at the user's request (record a guitar through a Focusrite-class interface, on every browser and OS).
+
+- [x] **R1 — record:** input device picker and permission (voice processing off, unplug handling), engine input path (Firefox rate bridge), input meter, layout v4 capture block and ring (ARCHITECTURE §10.9), `CMD_CAPTURE`/`CMD_TRACK_MONITOR`, recorder Worker writing float WAV takes to OPFS, schema v5 (`Track.input`, `Track.monitor`), arm/input/monitor in the track header, Record (R), Input drawer with the latency estimate and manual offset, takes as one undo step, dropout marking. Firefox and Safari checked by hand only.
+- [ ] **R2 — timing:** loopback latency calibration, metronome with count-in.
+
 ## M4 — Timeline editing, undo/redo, recording
 
 - Move/trim/split/duplicate clips, snap to grid, fades, loop region.
 - Undo/redo for clip edits, on the history built in the S phase above ([ADR-0008](adr/0008-project-sessions-local-persistence.md), which supersedes ADR-0007's stack location).
-- Recording: `getUserMedia` with echo cancellation/noise suppression/AGC explicitly disabled, input monitoring, latency compensation.
-- Round-trip latency calibration tool (adjustment #3 above).
+- ~~Recording: `getUserMedia` with echo cancellation/noise suppression/AGC explicitly disabled, input monitoring, latency compensation.~~ Moved ahead as phase R ([ADR-0012](adr/0012-audio-recording.md)), R1.
+- ~~Round-trip latency calibration tool (adjustment #3 above).~~ Moved to phase R2.
 - Keyboard shortcuts for editing (undo/redo and Space for play/pause already exist).
 
 ## M5 — Backend

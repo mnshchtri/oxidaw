@@ -48,10 +48,9 @@ export interface OxidawWasmExports {
 
   /**
    * Address of the interleaved `f32` input scratch buffer for
-   * `oxidaw_process`'s `ptrIn` argument. Currently unread by the engine
-   * (M1 has no audio input) — exported now so the ABI shape doesn't
-   * change when a later milestone needs it. Safe to pass straight
-   * through without writing anything today.
+   * `oxidaw_process`'s `ptrIn` argument: `numFrames` interleaved stereo
+   * input frames (layout v4), which feed the input meter, monitoring and
+   * capture. Write zeros when there's no input.
    */
   oxidaw_audio_in_ptr(): Ptr;
 

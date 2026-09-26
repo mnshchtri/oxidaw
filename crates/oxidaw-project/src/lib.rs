@@ -1,4 +1,4 @@
-//! Versioned project document format (schema v4): the JSON a project is
+//! Versioned project document format (schema v5): the JSON a project is
 //! saved as, in the browser today (IndexedDB) and on the server from M5.
 //!
 //! Per `docs/adr/0008-project-sessions-local-persistence.md`, the *live*
@@ -6,8 +6,8 @@
 //! (`web/src/lib/project/`). This crate owns the *document format*: the
 //! serde types, validation, and migrations, so that native code
 //! (`oxidaw-render` at M6, `oxidaw-server` at M5) reads exactly what the
-//! browser writes. `tests/fixtures/project-v4.json` is the golden document
-//! both sides test against; `project-v1.json` to `project-v3.json` are kept
+//! browser writes. `tests/fixtures/project-v5.json` is the golden document
+//! both sides test against; `project-v1.json` to `project-v4.json` are kept
 //! to test migration.
 //!
 //! ADR-0007's CRDT-readiness rules still apply: every addressable entity
@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// The schema version this crate writes, and the newest it can read.
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 
 /// Inclusive tempo range accepted by validation, in beats per minute.
 pub const TEMPO_RANGE_BPM: (f64, f64) = (20.0, 999.0);
@@ -164,6 +164,26 @@ pub struct Track {
     /// Insert effects, in processing order, before the volume and pan
     /// (ADR-0011).
     pub effects: Vec<EffectInstance>,
+    /// Which interface input this track records (ADR-0012).
+    pub input: TrackInput,
+    /// Whether the track plays its input live, through its effects.
+    /// Record-arm is deliberately not saved: a session never opens armed.
+    pub monitor: bool,
+}
+
+/// Which audio input a track records and monitors. Serialized as `"in1"`,
+/// `"in2"` or `"stereo"`; any other string fails to parse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TrackInput {
+    /// Input 1 (the left channel of the stream), recorded as mono. The
+    /// default: a guitar or microphone in an interface's first input.
+    #[default]
+    In1,
+    /// Input 2 (the right channel), recorded as mono.
+    In2,
+    /// Both inputs, recorded as one stereo file.
+    Stereo,
 }
 
 /// What a track records/plays. Serialized as a camelCase string
@@ -220,6 +240,9 @@ pub fn load(json: &str) -> Result<Project, ProjectError> {
     if version <= 3 {
         value = migrate_v3_to_v4(value)?;
     }
+    if version <= 4 {
+        value = migrate_v4_to_v5(value)?;
+    }
     let mut project: Project = serde_json::from_value(value)?;
     effects::fill_defaults(&mut project.master_effects);
     for track in &mut project.tracks {
@@ -227,6 +250,27 @@ pub fn load(json: &str) -> Result<Project, ProjectError> {
     }
     project.validate()?;
     Ok(project)
+}
+
+/// v5 adds recording settings per track (ADR-0012): `input` `"in1"` and
+/// `monitor` false.
+fn migrate_v4_to_v5(mut value: serde_json::Value) -> Result<serde_json::Value, ProjectError> {
+    use serde_json::{json, Value};
+    let malformed =
+        || ProjectError::Invalid("v4 document is not an object with a tracks array".into());
+
+    let project = value.as_object_mut().ok_or_else(malformed)?;
+    project.insert("schemaVersion".into(), json!(5));
+    let tracks = project
+        .get_mut("tracks")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(malformed)?;
+    for track in tracks {
+        let track = track.as_object_mut().ok_or_else(malformed)?;
+        track.insert("input".into(), json!("in1"));
+        track.insert("monitor".into(), json!(false));
+    }
+    Ok(value)
 }
 
 /// v4 adds effect chains (ADR-0011): `masterEffects`, and `effects` per
@@ -527,7 +571,8 @@ fn is_hex_color(s: &str) -> bool {
 mod tests {
     use super::*;
 
-    const FIXTURE: &str = include_str!("../tests/fixtures/project-v4.json");
+    const FIXTURE: &str = include_str!("../tests/fixtures/project-v5.json");
+    const FIXTURE_V4: &str = include_str!("../tests/fixtures/project-v4.json");
     const FIXTURE_V3: &str = include_str!("../tests/fixtures/project-v3.json");
     const FIXTURE_V2: &str = include_str!("../tests/fixtures/project-v2.json");
     const FIXTURE_V1: &str = include_str!("../tests/fixtures/project-v1.json");
@@ -546,6 +591,9 @@ mod tests {
         assert_eq!(project.tracks[0].effects[1].effect_type, "parametric_eq");
         assert!(!project.tracks[0].effects[1].enabled);
         assert_eq!(project.master_effects.len(), 1);
+        assert_eq!(project.tracks[0].input, TrackInput::In2);
+        assert!(project.tracks[0].monitor);
+        assert_eq!(project.tracks[1].input, TrackInput::Stereo);
 
         let reserialized = serde_json::to_string(&project).unwrap();
         assert_eq!(load(&reserialized).unwrap(), project);
@@ -561,10 +609,10 @@ mod tests {
 
     #[test]
     fn rejects_newer_schema_version() {
-        let json = FIXTURE.replacen("\"schemaVersion\":4", "\"schemaVersion\":5", 1);
+        let json = FIXTURE.replacen("\"schemaVersion\":5", "\"schemaVersion\":6", 1);
         assert!(matches!(
             load(&json),
-            Err(ProjectError::UnsupportedVersion { found: 5 })
+            Err(ProjectError::UnsupportedVersion { found: 6 })
         ));
     }
 
@@ -620,6 +668,23 @@ mod tests {
         assert!(project.master_effects.is_empty());
         assert!(project.tracks.iter().all(|t| t.effects.is_empty()));
         assert_eq!(project.tracks[0].clips.len(), 1);
+    }
+
+    #[test]
+    fn migrates_v4_documents_to_input_one_unmonitored() {
+        let project = load(FIXTURE_V4).expect("v4 fixture migrates");
+        assert_eq!(project.schema_version, SCHEMA_VERSION);
+        assert!(project
+            .tracks
+            .iter()
+            .all(|t| t.input == TrackInput::In1 && !t.monitor));
+        assert_eq!(project.tracks[0].effects.len(), 2);
+    }
+
+    #[test]
+    fn rejects_unknown_track_inputs() {
+        let json = FIXTURE.replacen("\"input\":\"in2\"", "\"input\":\"in3\"", 1);
+        assert!(matches!(load(&json), Err(ProjectError::Malformed(_))));
     }
 
     #[test]

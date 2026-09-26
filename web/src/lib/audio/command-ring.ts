@@ -19,6 +19,7 @@ import {
   CommandTag,
   type CommandTagValue,
 } from './layout';
+import type { MonitorMode } from './transport';
 
 export interface Command {
   tag: CommandTagValue;
@@ -201,6 +202,21 @@ export class CommandRingProducer {
       tag: CommandTag.EFFECT_ENABLED,
       targetId: slot,
       value: enabled ? 1 : 0,
+      sampleOffset: 0,
+    });
+  }
+
+  /** `CMD_CAPTURE`: start (`true`) or stop writing input blocks to the capture ring (layout v4). */
+  setCapture(on: boolean): boolean {
+    return this.push({ tag: CommandTag.CAPTURE, targetId: 0, value: on ? 1 : 0, sampleOffset: 0 });
+  }
+
+  /** `CMD_TRACK_MONITOR`: mix the input into track `slot` — 0 off, 1 input 1, 2 input 2, 3 both. */
+  setTrackMonitor(slot: number, mode: MonitorMode): boolean {
+    return this.push({
+      tag: CommandTag.TRACK_MONITOR,
+      targetId: slot,
+      value: mode,
       sampleOffset: 0,
     });
   }

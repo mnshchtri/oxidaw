@@ -10,6 +10,8 @@ import {
   addTempoPoint,
   addTrack,
   importClip,
+  nextTakeName,
+  recordTakes,
   removeClip,
   removeMeterChange,
   removeTempoPoint,
@@ -153,6 +155,38 @@ describe('edits', () => {
     edit.revert(project);
     expect(project.assets).toEqual([]);
     expect(project.tracks[0].clips).toEqual([]);
+  });
+
+  it('recordTakes adds every take of a recording as one undo step', () => {
+    const project = projectWithTracks(2);
+    const [a, b] = project.tracks.map((t) => t.id);
+    const second = { ...asset, id: 'a0000000-0000-4000-8000-000000000002', name: 'Take 2' };
+    const edit = recordTakes([
+      { asset, trackId: a, clip },
+      {
+        asset: second,
+        trackId: b,
+        clip: { ...clip, id: 'c0000000-0000-4000-8000-000000000002', assetId: second.id },
+      },
+    ]);
+    expect(edit.label).toBe('Record 2 takes');
+    edit.apply(project);
+    expect(project.assets).toHaveLength(2);
+    expect(project.tracks.map((t) => t.clips.length)).toEqual([1, 1]);
+    expect(validateProject(project)).toBeNull();
+    edit.revert(project);
+    expect(project.assets).toEqual([]);
+    expect(project.tracks.every((t) => t.clips.length === 0)).toBe(true);
+    expect(setTrackField(project, a, 'input', 'stereo').label).toBe('Change track input');
+  });
+
+  it('nextTakeName numbers after the highest existing take of that track', () => {
+    const named = (...names: string[]) => ({ assets: names.map((name) => ({ ...asset, name })) });
+    expect(nextTakeName(named(), 'Guitar')).toBe('Guitar take 1');
+    expect(nextTakeName(named('Guitar take 1', 'Guitar take 4', 'Bass take 9'), 'Guitar')).toBe(
+      'Guitar take 5',
+    );
+    expect(nextTakeName(named('Guitar take x', 'Guitar take 2.5'), 'Guitar')).toBe('Guitar take 1');
   });
 
   it('removeClip keeps the asset and restores the clip on undo', () => {

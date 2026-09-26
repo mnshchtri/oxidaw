@@ -147,6 +147,12 @@ export async function loadEngine(options: LoadEngineOptions = {}): Promise<LoadE
   if (memory) {
     const node = new AudioWorkletNode(audioContext, PROCESSOR_NAME, {
       outputChannelCount: [2],
+      // The audio input (ADR-0012 §2): 'max' + 'discrete' deliver a mono
+      // interface as one channel, which the worklet duplicates, and a
+      // stereo one untouched rather than down/up-mixed.
+      numberOfInputs: 1,
+      channelCountMode: 'max',
+      channelInterpretation: 'discrete',
       processorOptions: { module, mode: 'sab', memory, sampleRate: audioContext.sampleRate },
     });
 

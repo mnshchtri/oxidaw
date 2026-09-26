@@ -170,10 +170,9 @@ pub extern "C" fn oxidaw_shm_len() -> u32 {
 }
 
 /// Returns the address of the interleaved `f32` input scratch buffer for
-/// [`oxidaw_process`]'s `ptr_in` argument. Unused at M1 (the sine
-/// oscillator has no audio input) but exported now so the ABI doesn't
-/// need to change shape when a later milestone (recording, sidechain)
-/// needs real input — see `docs/dsp/wasm-abi.md`'s "Deviations" section.
+/// [`oxidaw_process`]'s `ptr_in` argument. Exported since M1 so the ABI
+/// didn't change shape when recording (ADR-0012, layout v4) started
+/// reading it: the worklet copies the audio input here before each call.
 #[no_mangle]
 pub extern "C" fn oxidaw_audio_in_ptr() -> *mut f32 {
     AUDIO_IN.0.get().cast::<f32>()
@@ -263,8 +262,9 @@ pub unsafe extern "C" fn oxidaw_init(
 
 /// Renders one block of audio.
 ///
-/// `ptr_in` must be the value returned by [`oxidaw_audio_in_ptr`]
-/// (currently unread — see that function's docs); `ptr_out` must be the
+/// `ptr_in` must be the value returned by [`oxidaw_audio_in_ptr`], holding
+/// `num_frames` interleaved stereo input frames (zeros when there's no
+/// input), or null for no input; `ptr_out` must be the
 /// value returned by [`oxidaw_audio_out_ptr`]. `num_frames` is clamped to
 /// [`MAX_FRAMES_PER_BLOCK`] defensively; Web Audio always calls with
 /// exactly `128`.
@@ -276,13 +276,14 @@ pub unsafe extern "C" fn oxidaw_init(
 /// ADR-0001 step 3 describes, as defense in depth.
 ///
 /// # Safety
-/// `ptr_out` must be valid for `num_frames.min(MAX_FRAMES_PER_BLOCK) *
-/// NUM_CHANNELS` writes of `f32`; passing anything other than
+/// `ptr_in` (unless null) and `ptr_out` must be valid for
+/// `num_frames.min(MAX_FRAMES_PER_BLOCK) * NUM_CHANNELS` reads and writes
+/// of `f32` respectively; passing anything other than
 /// `oxidaw_audio_out_ptr()`'s own return value violates that. See
 /// [`oxidaw_init`]'s docs for why this is `unsafe` despite also being a
 /// `#[no_mangle] extern "C"` export.
 #[no_mangle]
-pub unsafe extern "C" fn oxidaw_process(_ptr_in: *const f32, ptr_out: *mut f32, num_frames: u32) {
+pub unsafe extern "C" fn oxidaw_process(ptr_in: *const f32, ptr_out: *mut f32, num_frames: u32) {
     // `Acquire`: pairs with `oxidaw_init`'s `Release` store — if we
     // observe `true` here, every write `oxidaw_init` made to `ENGINE`
     // and the control block is guaranteed visible to us before we touch
@@ -304,6 +305,13 @@ pub unsafe extern "C" fn oxidaw_process(_ptr_in: *const f32, ptr_out: *mut f32, 
     // above, so this slice never reads/writes past that allocation even
     // if the caller's `num_frames` argument was too large.
     let out: &mut [f32] = unsafe { core::slice::from_raw_parts_mut(ptr_out, len) };
+    let input: &[f32] = if ptr_in.is_null() {
+        &[]
+    } else {
+        // SAFETY: as for `out`, with `ptr_in` from `oxidaw_audio_in_ptr()`;
+        // JS writes it only between calls, never during one.
+        unsafe { core::slice::from_raw_parts(ptr_in, len) }
+    };
 
     // SAFETY: `READY == true` (checked above with `Acquire`) is exactly
     // the happens-before-established guarantee that `ENGINE` now holds
@@ -324,7 +332,7 @@ pub unsafe extern "C" fn oxidaw_process(_ptr_in: *const f32, ptr_out: *mut f32, 
     // one is always valid and needs no runtime check.
     let view = unsafe { ShmView::new(CONTROL_BLOCK.0.get().cast::<u8>()) };
 
-    engine.process_block(view, sample_memory(), out, num_frames);
+    engine.process_block_with_input(view, sample_memory(), input, out, num_frames);
 }
 
 /// The clip PCM lives in this module's own linear memory, in pages the main
@@ -475,8 +483,15 @@ mod tests {
                 MAX_FRAMES_PER_BLOCK,
             );
 
-            // oxidaw_audio_in_ptr is exported and non-null even though unused.
-            assert!(!oxidaw_audio_in_ptr().is_null());
+            // The input buffer reaches the engine: its peak shows up in
+            // the input meter.
+            let in_ptr = oxidaw_audio_in_ptr();
+            assert!(!in_ptr.is_null());
+            let input = core::slice::from_raw_parts_mut(in_ptr, AUDIO_BUFFER_LEN);
+            input.fill(0.0);
+            input[10] = 0.75;
+            oxidaw_process(in_ptr, out_ptr, MAX_FRAMES_PER_BLOCK);
+            assert_eq!(view.read_meter(shm::INPUT_METER_INDEX), [0.75, 0.0]);
         }
     }
 }

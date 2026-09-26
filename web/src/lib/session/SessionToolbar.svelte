@@ -4,11 +4,12 @@
   // and meter fields edit the entry in effect at the playhead, or the
   // selected marker (ADR-0010 §6).
   //
-  // Return to start (Home) and Play/Pause (Space); clicking the ruler
-  // seeks anywhere.
+  // Return to start (Home), Play/Pause (Space) and Record (R); clicking
+  // the ruler seeks anywhere.
   import Icon from '../ui/Icon.svelte';
   import NameInput from '../ui/NameInput.svelte';
   import { engineStore } from '../audio/engine-store.svelte';
+  import { recording } from '../audio/recording.svelte';
   import { renameProject, setTempo, setTimeSignature } from '../project/edits';
   import { TEMPO_RANGE_BPM, TIME_SIGNATURE_DENOMINATORS, type Project } from '../project/model';
   import { sessionStore } from '../project/session-store.svelte';
@@ -22,7 +23,14 @@
     playheadSec,
     mixerOpen = $bindable(),
     engineOpen = $bindable(),
-  }: { project: Project; playheadSec: number; mixerOpen: boolean; engineOpen: boolean } = $props();
+    inputOpen = $bindable(),
+  }: {
+    project: Project;
+    playheadSec: number;
+    mixerOpen: boolean;
+    engineOpen: boolean;
+    inputOpen: boolean;
+  } = $props();
 
   const history = $derived(sessionStore.history);
   const tempo = $derived(TempoMap.of(project));
@@ -57,11 +65,6 @@
     } else {
       input.value = String(meter.numerator);
     }
-  }
-
-  function togglePlay(): void {
-    if (engineStore.playing) engineStore.pauseSession();
-    else void engineStore.playSession();
   }
 </script>
 
@@ -121,13 +124,31 @@
       type="button"
       class="play"
       class:playing={engineStore.playing}
-      onclick={togglePlay}
-      disabled={engineStore.engineState === 'loading'}
+      onclick={() => recording.togglePlay()}
+      disabled={engineStore.engineState === 'loading' || recording.state === 'stopping'}
       aria-label={engineStore.playing ? 'Pause' : 'Play'}
       title="Play/Pause (Space)"
       data-testid="session-play-button"
     >
       <Icon name={engineStore.playing ? 'pause' : 'play'} size={16} />
+    </button>
+    <button
+      type="button"
+      class="record"
+      class:recording={recording.state === 'recording'}
+      onclick={() => recording.toggleRecord()}
+      disabled={recording.state === 'starting' ||
+        recording.state === 'stopping' ||
+        (recording.state === 'idle' && recording.blockedReason !== null)}
+      aria-label={recording.state === 'recording' ? 'Stop recording' : 'Record'}
+      aria-pressed={recording.state === 'recording'}
+      title={recording.state === 'idle' && recording.blockedReason
+        ? recording.blockedReason
+        : 'Record (R)'}
+      data-testid="record-button"
+      data-state={recording.state}
+    >
+      <span class="record-dot"></span>
     </button>
     <output class="timecode" data-testid="session-timecode">
       <span class="bars">{formatBarsBeats(playheadSec, tempo)}</span>
@@ -211,6 +232,16 @@
     >
       <Icon name="engine" size={14} /> Engine
     </button>
+    <button
+      type="button"
+      class="panel-toggle"
+      class:on={inputOpen}
+      aria-pressed={inputOpen}
+      onclick={() => (inputOpen = !inputOpen)}
+      data-testid="input-drawer-toggle"
+    >
+      <Icon name="mic" size={14} /> Input
+    </button>
   </div>
 </header>
 
@@ -263,6 +294,38 @@
   .play.playing {
     color: var(--dw-ok);
     border-color: var(--dw-ok);
+  }
+
+  .record {
+    display: inline-flex;
+    align-items: center;
+    padding: 0.4rem 0.7rem;
+  }
+
+  .record-dot {
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: var(--dw-danger);
+  }
+
+  .record:disabled .record-dot {
+    opacity: 0.4;
+  }
+
+  .record.recording {
+    border-color: var(--dw-danger);
+    background: color-mix(in srgb, var(--dw-danger) 25%, transparent);
+  }
+
+  .record.recording .record-dot {
+    animation: pulse 1s ease-in-out infinite alternate;
+  }
+
+  @keyframes pulse {
+    to {
+      opacity: 0.35;
+    }
   }
 
   .timecode {

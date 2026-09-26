@@ -1,11 +1,13 @@
-// Shared-memory layout v3 — TypeScript half of the Rust <-> TS ABI contract.
+// Shared-memory layout v4 — TypeScript half of the Rust <-> TS ABI contract.
 //
 // This file is the byte-exact mirror of docs/ARCHITECTURE.md §10
 // ("Shared-memory layout (ADR-0001 / ADR-0002)"): v1 was frozen at M1
 // (PR #2); v2 (docs/adr/0009-audio-tracks.md) only fills reserved fields and
 // appends regions after 0x4100, so the first 0x4100 bytes are unchanged; v3
 // (docs/adr/0011-effects.md) likewise fills the last reserved header word
-// and appends the effect and tempo tables after 0x15580. Every number below
+// and appends the effect and tempo tables after 0x15580; v4
+// (docs/adr/0012-audio-recording.md) appends the capture block after
+// 0x29680 and uses meters entry 65 for the input. Every number below
 // must match that table exactly — see
 // layout.test.ts, which asserts each one individually against the doc so a
 // drift is a loud test failure, not a silent runtime bug shared with the
@@ -23,7 +25,7 @@
 /** `"OXDW"`, little-endian u32. */
 export const OXIDAW_SHM_MAGIC = 0x5744584f;
 
-export const OXIDAW_LAYOUT_VERSION = 3;
+export const OXIDAW_LAYOUT_VERSION = 4;
 
 /** Power-of-two command ring capacity (slots). Required for the `index & (capacity - 1)` mask trick in §10.4. */
 export const OXIDAW_COMMAND_CAPACITY = 1024;
@@ -50,8 +52,8 @@ export const OXIDAW_MAX_EFFECT_PARAMS = 16;
 /** Segments per tempo table (v3). */
 export const OXIDAW_MAX_TEMPO_SEGMENTS = 1024;
 
-/** Total size of the control block (v2's 0x15580 plus v3's two effect tables and two tempo tables). */
-export const OXIDAW_SHM_BYTES = 0x29680; // 169600
+/** Total size of the control block (v3's 0x29680 plus v4's capture block). */
+export const OXIDAW_SHM_BYTES = 0x29740; // 169792
 
 /**
  * Render quantum (frames per `process()` call). Fixed by the Web Audio API's
@@ -144,7 +146,11 @@ export const CommandTag = {
   EFFECT_PARAM: 258,
   /** v3: `target_id` = instance slot, `value` = 0 (bypass) or 1 (enabled). */
   EFFECT_ENABLED: 259,
-  // 260-1023 reserved: graph/effect commands.
+  /** v4: `value` ≠ 0 starts writing capture records, 0 stops. */
+  CAPTURE: 260,
+  /** v4: `target_id` = track slot, `value` = 0 off, 1 input 1, 2 input 2, 3 both as stereo. */
+  TRACK_MONITOR: 261,
+  // 262-1023 reserved: graph/effect commands.
 } as const;
 export type CommandTagValue = (typeof CommandTag)[keyof typeof CommandTag];
 
@@ -191,9 +197,14 @@ export const TELEMETRY_READ_MAX_RETRIES = 4;
 // v2 regions (ADR-0009) — all written/read with plain or Relaxed accesses
 // ---------------------------------------------------------------------------
 
-/** `(1 + MAX_TRACKS)` `{peak_l, peak_r}` f32 pairs: entry 0 = master, entry `1 + slot` = track. Written by the engine. */
+/**
+ * `{peak_l, peak_r}` f32 pairs: entry 0 = master, entry `1 + slot` = track,
+ * and (v4) entry `INPUT_METER_INDEX` = the audio input. Written by the engine.
+ */
 export const METERS_OFFSET = 0x4100;
 export const METER_ENTRY_SIZE = 8;
+/** v4: the meters entry holding the input's peaks, before any monitoring. */
+export const INPUT_METER_INDEX = 1 + 64;
 
 /** `MAX_BUFFERS` × 16 B `{byte_offset, frames, channels, reserved}` u32s. Written by the main thread. */
 export const BUFFER_TABLE_OFFSET = 0x4500;
@@ -264,6 +275,36 @@ export function tempoTableOffset(table: number): number {
 }
 
 // ---------------------------------------------------------------------------
+// v4 capture block (ADR-0012 §3) — three cache lines, one writer each
+// ---------------------------------------------------------------------------
+
+export const CAPTURE_OFFSET = 0x29680;
+export const CAPTURE_SIZE = 0xc0;
+
+/** Byte offsets from `CAPTURE_OFFSET`. */
+export const CAPTURE_FIELD_OFFSET = {
+  /** Engine: records committed, free-running u32 (Release). */
+  WRITE_INDEX: 0x00,
+  /** Engine: records dropped because the ring was full. */
+  DROPPED: 0x04,
+  /** Recorder Worker: records consumed, free-running u32 (Release). */
+  READ_INDEX: 0x40,
+  /** Main thread: the ring's byte offset in linear memory; 0 = no ring. */
+  RING_BYTE_OFFSET: 0x80,
+  /** Main thread: the ring's length in records. */
+  RING_CAPACITY: 0x84,
+} as const;
+
+/** Frames per capture record: one render quantum at most. */
+export const CAPTURE_RECORD_FRAMES = 128;
+/** `{timeline_frame, frames, 0, 0}` u32s before the PCM. */
+export const CAPTURE_RECORD_HEADER_BYTES = 16;
+/** Header plus `CAPTURE_RECORD_FRAMES` interleaved stereo f32 frames. */
+export const CAPTURE_RECORD_BYTES = CAPTURE_RECORD_HEADER_BYTES + CAPTURE_RECORD_FRAMES * 2 * 4;
+/** `timeline_frame` of a record captured while the transport was stopped. */
+export const CAPTURE_STOPPED = 0xffff_ffff;
+
+// ---------------------------------------------------------------------------
 // Derived sanity checks (also exercised individually in layout.test.ts)
 // ---------------------------------------------------------------------------
 
@@ -288,6 +329,7 @@ export function assertLayoutIsSelfConsistent(): void {
     ],
     ['effect tables', EFFECT_TABLE_OFFSET, 2 * EFFECT_TABLE_SIZE],
     ['tempo tables', TEMPO_TABLE_OFFSET, 2 * TEMPO_TABLE_SIZE],
+    ['capture block', CAPTURE_OFFSET, CAPTURE_SIZE],
   ];
   let totalBytes = TELEMETRY_OFFSET + telemetryBlockSize;
   for (const [name, offset, size] of regions) {
@@ -308,7 +350,10 @@ export function assertLayoutIsSelfConsistent(): void {
   if (TEMPO_TABLE_SIZE !== TEMPO_HEADER_SIZE + OXIDAW_MAX_TEMPO_SEGMENTS * TEMPO_SEGMENT_SIZE) {
     throw new Error('layout.ts is internally inconsistent: tempo table size');
   }
-  if ((1 + OXIDAW_MAX_TRACKS) * METER_ENTRY_SIZE > 0x400) {
+  if (
+    INPUT_METER_INDEX !== 1 + OXIDAW_MAX_TRACKS ||
+    (1 + INPUT_METER_INDEX) * METER_ENTRY_SIZE > 0x400
+  ) {
     throw new Error('layout.ts is internally inconsistent: meters overflow their region');
   }
   if (totalBytes !== OXIDAW_SHM_BYTES) {

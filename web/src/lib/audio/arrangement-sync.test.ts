@@ -40,6 +40,11 @@ function fakeEngine() {
       log.push(`fx ${slot} ${enabled ? 'on' : 'off'}`);
       return true;
     },
+    setTrackMonitor: (slot, mode) => {
+      if (ring.full) return false;
+      log.push(`monitor ${slot} ${mode}`);
+      return true;
+    },
   };
   const u32 = new Uint32Array(block);
   const f32 = new Float32Array(block);
@@ -326,6 +331,72 @@ describe('ArrangementSync effects and tempo (ADR-0011)', () => {
     const status = new ArrangementSync(bankWith(0)).sync(p, engine.target, 0, () => undefined);
     expect(status.effectsDropped).toBe(33 * 8 - 256);
     expect(engine.effects(1)).toHaveLength(256);
+  });
+});
+
+describe('ArrangementSync monitoring', () => {
+  const monitors = (log: string[]) => log.filter((l) => l.startsWith('monitor'));
+
+  it('sends monitor modes on change only, and switches off a deleted track’s slot', () => {
+    const p = project();
+    const engine = fakeEngine();
+    const sync = new ArrangementSync(bankWith(2));
+    const armed = new Set([p.tracks[2].id]);
+    const monitorOf = (t: { id: string }) => (armed.has(t.id) ? 3 : 0);
+    sync.sync(p, engine.target, 0, (id) => buffers[id], monitorOf);
+    expect(monitors(engine.log)).toEqual(['monitor 1 3']);
+
+    sync.sync(p, engine.target, 1, (id) => buffers[id], monitorOf);
+    expect(monitors(engine.log)).toEqual(['monitor 1 3']);
+
+    p.tracks.splice(2, 1);
+    sync.sync(p, engine.target, 1, (id) => buffers[id], monitorOf);
+    expect(monitors(engine.log)).toEqual(['monitor 1 3', 'monitor 1 0']);
+  });
+
+  it('retries a monitor command the full ring dropped', () => {
+    const p = project();
+    const engine = fakeEngine();
+    const sync = new ArrangementSync(bankWith(2));
+    engine.ring.full = true;
+    sync.sync(
+      p,
+      engine.target,
+      0,
+      (id) => buffers[id],
+      () => 1,
+    );
+    expect(monitors(engine.log)).toEqual([]);
+    engine.ring.full = false;
+    sync.sync(
+      p,
+      engine.target,
+      0,
+      (id) => buffers[id],
+      () => 1,
+    );
+    expect(monitors(engine.log)).toEqual(['monitor 0 1', 'monitor 1 1']);
+  });
+
+  it('resends monitoring to a new engine', () => {
+    const p = project();
+    const sync = new ArrangementSync(bankWith(2));
+    sync.sync(
+      p,
+      fakeEngine().target,
+      0,
+      (id) => buffers[id],
+      () => 2,
+    );
+    const second = fakeEngine();
+    sync.sync(
+      p,
+      second.target,
+      0,
+      (id) => buffers[id],
+      () => 2,
+    );
+    expect(monitors(second.log)).toEqual(['monitor 0 2', 'monitor 1 2']);
   });
 });
 

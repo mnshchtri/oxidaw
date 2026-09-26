@@ -75,6 +75,50 @@ export function importClip(asset: Asset, trackId: string, clip: Clip): Edit {
   };
 }
 
+/** One recorded take: its new asset and the clip that places it. */
+export interface Take {
+  asset: Asset;
+  trackId: string;
+  clip: Clip;
+}
+
+/**
+ * Adds the takes of one recording — a clip and an asset per armed track —
+ * in one undo step (ADR-0012 §4). Like an import, undo leaves the files in
+ * OPFS until the next session open cleans them up.
+ */
+export function recordTakes(takes: Take[]): Edit {
+  return {
+    label: takes.length === 1 ? `Record ${takes[0].asset.name}` : `Record ${takes.length} takes`,
+    apply: (p) => {
+      for (const { asset, trackId, clip } of takes) {
+        p.assets.push({ ...asset });
+        trackById(p, trackId).clips.push({ ...clip });
+      }
+    },
+    revert: (p) => {
+      const assets = new Set(takes.map((t) => t.asset.id));
+      for (const { trackId, clip } of takes) {
+        const track = trackById(p, trackId);
+        track.clips = track.clips.filter((c) => c.id !== clip.id);
+      }
+      p.assets = p.assets.filter((a) => !assets.has(a.id));
+    },
+  };
+}
+
+/** "Guitar take 3": one more than the highest take number already in the project. */
+export function nextTakeName(project: Pick<Project, 'assets'>, trackName: string): string {
+  const prefix = `${trackName} take `;
+  let highest = 0;
+  for (const asset of project.assets) {
+    if (!asset.name.startsWith(prefix)) continue;
+    const n = Number(asset.name.slice(prefix.length));
+    if (Number.isInteger(n) && n > highest) highest = n;
+  }
+  return `${prefix}${highest + 1}`;
+}
+
 /** Deletes a clip. Its asset stays in the project, so undo can bring the clip back. */
 export function removeClip(project: Project, trackId: string, clipId: string): Edit {
   const track = trackById(project, trackId);
@@ -103,6 +147,8 @@ const TRACK_FIELD_LABELS: Record<EditableTrackField, string> = {
   pan: 'Change pan',
   muted: 'Toggle mute',
   soloed: 'Toggle solo',
+  input: 'Change track input',
+  monitor: 'Toggle input monitoring',
 };
 
 // `K extends EditableTrackField` plus `Track[K]` ties the value's type to

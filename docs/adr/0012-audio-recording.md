@@ -56,7 +56,7 @@ What the platform gives us, and what gets in the way:
 ### 2. Engine: input, monitoring, capture
 
 - **Graph:** `MediaStreamAudioSourceNode → engine AudioWorkletNode (numberOfInputs: 1, 2 channels)`. The worklet copies `inputs[0]` into the engine's input buffer (a mono input is duplicated to both channels; no input gives silence).
-- **Input meter:** peak per input channel, with the same ballistics as the track meters, in a new meters entry.
+- **Input meter:** peak per input channel, with the same ballistics as the track meters, in a new meters entry (65, after the 64 track slots — the meters region had room, so the capture block doesn't carry it; see Amendments).
 - **Monitoring:** a track's *monitor input* setting (off, input 1, input 2, inputs 1+2) mixes that input into the track's bus **before its insert chain**. Monitored guitar therefore goes through the track's EQ and effects, then gain and pan, like a clip. The default is **off**, and the UI recommends the interface's Direct Monitor.
 - **Capture:** while capture is on, the engine appends every input block (both channels, interleaved `f32`) to the capture ring, preceded by the timeline frame of the block's first sample when the transport is playing, or a "stopped" marker. The engine doesn't know about tracks or takes; it just captures what comes in with timestamps. Main-thread code does the rest.
 - **Overflow:** if the ring is full, the block is dropped and counted in the ring's `dropped` counter. It's never blocked on. The Worker reports a gap, and the take is marked as having a dropout.
@@ -65,7 +65,7 @@ What the platform gives us, and what gets in the way:
 
 `OXIDAW_LAYOUT_VERSION = 4`, a strict extension of v3. The exact offsets are frozen in ARCHITECTURE §10 when the code lands.
 
-- **Capture control block,** at a fixed offset right after the tempo tables (the header's 64 bytes are all in use since v3, so it gets no header field, like the telemetry block). Three cache lines: engine-written `{ write_index u32, dropped u32, input_peak_l f32, input_peak_r f32 }`, Worker-written `{ read_index u32 }`, and main-written `{ ring_byte_offset u32, ring_capacity u32 }`.
+- **Capture control block,** at a fixed offset right after the tempo tables (the header's 64 bytes are all in use since v3, so it gets no header field, like the telemetry block). Three cache lines: engine-written `{ write_index u32, dropped u32 }`, Worker-written `{ read_index u32 }`, and main-written `{ ring_byte_offset u32, ring_capacity u32 }`.
 - **The ring** lives in grown linear memory, like the effect arena. It holds `ring_capacity` fixed-size **records**, one per rendered chunk: a 16-byte header `{ timeline_frame u32 (0xFFFFFFFF = transport stopped), frames u32, reserved ×2 }` and then 128 interleaved stereo `f32` frames (1040 bytes). The main thread sizes it for ~4 s (≈1500 records at 48 kHz, 1.5 MB) and publishes offset and capacity before sending `CMD_CAPTURE`. The indices are free-running `u32` record counters: the engine writes a record and then stores `write_index` with `Release`, and the ring is full when `write_index − read_index = ring_capacity`. Recording per chunk rather than per block keeps each record's timestamp exact even when a command splits a block.
 - **Commands:**
   - `260 CMD_CAPTURE`: `value` 1 = capture on, 0 = off.
@@ -73,7 +73,7 @@ What the platform gives us, and what gets in the way:
 
 ### 4. Recorder Worker and takes
 
-- The Worker receives the shared memory and the project's OPFS directory. While capture is on it drains the ring every ~20 ms, using `Atomics.wait` on `write_index` with a timeout.
+- The Worker receives the shared memory and the project's OPFS directory. While capture is on it drains the ring every ~20 ms on a timer (see Amendments).
 - **Pre-roll:** captured audio while the transport is stopped is discarded. So is audio before the record start point.
 - **Per armed track:** the Worker writes the channels that track records (input 1, input 2, or both) to its own file, `projects/<projectId>/audio/<assetId>`, as a 32-bit float WAV. The header is written first and its sizes patched on stop. Two armed tracks on inputs 1 and 2 record two mono takes from the same stream.
 - **On stop:** the Worker closes the files and returns, per take, the timeline frame of its first sample, its length and whether a dropout happened. The main thread then:
@@ -141,6 +141,15 @@ The target is every current browser that has what the engine already needs (cros
 - MIDI recording (M7).
 - Amp simulation (a later effect; monitoring through the insert chain is what makes it possible).
 - Uploading takes to the backend (M5).
+
+## Amendments during R1 (2026-09-26)
+
+- **Input meter in the meters region.** §3 first put `input_peak_l/r` in the capture block's engine line. The meters region (`0x400` bytes) had room for a 66th entry, so the input meter is entry `1 + MAX_TRACKS` and is read with the other meters; the capture block's engine line is just `{ write_index, dropped }`.
+- **Timer drain, not `Atomics.wait`.** A Worker blocked in `Atomics.wait` can't receive its `stop` message until the wait times out, and waiting in short slices is a timer by another name. The Worker drains on a 20 ms `setInterval`; the ring holds ~4 s, 200× that.
+- **Monitoring only while armed.** `Track.monitor` is saved, but the engine hears a track's input only while the track is armed and the input is open. Otherwise reopening a project with monitoring on would need the input, which a session must never open by itself (§1, §5).
+- **Takes are decoded before they're added.** §4 adds the clip and then loads the asset. R1 decodes first and adds all takes that decoded in one undo step, so a take that fails to load never leaves a broken clip. A take whose compensated start falls before the timeline's start keeps its start at 0 and trims the early frames through `offsetFrames`.
+- **The Input drawer is part of the session,** next to Mixer and Engine, not a separate settings page (there is none yet). It holds the device picker, input meter, the latency parts (and which were reported), the manual offset, the voice-processing warning, the Firefox bridge note and the Direct Monitor tip.
+- **Track rows are 84 px** (were 76) to fit the input selector, monitor toggle and meter under the mute/solo row.
 
 ## Consequences
 

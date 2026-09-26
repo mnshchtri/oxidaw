@@ -4,6 +4,7 @@
   // through Svelte state: 60 updates a second of nothing but pixels.
   // The engine already applies the ballistics (peak hold, 20 dB/s fall —
   // ADR-0009 §3), so this only draws what it reads.
+  import { INPUT_METER_INDEX } from '../audio/layout';
   import { sessionAudio } from '../audio/session-audio.svelte';
 
   let {
@@ -11,8 +12,8 @@
     orientation = 'vertical',
     label,
   }: {
-    /** The track to show, or `null` for master. */
-    trackId: string | null;
+    /** The track to show, `null` for master, or `'input'` for the audio input (before any track). */
+    trackId: string | null | 'input';
     orientation?: 'vertical' | 'horizontal';
     label: string;
   } = $props();
@@ -39,11 +40,16 @@
     let handle = requestAnimationFrame(function frame() {
       // Looked up every frame: a track gets its engine slot only once the
       // engine runs, and the slot map isn't reactive state.
-      const slot = id === null ? -1 : sessionAudio.slotOf(id);
+      // Entry 0 is master, entry 1 + slot a track, then the input's.
+      let entry: number | undefined;
+      if (id === null) entry = 0;
+      else if (id === 'input') entry = INPUT_METER_INDEX;
+      else {
+        const slot = sessionAudio.slotOf(id);
+        entry = slot === undefined ? undefined : 1 + slot;
+      }
       for (const ch of [0, 1]) {
-        // Entry 0 is master, entry 1 + slot a track.
-        const db =
-          slot === undefined ? FLOOR_DB : toDb(sessionAudio.meters[(1 + slot) * 2 + ch] ?? 0);
+        const db = entry === undefined ? FLOOR_DB : toDb(sessionAudio.meters[entry * 2 + ch] ?? 0);
         shown[ch] = Math.max(db, FLOOR_DB);
       }
       draw(ctx, shown);

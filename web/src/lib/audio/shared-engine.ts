@@ -1,6 +1,7 @@
-// SharedEngineView — main-thread access to the regions layout v2 and v3 add
-// (ADR-0009, ADR-0011): the buffer, arrangement, effect and tempo tables it
-// writes, and the meters the engine writes. Only exists on the SharedArrayBuffer path; the MessagePort
+// SharedEngineView — main-thread access to the regions layout v2–v4 add
+// (ADR-0009, ADR-0011, ADR-0012): the buffer, arrangement, effect and tempo
+// tables it writes, the capture ring's placement, and the meters the engine
+// writes. Only exists on the SharedArrayBuffer path; the MessagePort
 // fallback has no shared memory and so no clip playback.
 //
 // Ordering: every write here is a plain store. They become visible to the
@@ -20,6 +21,9 @@ import {
   TEMPO_HEADER_SIZE,
   TEMPO_SEGMENT_SIZE,
   arrangementTableOffset,
+  CAPTURE_FIELD_OFFSET,
+  CAPTURE_OFFSET,
+  INPUT_METER_INDEX,
   ARRANGEMENT_HEADER_SIZE,
   BUFFER_ENTRY_SIZE,
   BUFFER_TABLE_OFFSET,
@@ -28,7 +32,6 @@ import {
   METERS_OFFSET,
   OXIDAW_MAX_BUFFERS,
   OXIDAW_MAX_CLIPS,
-  OXIDAW_MAX_TRACKS,
 } from './layout';
 
 export interface BufferEntry {
@@ -67,8 +70,10 @@ export interface TempoEntry {
   secondsPerBeat: number;
 }
 
-/** Floats `readMeters` fills: `{peak_l, peak_r}` for master, then each track slot. */
-export const METER_FLOATS = (1 + OXIDAW_MAX_TRACKS) * 2;
+/** Floats `readMeters` fills: `{peak_l, peak_r}` for master, then each track slot, then the input. */
+export const METER_FLOATS = (1 + INPUT_METER_INDEX) * 2;
+/** Where the input's `{peak_l, peak_r}` sit in `readMeters`' output. */
+export const INPUT_METER_FLOAT = INPUT_METER_INDEX * 2;
 
 export class SharedEngineView {
   private readonly u32: Uint32Array;
@@ -80,7 +85,11 @@ export class SharedEngineView {
    * SharedArrayBuffer is never detached), and the control block sits in the
    * engine's static data, below any grown pages, so these are built once.
    */
-  constructor(controlBlock: SharedArrayBuffer | ArrayBuffer, byteOffset = 0) {
+  constructor(
+    controlBlock: SharedArrayBuffer | ArrayBuffer,
+    /** The control block's address in the engine's memory (`oxidaw_shm_ptr()`). */
+    readonly byteOffset = 0,
+  ) {
     this.u32 = new Uint32Array(controlBlock, byteOffset);
     this.f32 = new Float32Array(controlBlock, byteOffset);
   }
@@ -144,6 +153,17 @@ export class SharedEngineView {
       this.f32[word + 1] = segment.secondsPerBeat;
     });
     this.u32[base / 4] = segments.length;
+  }
+
+  /**
+   * Places the capture ring (ADR-0012 §3): `capacity` records at
+   * `byteOffset` in linear memory. Set before the first `CMD_CAPTURE`,
+   * whose publish makes it visible to the engine.
+   */
+  setCaptureRing(byteOffset: number, capacity: number): void {
+    const word = (CAPTURE_OFFSET + CAPTURE_FIELD_OFFSET.RING_BYTE_OFFSET) / 4;
+    this.u32[word] = byteOffset;
+    this.u32[word + 1] = capacity;
   }
 
   /** Copies the meters into `out` (length ≥ `METER_FLOATS`). Values may tear between tracks, which is fine for a meter. */

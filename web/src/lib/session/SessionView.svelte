@@ -5,7 +5,9 @@
   // engine diagnostics drawer.
   import { untrack } from 'svelte';
   import AudioPanel from '../audio/AudioPanel.svelte';
+  import InputPanel from '../audio/InputPanel.svelte';
   import { engineStore } from '../audio/engine-store.svelte';
+  import { recording } from '../audio/recording.svelte';
   import { sessionAudio } from '../audio/session-audio.svelte';
   import { sessionStore } from '../project/session-store.svelte';
   import { hubHref } from '../router.svelte';
@@ -23,6 +25,7 @@
 
   let mixerOpen = $state(true);
   let engineOpen = $state(false);
+  let inputOpen = $state(false);
 
   $effect(() => {
     void sessionStore.open(projectId);
@@ -46,6 +49,7 @@
       if (sessionStore.project) sessionAudio.open(sessionStore.project);
     });
     return () => {
+      recording.abort();
       sessionAudio.close();
       selection.current = null;
       rack.target = null;
@@ -111,8 +115,10 @@
         return;
       }
       event.preventDefault();
-      if (engineStore.playing) engineStore.pauseSession();
-      else void engineStore.playSession();
+      recording.togglePlay();
+    } else if (key === 'r' && !mod && !event.altKey && !event.repeat) {
+      event.preventDefault();
+      recording.toggleRecord();
     }
   }
 </script>
@@ -125,7 +131,13 @@
 
 {#if sessionStore.status === 'ready' && sessionStore.project}
   <div class="session" data-testid="session-view">
-    <SessionToolbar project={sessionStore.project} {playheadSec} bind:mixerOpen bind:engineOpen />
+    <SessionToolbar
+      project={sessionStore.project}
+      {playheadSec}
+      bind:mixerOpen
+      bind:engineOpen
+      bind:inputOpen
+    />
     {#if !sessionAudio.canPlay}
       <p class="notice" data-testid="playback-unavailable">
         Clips can't play in this browser session: clip playback needs cross-origin isolation
@@ -141,6 +153,12 @@
       <p class="notice error" role="alert" data-testid="import-error">
         {sessionAudio.importError}
         <button type="button" onclick={() => (sessionAudio.importError = null)}>Dismiss</button>
+      </p>
+    {/if}
+    {#if recording.error}
+      <p class="notice error" role="alert" data-testid="recording-error">
+        {recording.error}
+        <button type="button" onclick={() => (recording.error = null)}>Dismiss</button>
       </p>
     {/if}
     {#if sessionAudio.syncStatus.tracksWithoutSlot > 0 || sessionAudio.syncStatus.clipsDropped > 0}
@@ -159,6 +177,11 @@
     {/if}
     {#if mixerOpen}
       <Mixer project={sessionStore.project} />
+    {/if}
+    {#if inputOpen}
+      <div class="engine-drawer">
+        <InputPanel />
+      </div>
     {/if}
     {#if engineOpen}
       <div class="engine-drawer">

@@ -31,6 +31,13 @@
 //     (~every 8 blocks ≈ 23ms at 128 frames/48kHz — ADR-0002's "~20-30ms
 //     cadence via postMessage, not per-block").
 //
+// Audio input (ADR-0012 §2, 'sab' mode only): `inputs[0]` — the audio
+// interface, when one is connected — is copied into the engine's input
+// buffer every block: a mono input is duplicated to both channels, and no
+// input is silence. On Firefox, when the device runs at another rate, the
+// input arrives through the bridge ring instead (see input-bridge-ring.ts),
+// attached with a `{ type: 'input-bridge' }` port message.
+//
 // Real-time safety (ADR-0001): `process()` never `await`s anything, never
 // allocates unboundedly (the two `Float32Array` views over wasm memory are
 // created once in the constructor, not per block), and does no logging on
@@ -42,6 +49,7 @@
 // automatically — no explicit reference needed.
 
 import { CommandRingProducer } from '../command-ring';
+import { BridgeReader } from '../input-bridge-ring';
 import { OXIDAW_MAX_CHANNELS, OXIDAW_RENDER_QUANTUM, type CommandTagValue } from '../layout';
 import { TelemetryReader, type TelemetrySnapshot } from '../telemetry';
 
@@ -78,6 +86,8 @@ const OUTPUT_SCRATCH_MAX_FRAMES = 4096;
 interface RealEngineAudioBuffers {
   inPtr: number;
   outPtr: number;
+  /** One interleaved view over the in-buffer, `RENDER_QUANTUM * MAX_CHANNELS` floats. */
+  interleavedIn: Float32Array;
   /** One interleaved view over the out-buffer, `RENDER_QUANTUM * MAX_CHANNELS` floats. */
   interleavedOut: Float32Array;
 }
@@ -117,6 +127,22 @@ interface RelayedCommand {
   sampleOffset: number;
 }
 
+/** Attaches (`buffer` set) or detaches (`null`) the Firefox input bridge. */
+interface InputBridgeMessage {
+  type: 'input-bridge';
+  buffer: SharedArrayBuffer | null;
+  /** The input context's rate, which the bridge resamples from. */
+  sampleRate: number;
+}
+
+function isInputBridgeMessage(data: unknown): data is InputBridgeMessage {
+  return (
+    typeof data === 'object' &&
+    data !== null &&
+    (data as { type?: unknown }).type === 'input-bridge'
+  );
+}
+
 function isCommandsMessage(
   data: unknown,
 ): data is { type: 'commands'; commands: RelayedCommand[] } {
@@ -141,6 +167,7 @@ class OxidawProcessor extends AudioWorkletProcessor {
   // sab (real engine) mode only — interleaved scratch buffers at the
   // engine's own compiler-chosen addresses (Bug 1 fix).
   private realAudio: RealEngineAudioBuffers | null = null;
+  private bridge: BridgeReader | null = null;
 
   // message-port mode only:
   private readonly mode: TransportMode;
@@ -192,6 +219,11 @@ class OxidawProcessor extends AudioWorkletProcessor {
       this.realAudio = {
         inPtr,
         outPtr,
+        interleavedIn: new Float32Array(
+          this.memoryBuffer,
+          inPtr,
+          OXIDAW_RENDER_QUANTUM * OXIDAW_MAX_CHANNELS,
+        ),
         interleavedOut: new Float32Array(
           this.memoryBuffer,
           outPtr,
@@ -225,6 +257,11 @@ class OxidawProcessor extends AudioWorkletProcessor {
   }
 
   private handleMessage(data: unknown): void {
+    if (isInputBridgeMessage(data)) {
+      // Built here, on the message, so process() never allocates.
+      this.bridge = data.buffer ? new BridgeReader(data.buffer, data.sampleRate, sampleRate) : null;
+      return;
+    }
     if (this.mode !== 'message-port' || !isCommandsMessage(data) || !this.commandRelay) return;
     for (const command of data.commands) {
       // Relayed as-is (already clamped by MessagePortTransport's
@@ -252,7 +289,26 @@ class OxidawProcessor extends AudioWorkletProcessor {
     this.port.postMessage({ type: 'telemetry', ...snapshot });
   }
 
-  process(_inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
+  /** Interleaves the audio input into the engine's input buffer. */
+  private copyInput(input: Float32Array[] | undefined, numFrames: number): void {
+    const dst = this.realAudio!.interleavedIn;
+    if (this.bridge) {
+      this.bridge.read(dst, numFrames);
+      return;
+    }
+    if (!input || input.length === 0) {
+      dst.fill(0, 0, numFrames * OXIDAW_MAX_CHANNELS);
+      return;
+    }
+    const left = input[0];
+    const right = input.length > 1 ? input[1] : left; // mono: both sides
+    for (let frame = 0; frame < numFrames; frame++) {
+      dst[frame * 2] = left[frame];
+      dst[frame * 2 + 1] = right[frame];
+    }
+  }
+
+  process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
     const output = outputs[0];
     if (!this.ready || !this.exports) {
       // Silence until instantiation + oxidaw_init complete (ADR-0001: no
@@ -267,6 +323,7 @@ class OxidawProcessor extends AudioWorkletProcessor {
       // sab mode, real engine — Bug 1 fix: pass the engine's own
       // in/out pointers (not a fixed offset), and de-interleave its
       // interleaved output into Web Audio's planar channel arrays.
+      this.copyInput(inputs[0], numFrames);
       this.exports.oxidaw_process(this.realAudio.inPtr, this.realAudio.outPtr, numFrames);
       const interleaved = this.realAudio.interleavedOut;
       for (let ch = 0; ch < output.length; ch++) {

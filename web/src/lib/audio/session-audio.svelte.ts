@@ -3,15 +3,23 @@
 // arrangement in step with the project, and reads the meters. One
 // module-level instance beside sessionStore and engineStore.
 //
+// Recording (ADR-0012) hooks in here too: the capture ring lives in this
+// session's memory, monitoring follows the armed tracks, and finished takes
+// load like imports.
+//
 // Lifecycle: `open()` when a project is ready, `close()` when the session
 // view goes away. `open()` hands the engine store this session's memory
 // and sample rate, so the engine started by the first Play already holds
 // the decoded audio and runs at the project rate.
 
-import { importClip } from '../project/edits';
-import type { Asset, Project } from '../project/model';
+import { SvelteSet } from 'svelte/reactivity';
+import { importClip, recordTakes, type Take } from '../project/edits';
+import type { Asset, Project, Track, TrackInput } from '../project/model';
 import { sessionStore } from '../project/session-store.svelte';
+import { armedTracks } from './armed.svelte';
 import { ArrangementSync, type ArrangementTarget, type SyncStatus } from './arrangement-sync';
+import { audioInput } from './audio-input.svelte';
+import { allocateCaptureRing, type CaptureRingPlacement } from './capture-ring';
 import { DecodeClient } from './decode-client';
 import { extensionOf } from './decode-protocol';
 import type { DecodedAudio } from './decoder';
@@ -19,11 +27,34 @@ import { createEngineMemory } from './engine-loader';
 import { engineStore } from './engine-store.svelte';
 import { opfsAvailable } from './opfs';
 import { SampleBank } from './sample-bank';
+import { TempoMap } from '../project/tempo';
 import { METER_FLOATS } from './shared-engine';
-import type { TransportChannel } from './transport';
+import type { MonitorMode, TransportChannel } from './transport';
 
 export type AssetState =
   { status: 'loading' } | { status: 'ready' } | { status: 'error'; message: string };
+
+const MONITOR_MODES: Record<TrackInput, MonitorMode> = { in1: 1, in2: 2, stereo: 3 };
+
+/** A finished take, placed on the timeline: what `addRecordedTakes` turns into a clip. */
+export interface RecordedTake {
+  assetId: string;
+  trackId: string;
+  name: string;
+  channels: 1 | 2;
+  sizeBytes: number;
+  /** Timeline frame of the first sample after latency compensation; may be negative. */
+  startFrame: number;
+  dropout: boolean;
+}
+
+/** What the recorder Worker needs to find the capture ring. */
+export interface RecordingTarget {
+  memory: WebAssembly.Memory;
+  shmPtr: number;
+  projectId: string;
+  sampleRate: number;
+}
 
 const NO_SYNC_PROBLEMS: SyncStatus = { tracksWithoutSlot: 0, clipsDropped: 0, effectsDropped: 0 };
 
@@ -48,6 +79,13 @@ class SessionAudio {
    * making 130 floats reactive at 60 Hz would re-render for nothing.
    */
   readonly meters = new Float32Array(METER_FLOATS);
+  /** Assets recorded with a dropout this session, for a warning on their clips. */
+  readonly dropouts = new SvelteSet<string>();
+
+  private memory: WebAssembly.Memory | null = null;
+  private captureRing: CaptureRingPlacement | null = null;
+  /** The transport whose control block has the capture ring written in. */
+  private ringPlacedIn: TransportChannel | null = null;
 
   private project: Project | null = null;
   private client: DecodeClient | null = null;
@@ -60,6 +98,10 @@ class SessionAudio {
     this.close();
     this.project = project;
     const memory = createEngineMemory();
+    this.memory = memory;
+    // Allocated up front so it sits below clip audio and a full sample
+    // memory can't stop a recording.
+    this.captureRing = memory ? allocateCaptureRing(memory, project.sampleRate) : null;
     this.bank = new SampleBank(memory);
     this.sync = new ArrangementSync(this.bank);
     this.canPlay = this.bank.canPlay;
@@ -92,7 +134,12 @@ class SessionAudio {
     this.project = null;
     this.bank = null;
     this.sync = null;
+    this.memory = null;
+    this.captureRing = null;
+    this.ringPlacedIn = null;
     this.bufferIds.clear();
+    this.dropouts.clear();
+    armedTracks.clear();
     this.assets = {};
     this.peaks = {};
     this.importing = 0;
@@ -101,6 +148,75 @@ class SessionAudio {
     this.meters.fill(0);
     // Drops the memory with the engine that runs in it.
     engineStore.configure({});
+  }
+
+  /**
+   * Where the running engine's capture ring is, or `null` when recording
+   * can't work: no session, the MessagePort fallback, or no engine yet.
+   */
+  recordingTarget(): RecordingTarget | null {
+    const transport = engineStore.transport;
+    if (!this.project || !this.memory || !transport?.shared || transport !== this.ringPlacedIn) {
+      return null;
+    }
+    return {
+      memory: this.memory,
+      shmPtr: transport.shared.byteOffset,
+      projectId: this.project.id,
+      sampleRate: this.project.sampleRate,
+    };
+  }
+
+  /**
+   * Loads finished takes like imports and adds them as one undo step.
+   * Takes that fail to load are left out and reported.
+   */
+  async addRecordedTakes(takes: RecordedTake[]): Promise<void> {
+    const project = this.project;
+    const client = this.client;
+    if (!project || !client || takes.length === 0) return;
+    const map = TempoMap.of(project);
+    const edits: Take[] = [];
+    const failed: string[] = [];
+    for (const take of takes) {
+      try {
+        const audio = await client.load(project.id, take.assetId, 'wav', project.sampleRate);
+        if (this.project !== project) return;
+        this.accept(take.assetId, audio);
+        // Compensation can put the first sample before the timeline starts
+        // (a take begun at 0): trim those frames instead.
+        const trim = Math.min(Math.max(0, -take.startFrame), audio.frames - 1);
+        if (take.dropout) this.dropouts.add(take.assetId);
+        edits.push({
+          trackId: take.trackId,
+          asset: {
+            id: take.assetId,
+            name: take.name,
+            fileName: `${take.name}.wav`,
+            mimeType: 'audio/wav',
+            sizeBytes: take.sizeBytes,
+            sourceSampleRate: project.sampleRate,
+            channels: audio.channels,
+            frames: audio.frames,
+          },
+          clip: {
+            id: crypto.randomUUID(),
+            assetId: take.assetId,
+            startBeat: map.frameToBeat(Math.max(0, take.startFrame), project.sampleRate),
+            offsetFrames: trim,
+            lengthFrames: audio.frames - trim,
+          },
+        });
+      } catch (error) {
+        if (this.project !== project) return;
+        failed.push(`${take.name}: ${message(error)}`);
+      }
+    }
+    // A track deleted while recording loses its take (its file is cleaned
+    // up on the next open).
+    const live = edits.filter((t) => project.tracks.some((track) => track.id === t.trackId));
+    if (live.length > 0) sessionStore.apply(recordTakes(live));
+    if (failed.length > 0) this.importError = `Could not keep ${failed.join('; ')}`;
   }
 
   /** The engine slot playing `trackId`, for its meter. */
@@ -193,11 +309,16 @@ class SessionAudio {
   private tick = (transport: TransportChannel): void => {
     const project = sessionStore.project;
     if (!this.sync || !project || project !== this.project || !isSyncTarget(transport)) return;
+    if (transport !== this.ringPlacedIn && this.captureRing) {
+      transport.shared.setCaptureRing(this.captureRing.byteOffset, this.captureRing.capacity);
+      this.ringPlacedIn = transport;
+    }
     const status = this.sync.sync(
       project,
       transport,
       engineStore.telemetry.arrangementGeneration,
       (assetId) => this.bufferIds.get(assetId),
+      monitorOf,
     );
     if (
       status.tracksWithoutSlot !== this.syncStatus.tracksWithoutSlot ||
@@ -208,6 +329,12 @@ class SessionAudio {
     }
     transport.shared.readMeters(this.meters);
   };
+}
+
+/** Monitoring is heard only while a track is armed and the input is open (ADR-0012 §6). */
+function monitorOf(track: Track): MonitorMode {
+  if (!track.monitor || !audioInput.isOpen || !armedTracks.has(track.id)) return 0;
+  return MONITOR_MODES[track.input];
 }
 
 /** A transport with shared memory is a sync target as it is — and stays the same object across frames, which the sync relies on. */
