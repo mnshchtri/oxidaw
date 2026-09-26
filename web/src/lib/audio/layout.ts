@@ -1,4 +1,4 @@
-// Shared-memory layout v4 — TypeScript half of the Rust <-> TS ABI contract.
+// Shared-memory layout v5 — TypeScript half of the Rust <-> TS ABI contract.
 //
 // This file is the byte-exact mirror of docs/ARCHITECTURE.md §10
 // ("Shared-memory layout (ADR-0001 / ADR-0002)"): v1 was frozen at M1
@@ -7,7 +7,9 @@
 // (docs/adr/0011-effects.md) likewise fills the last reserved header word
 // and appends the effect and tempo tables after 0x15580; v4
 // (docs/adr/0012-audio-recording.md) appends the capture block after
-// 0x29680 and uses meters entry 65 for the input. Every number below
+// 0x29680 and uses meters entry 65 for the input; v5
+// (docs/adr/0014-recording-timing.md) appends the click grid tables after
+// 0x29740 and adds two global commands. Every number below
 // must match that table exactly — see
 // layout.test.ts, which asserts each one individually against the doc so a
 // drift is a loud test failure, not a silent runtime bug shared with the
@@ -25,7 +27,7 @@
 /** `"OXDW"`, little-endian u32. */
 export const OXIDAW_SHM_MAGIC = 0x5744584f;
 
-export const OXIDAW_LAYOUT_VERSION = 4;
+export const OXIDAW_LAYOUT_VERSION = 5;
 
 /** Power-of-two command ring capacity (slots). Required for the `index & (capacity - 1)` mask trick in §10.4. */
 export const OXIDAW_COMMAND_CAPACITY = 1024;
@@ -51,9 +53,11 @@ export const OXIDAW_MAX_INSERTS = 8;
 export const OXIDAW_MAX_EFFECT_PARAMS = 16;
 /** Segments per tempo table (v3). */
 export const OXIDAW_MAX_TEMPO_SEGMENTS = 1024;
+/** Segments per click grid table (v5). */
+export const OXIDAW_MAX_CLICK_SEGMENTS = 128;
 
-/** Total size of the control block (v3's 0x29680 plus v4's capture block). */
-export const OXIDAW_SHM_BYTES = 0x29740; // 169792
+/** Total size of the control block (v4's 0x29740 plus v5's click grid tables). */
+export const OXIDAW_SHM_BYTES = 0x2a7c0; // 174016
 
 /**
  * Render quantum (frames per `process()` call). Fixed by the Web Audio API's
@@ -129,6 +133,7 @@ export function commandSlotByteOffset(index: number): number {
 /** §10.5 command tags. */
 export const CommandTag = {
   NOOP: 0,
+  /** v5: `target_id` = count-in frames (0 = none); ignored while already playing. */
   TRANSPORT_PLAY: 1,
   TRANSPORT_STOP: 2,
   SET_FREQUENCY: 3,
@@ -137,7 +142,11 @@ export const CommandTag = {
   TRANSPORT_SEEK: 5,
   /** `target_id` = arrangement generation; the engine switches to table `generation & 1`. */
   ARRANGEMENT_SWAP: 6,
-  // 7-255 reserved: transport/global.
+  /** v5: `value` ≠ 0 turns the grid click on while the transport runs, 0 off. */
+  METRONOME: 7,
+  /** v5: `value` = linear click gain in [0, 1], smoothed. */
+  METRONOME_GAIN: 8,
+  // 9-255 reserved: transport/global.
   /** `target_id` = track slot, `value` = linear gain in [0, 4]. */
   TRACK_GAIN: 256,
   /** `target_id` = track slot, `value` = pan in [-1, 1]. */
@@ -188,6 +197,8 @@ export const StatusFlag = {
   PLAYING: 0x2,
   COMMAND_RING_OVERFLOW_SEEN: 0x4,
   OUTPUT_CLIPPED: 0x8,
+  /** v5: a count-in is playing; the playhead holds until it ends. */
+  COUNTING_IN: 0x10,
 } as const;
 
 /** §10.6: bounded seqlock-read retries before the reader gives up and reuses the previous frame's values. */
@@ -305,6 +316,33 @@ export const CAPTURE_RECORD_BYTES = CAPTURE_RECORD_HEADER_BYTES + CAPTURE_RECORD
 export const CAPTURE_STOPPED = 0xffff_ffff;
 
 // ---------------------------------------------------------------------------
+// v5 click grid tables (ADR-0014 §1) — swapped with the arrangement
+// ---------------------------------------------------------------------------
+
+/** Click grid table 0; table 1 follows directly. Each: 0x40 header (`count` u32 at +0) + `MAX_CLICK_SEGMENTS` × 16 B. */
+export const CLICK_TABLE_OFFSET = 0x29740;
+export const CLICK_TABLE_SIZE = 0x840;
+export const CLICK_HEADER_SIZE = 0x40;
+export const CLICK_SEGMENT_SIZE = 16;
+
+/** Field offsets within a 16-byte click segment. */
+export const CLICK_FIELD_OFFSET = {
+  /** u32 timeline frame of the segment's first click. */
+  START_FRAME: 0x0,
+  /** u16: clicks per bar (> 0). */
+  CLICKS_PER_BAR: 0x4,
+  /** u16: the first click's index in its bar; 0 is the accent. */
+  FIRST_CLICK_IN_BAR: 0x6,
+  /** f64 (two little-endian words): frames between clicks. */
+  FRAMES_PER_CLICK: 0x8,
+} as const;
+
+/** Byte offset of click grid table `table & 1`. */
+export function clickTableOffset(table: number): number {
+  return CLICK_TABLE_OFFSET + (table & 1) * CLICK_TABLE_SIZE;
+}
+
+// ---------------------------------------------------------------------------
 // Derived sanity checks (also exercised individually in layout.test.ts)
 // ---------------------------------------------------------------------------
 
@@ -330,6 +368,7 @@ export function assertLayoutIsSelfConsistent(): void {
     ['effect tables', EFFECT_TABLE_OFFSET, 2 * EFFECT_TABLE_SIZE],
     ['tempo tables', TEMPO_TABLE_OFFSET, 2 * TEMPO_TABLE_SIZE],
     ['capture block', CAPTURE_OFFSET, CAPTURE_SIZE],
+    ['click grid tables', CLICK_TABLE_OFFSET, 2 * CLICK_TABLE_SIZE],
   ];
   let totalBytes = TELEMETRY_OFFSET + telemetryBlockSize;
   for (const [name, offset, size] of regions) {
@@ -349,6 +388,9 @@ export function assertLayoutIsSelfConsistent(): void {
   }
   if (TEMPO_TABLE_SIZE !== TEMPO_HEADER_SIZE + OXIDAW_MAX_TEMPO_SEGMENTS * TEMPO_SEGMENT_SIZE) {
     throw new Error('layout.ts is internally inconsistent: tempo table size');
+  }
+  if (CLICK_TABLE_SIZE !== CLICK_HEADER_SIZE + OXIDAW_MAX_CLICK_SEGMENTS * CLICK_SEGMENT_SIZE) {
+    throw new Error('layout.ts is internally inconsistent: click table size');
   }
   if (
     INPUT_METER_INDEX !== 1 + OXIDAW_MAX_TRACKS ||

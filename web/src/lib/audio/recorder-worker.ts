@@ -2,11 +2,16 @@
 // engine's capture ring every ~20 ms into one float WAV per armed track,
 // written straight to OPFS so memory stays flat however long the take.
 //
+// A loopback measurement (ADR-0014 §3) drains the same way into memory
+// instead, and hands the input back when it stops.
+//
 // A timer rather than a loop blocked in `Atomics.wait`: a blocked Worker
 // can't receive the `stop` message, and the ring holds seconds of audio,
 // so polling at 20 ms is never the bottleneck.
 
 import { CaptureRingReader } from './capture-ring';
+import { CAPTURE_STOPPED } from './layout';
+import { LevelCollector, type CapturedInput } from './onset';
 import { projectAudioDir } from './opfs';
 import type { RecorderRequest, RecorderResponse, TakeResult } from './recorder-protocol';
 import { TakeRecorder } from './take-recorder';
@@ -38,7 +43,14 @@ interface Recording {
   timer: ReturnType<typeof setInterval>;
 }
 
+interface Calibration {
+  reader: CaptureRingReader;
+  collector: LevelCollector;
+  timer: ReturnType<typeof setInterval>;
+}
+
 let recording: Recording | null = null;
+let calibration: Calibration | null = null;
 
 function post(response: RecorderResponse): void {
   self.postMessage(response);
@@ -58,8 +70,33 @@ function drain(r: Recording): void {
   for (const take of r.takes) take.recorder.flush();
 }
 
+function drainCalibration(c: Calibration): void {
+  c.reader.drain((timelineFrame, pcm, frames) =>
+    c.collector.push(timelineFrame, pcm, frames, timelineFrame === CAPTURE_STOPPED),
+  );
+}
+
+function calibrate(request: Extract<RecorderRequest, { type: 'calibrate' }>): void {
+  if (recording || calibration) throw new Error('already recording');
+  const reader = new CaptureRingReader(request.memory.buffer, request.shmPtr);
+  reader.skipToEnd();
+  const c: Calibration = {
+    reader,
+    collector: new LevelCollector(request.capacity),
+    timer: setInterval(() => drainCalibration(c), DRAIN_INTERVAL_MS),
+  };
+  calibration = c;
+}
+
+function stopCalibration(c: Calibration): CapturedInput | null {
+  calibration = null;
+  clearInterval(c.timer);
+  drainCalibration(c);
+  return c.collector.result();
+}
+
 async function start(request: Extract<RecorderRequest, { type: 'start' }>): Promise<void> {
-  if (recording) throw new Error('already recording');
+  if (recording || calibration) throw new Error('already recording');
   const reader = new CaptureRingReader(request.memory.buffer, request.shmPtr);
   const dir = await projectAudioDir(request.projectId);
   const takes: OpenTake[] = [];
@@ -126,6 +163,15 @@ self.onmessage = async (event: MessageEvent<RecorderRequest>) => {
     if (event.data.type === 'start') {
       await start(event.data);
       post({ type: 'started' });
+    } else if (event.data.type === 'calibrate') {
+      calibrate(event.data);
+      post({ type: 'started' });
+    } else if (calibration) {
+      const input = stopCalibration(calibration);
+      // The levels' buffer moves to the page instead of being copied.
+      self.postMessage({ type: 'calibrated', input } satisfies RecorderResponse, {
+        transfer: input ? [input.levels.buffer] : [],
+      });
     } else {
       post({ type: 'stopped', takes: await stop() });
     }

@@ -17,6 +17,8 @@ export interface TelemetrySnapshot {
   playing: boolean;
   overflowSeen: boolean;
   outputClipped: boolean;
+  /** v5: a count-in is playing, with the playhead held (ADR-0014 §2). */
+  countingIn: boolean;
   /** Recombined 64-bit playhead sample position (`hi * 2**32 + lo`), safe up to 2^53 frames (~6800 years at 384kHz — plenty). */
   playheadFrames: number;
   peak: [number, number];
@@ -42,6 +44,7 @@ const STALE_SNAPSHOT: TelemetrySnapshot = {
   playing: false,
   overflowSeen: false,
   outputClipped: false,
+  countingIn: false,
   playheadFrames: 0,
   peak: [0, 0],
   rms: [0, 0],
@@ -110,6 +113,7 @@ export class TelemetryReader {
       playing: (statusFlags & StatusFlag.PLAYING) !== 0,
       overflowSeen: (statusFlags & StatusFlag.COMMAND_RING_OVERFLOW_SEEN) !== 0,
       outputClipped: (statusFlags & StatusFlag.OUTPUT_CLIPPED) !== 0,
+      countingIn: (statusFlags & StatusFlag.COUNTING_IN) !== 0,
       // `hi * 2**32 + lo`, per §10.6 — recombined only inside a successful (non-torn) read.
       playheadFrames: hi * 2 ** 32 + lo,
       peak: [peak0, peak1],

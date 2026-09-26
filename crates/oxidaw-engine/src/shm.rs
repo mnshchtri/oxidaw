@@ -3,7 +3,8 @@
 //! extension of v2 (`docs/adr/0009-audio-tracks.md`), which extended the
 //! frozen v1; v3 adds the effect and tempo tables of
 //! `docs/adr/0011-effects.md`, v4 the capture block of
-//! `docs/adr/0012-audio-recording.md`).
+//! `docs/adr/0012-audio-recording.md`, v5 the click grid tables of
+//! `docs/adr/0014-recording-timing.md`).
 //!
 //! This module is the Rust side of a hand-maintained contract with the
 //! TypeScript main-thread code (ADR-0001/ADR-0002's documented cost: "any
@@ -36,7 +37,7 @@ pub const SHM_MAGIC: u32 = 0x5744_584F;
 /// reading this field back out of the header after `oxidaw_init` returns
 /// and refusing to start if it disagrees — see [`OXIDAW_ERR_LAYOUT_VERSION`]
 /// and `docs/dsp/wasm-abi.md`'s "Deviations from ADR-0001" section.
-pub const LAYOUT_VERSION: u32 = 4;
+pub const LAYOUT_VERSION: u32 = 5;
 /// Must stay a power of two — the SPSC index math (`index & (capacity-1)`)
 /// depends on it.
 pub const COMMAND_CAPACITY: u32 = 1024;
@@ -59,8 +60,10 @@ pub const MAX_INSERTS: u32 = 8;
 pub const MAX_EFFECT_PARAMS: usize = 16;
 /// Segments per tempo table (v3).
 pub const MAX_TEMPO_SEGMENTS: u32 = 1024;
-/// Total size of the control block. `0x29740`.
-pub const SHM_BYTES: usize = 169_792;
+/// Segments per click grid table (v5).
+pub const MAX_CLICK_SEGMENTS: u32 = 128;
+/// Total size of the control block. `0x2A7C0`.
+pub const SHM_BYTES: usize = 174_016;
 /// The engine renders in fixed 128-frame quanta (Web Audio's native
 /// render quantum), independent of whatever block size a native host might
 /// choose to call `process_block` with — see [`crate::Engine::process_block`].
@@ -79,6 +82,7 @@ const _: () = assert!(
         + 2 * EFFECT_TABLE_LEN
         + 2 * TEMPO_TABLE_LEN
         + CAPTURE_LEN
+        + 2 * CLICK_TABLE_LEN
         == SHM_BYTES
 );
 
@@ -138,7 +142,9 @@ const COMMAND_INDEX_MASK: u32 = COMMAND_CAPACITY - 1;
 
 /// No-op: consumed and ignored, advances `read_index` like any other tag.
 pub const CMD_NOOP: u32 = 0;
-/// Starts the transport. `target_id`/`value` ignored.
+/// Starts the transport. Since v5, `target_id` is a count-in in frames
+/// (0 = none): the engine clicks for that long with the playhead held,
+/// then the song starts. `value` ignored.
 pub const CMD_TRANSPORT_PLAY: u32 = 1;
 /// Stops the transport. `target_id`/`value` ignored.
 pub const CMD_TRANSPORT_STOP: u32 = 2;
@@ -153,6 +159,12 @@ pub const CMD_TRANSPORT_SEEK: u32 = 5;
 /// Switches the engine to arrangement generation `target_id` (v2); the
 /// clips are read from table `target_id & 1`. See [`ARRANGEMENT_OFFSET`].
 pub const CMD_ARRANGEMENT_SWAP: u32 = 6;
+/// Turns the metronome on (`value != 0`) or off (v5). It clicks while the
+/// transport runs; a count-in clicks either way.
+pub const CMD_METRONOME: u32 = 7;
+/// Sets the metronome's **linear** gain, clamped to `[0, 1]` and smoothed
+/// (v5).
+pub const CMD_METRONOME_GAIN: u32 = 8;
 /// Sets track slot `target_id`'s gain, linear, clamped to `[0, 4]` (v2).
 /// Mute/solo arrive already folded in as `0`.
 pub const CMD_TRACK_GAIN: u32 = 256;
@@ -222,6 +234,9 @@ pub const PLAYING: u32 = 0x2;
 pub const COMMAND_RING_OVERFLOW_SEEN: u32 = 0x4;
 /// `abs(sample) >= 1.0` somewhere in the most recently rendered block.
 pub const OUTPUT_CLIPPED: u32 = 0x8;
+/// The transport is in a count-in (v5): `PLAYING` is set too, but the
+/// playhead holds until the count-in ends.
+pub const COUNTING_IN: u32 = 0x10;
 
 /// A decoded snapshot of the telemetry block, as read by
 /// [`ShmView::read_telemetry`] or written by [`ShmView::write_telemetry`].
@@ -353,6 +368,25 @@ pub const CAPTURE_STOPPED: u32 = 0xFFFF_FFFF;
 const _: () = assert!(CAPTURE_OFFSET == TEMPO_TABLE_OFFSET + 2 * TEMPO_TABLE_LEN);
 const _: () = assert!(CAPTURE_RECORD_BYTES == 1040);
 
+// ---------------------------------------------------------------------
+// v5 region — click grid tables (ADR-0014)
+// ---------------------------------------------------------------------
+
+/// Byte offset of click grid table 0, right after the capture block;
+/// table 1 follows it directly. Each is a 0x40 header (`count` at +0)
+/// and `MAX_CLICK_SEGMENTS` 16-byte segments, sorted by frame:
+/// `{ start_frame u32, clicks_per_bar u16, first_click_in_bar u16,
+/// frames_per_click f64 }`. Swapped with the arrangement, like the tempo
+/// tables.
+pub const CLICK_TABLE_OFFSET: usize = 0x29740;
+const CLICK_TABLE_LEN: usize = 0x840;
+const CLICK_HEADER_LEN: usize = 0x40;
+const CLICK_SEGMENT_SIZE: usize = 16;
+
+const _: () = assert!(CLICK_TABLE_OFFSET == CAPTURE_OFFSET + CAPTURE_LEN);
+const _: () =
+    assert!(CLICK_TABLE_LEN == CLICK_HEADER_LEN + MAX_CLICK_SEGMENTS as usize * CLICK_SEGMENT_SIZE);
+
 /// One buffer-table entry: interleaved f32 PCM at `byte_offset` in the
 /// engine's linear memory (see [`crate::engine::SampleMemory`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -417,6 +451,62 @@ pub struct TempoSegment {
     pub start_frame: u32,
     /// Length of a quarter note, in seconds.
     pub seconds_per_beat: f32,
+}
+
+/// One click-grid segment (v5): from `start_frame` on, a click every
+/// `frames_per_click` frames, `clicks_per_bar` to a bar. The segment's
+/// first click is click `first_click_in_bar` of its bar; click 0 of a bar
+/// is accented.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct ClickSegment {
+    /// Timeline frame of the segment's first click.
+    pub start_frame: u32,
+    /// Clicks per bar: the time signature's numerator.
+    pub clicks_per_bar: u16,
+    /// Position of the first click within its bar.
+    pub first_click_in_bar: u16,
+    /// Distance between clicks. `f64`: an `f32` period would drift by
+    /// frames over a long segment.
+    pub frames_per_click: f64,
+}
+
+/// Shortest click period the engine accepts: 2000 BPM sixteenths at
+/// 8 kHz. Anything shorter is a malformed table, not a tempo.
+const MIN_FRAMES_PER_CLICK: f64 = 64.0;
+
+impl ClickSegment {
+    /// Whether the engine can click from this segment; a malformed one is
+    /// skipped, never trusted.
+    #[must_use]
+    pub fn valid(&self) -> bool {
+        self.clicks_per_bar > 0
+            && self.first_click_in_bar < self.clicks_per_bar
+            && self.frames_per_click.is_finite()
+            && self.frames_per_click >= MIN_FRAMES_PER_CLICK
+    }
+
+    /// Frame of click `n`: `start_frame + round(n × frames_per_click)`,
+    /// the same rounding the page uses for a beat's frame.
+    #[must_use]
+    pub fn click_frame(&self, n: u64) -> u64 {
+        u64::from(self.start_frame) + libm::round(n as f64 * self.frames_per_click) as u64
+    }
+
+    /// The first click at or after `frame` (which must not be before the
+    /// segment's start): its number and frame.
+    #[must_use]
+    pub fn click_at_or_after(&self, frame: u64) -> (u64, u64) {
+        let since = frame.saturating_sub(u64::from(self.start_frame));
+        // The estimate is off by at most one either way after rounding.
+        let mut n = libm::ceil(since as f64 / self.frames_per_click) as u64;
+        if n > 0 && self.click_frame(n - 1) >= frame {
+            n -= 1;
+        }
+        while self.click_frame(n) < frame {
+            n += 1;
+        }
+        (n, self.click_frame(n))
+    }
 }
 
 /// `oxidaw_init` return codes (§10.1). Kept as plain `i32` constants rather
@@ -1085,6 +1175,117 @@ impl ShmView {
         self.store(base, count as u32);
     }
 
+    // -- v5: click grid tables --------------------------------------------
+
+    fn click_table_offset(table: u32) -> usize {
+        CLICK_TABLE_OFFSET + (table & 1) as usize * CLICK_TABLE_LEN
+    }
+
+    /// Segment count of click grid table `table & 1`, clamped to
+    /// `MAX_CLICK_SEGMENTS`.
+    #[must_use]
+    pub fn click_count(self, table: u32) -> u32 {
+        self.load(Self::click_table_offset(table))
+            .min(MAX_CLICK_SEGMENTS)
+    }
+
+    /// Reads segment `index` of click grid table `table & 1`, or `None`
+    /// past `MAX_CLICK_SEGMENTS`.
+    #[must_use]
+    pub fn read_click(self, table: u32, index: u32) -> Option<ClickSegment> {
+        if index >= MAX_CLICK_SEGMENTS {
+            return None;
+        }
+        let off = Self::click_table_offset(table)
+            + CLICK_HEADER_LEN
+            + index as usize * CLICK_SEGMENT_SIZE;
+        let packed = self.load(off + 4);
+        // The f64 is two little-endian words; `u64::from` widens losslessly.
+        let bits = u64::from(self.load(off + 8)) | (u64::from(self.load(off + 12)) << 32);
+        Some(ClickSegment {
+            start_frame: self.load(off),
+            clicks_per_bar: packed as u16,
+            first_click_in_bar: (packed >> 16) as u16,
+            frames_per_click: f64::from_bits(bits),
+        })
+    }
+
+    /// Replaces click grid table `table & 1` with `segments` (truncated to
+    /// `MAX_CLICK_SEGMENTS`). The main thread's job; used by tests.
+    pub fn write_click(self, table: u32, segments: &[ClickSegment]) {
+        let base = Self::click_table_offset(table);
+        let count = segments.len().min(MAX_CLICK_SEGMENTS as usize);
+        for (i, s) in segments.iter().take(count).enumerate() {
+            let off = base + CLICK_HEADER_LEN + i * CLICK_SEGMENT_SIZE;
+            let bits = s.frames_per_click.to_bits();
+            self.store(off, s.start_frame);
+            self.store(
+                off + 4,
+                u32::from(s.clicks_per_bar) | (u32::from(s.first_click_in_bar) << 16),
+            );
+            self.store(off + 8, bits as u32);
+            self.store(off + 12, (bits >> 32) as u32);
+        }
+        self.store(base, count as u32);
+    }
+
+    /// Index of the first segment of click grid table `table & 1` that
+    /// starts after `frame` (binary search, at most 8 probes).
+    fn click_segment_after(self, table: u32, frame: u64) -> u32 {
+        let (mut lo, mut hi) = (0u32, self.click_count(table));
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let start = self.read_click(table, mid).map_or(0, |s| s.start_frame);
+            if u64::from(start) <= frame {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        lo
+    }
+
+    /// The click-grid segment in effect at `frame`, if it's valid.
+    #[must_use]
+    pub fn click_segment_at(self, table: u32, frame: u64) -> Option<ClickSegment> {
+        let after = self.click_segment_after(table, frame);
+        after
+            .checked_sub(1)
+            .and_then(|i| self.read_click(table, i))
+            .filter(ClickSegment::valid)
+    }
+
+    /// The first click at or after `frame` in click grid table `table &
+    /// 1`: its frame and whether it starts a bar. `None` before the first
+    /// segment or in an empty table. Malformed segments are skipped.
+    #[must_use]
+    pub fn next_click(self, table: u32, frame: u64) -> Option<(u64, bool)> {
+        let after = self.click_segment_after(table, frame);
+        // The next segment's first click, which may come before the
+        // current segment's next one.
+        let next_start = if after < self.click_count(table) {
+            self.read_click(table, after)
+                .filter(ClickSegment::valid)
+                .map(|s| (u64::from(s.start_frame), s.first_click_in_bar == 0))
+        } else {
+            None
+        };
+        let Some(segment) = after
+            .checked_sub(1)
+            .and_then(|i| self.read_click(table, i))
+            .filter(ClickSegment::valid)
+        else {
+            return next_start;
+        };
+        let (n, at) = segment.click_at_or_after(frame);
+        let accent = (u64::from(segment.first_click_in_bar) + n)
+            .is_multiple_of(u64::from(segment.clicks_per_bar));
+        match next_start {
+            Some((next, next_accent)) if next <= at => Some((next, next_accent)),
+            _ => Some((at, accent)),
+        }
+    }
+
     // -- v4: capture block -----------------------------------------------
 
     /// Byte offset (in sample memory) of the capture record the engine
@@ -1252,11 +1453,12 @@ mod tests {
     #[test]
     fn layout_constants_match_architecture_doc_section_10() {
         assert_eq!(SHM_MAGIC, 0x5744_584F);
-        assert_eq!(LAYOUT_VERSION, 4);
+        assert_eq!(LAYOUT_VERSION, 5);
         assert_eq!(COMMAND_CAPACITY, 1024);
         assert_eq!(COMMAND_SLOT_SIZE, 16);
         assert_eq!(MAX_CHANNELS, 2);
-        assert_eq!(SHM_BYTES, 0x29740);
+        assert_eq!(SHM_BYTES, 0x2A7C0);
+        assert_eq!(MAX_CLICK_SEGMENTS, 128);
         assert_eq!(MAX_EFFECTS, 256);
         assert_eq!(MAX_INSERTS, 8);
         assert_eq!(MAX_EFFECT_PARAMS, 16);
@@ -1316,8 +1518,14 @@ mod tests {
         assert_eq!(OFF_CAPTURE_READ_INDEX, 0x296C0);
         assert_eq!(OFF_CAPTURE_RING_OFFSET, 0x29700);
         assert_eq!(OFF_CAPTURE_RING_CAPACITY, 0x29704);
-        assert_eq!(CAPTURE_OFFSET + CAPTURE_LEN, SHM_BYTES);
+        assert_eq!(CAPTURE_OFFSET + CAPTURE_LEN, CLICK_TABLE_OFFSET);
         assert_eq!(INPUT_METER_INDEX, 65);
+        assert_eq!(CLICK_TABLE_OFFSET, 0x29740);
+        assert_eq!(CLICK_TABLE_OFFSET + CLICK_TABLE_LEN, 0x29F80);
+        assert_eq!(CLICK_TABLE_OFFSET + 2 * CLICK_TABLE_LEN, SHM_BYTES);
+        assert_eq!(CMD_METRONOME, 7);
+        assert_eq!(CMD_METRONOME_GAIN, 8);
+        assert_eq!(COUNTING_IN, 0x10);
     }
 
     #[test]
@@ -1703,6 +1911,78 @@ mod tests {
         assert_eq!(view.read_effect(1, MAX_EFFECTS - 1), Some(entry));
         assert_eq!(view.tempo_count(0), 0);
         assert_eq!(view.effect_count(0), 0);
+    }
+
+    #[test]
+    fn click_segments_round_trip() {
+        let mut region = new_region();
+        let view = unsafe { view_of(&mut region) };
+        view.init(48_000);
+        let segment = ClickSegment {
+            start_frame: 12_345,
+            clicks_per_bar: 7,
+            first_click_in_bar: 3,
+            frames_per_click: 20_571.428_571_428_57,
+        };
+        view.write_click(1, &[segment]);
+        assert_eq!(view.click_count(1), 1);
+        assert_eq!(view.click_count(0), 0);
+        assert_eq!(view.read_click(1, 0), Some(segment));
+        assert_eq!(view.read_click(1, MAX_CLICK_SEGMENTS), None);
+    }
+
+    #[test]
+    fn next_click_follows_the_grid_across_segments() {
+        let mut region = new_region();
+        let view = unsafe { view_of(&mut region) };
+        view.init(48_000);
+        assert_eq!(view.next_click(0, 0), None);
+        // 4/4 at 120 BPM (24 000 frames a click) for two bars, then 6/8 at
+        // a period that doesn't divide evenly, starting mid-bar.
+        view.write_click(
+            0,
+            &[
+                ClickSegment {
+                    start_frame: 1000,
+                    clicks_per_bar: 4,
+                    first_click_in_bar: 0,
+                    frames_per_click: 24_000.0,
+                },
+                ClickSegment {
+                    start_frame: 193_000,
+                    clicks_per_bar: 6,
+                    first_click_in_bar: 2,
+                    frames_per_click: 10_000.0 / 3.0,
+                },
+            ],
+        );
+        assert_eq!(view.next_click(0, 0), Some((1000, true)), "before the grid");
+        assert_eq!(view.next_click(0, 1000), Some((1000, true)));
+        assert_eq!(view.next_click(0, 1001), Some((25_000, false)));
+        assert_eq!(view.next_click(0, 97_000), Some((97_000, true)), "bar 2");
+        // The first segment's click at 193 000 would be click 8; the new
+        // segment starts there instead, on click 2 of its bar.
+        assert_eq!(view.next_click(0, 169_001), Some((193_000, false)));
+        // Click n of the second segment at 193 000 + round(n × 3333.33).
+        assert_eq!(view.next_click(0, 193_001), Some((196_333, false)));
+        assert_eq!(view.next_click(0, 196_334), Some((199_667, false)));
+        assert_eq!(view.next_click(0, 199_668), Some((203_000, false)));
+        // Click 4 of the segment is click 0 of the next bar.
+        assert_eq!(view.next_click(0, 203_001), Some((206_333, true)));
+        assert_eq!(view.next_click(1, 5000), None, "the other table is empty");
+
+        // A malformed segment is skipped rather than trusted.
+        view.write_click(
+            1,
+            &[ClickSegment {
+                start_frame: 0,
+                clicks_per_bar: 0,
+                first_click_in_bar: 0,
+                frames_per_click: 1.0,
+            }],
+        );
+        assert_eq!(view.next_click(1, 5000), None);
+        assert_eq!(view.click_segment_at(1, 5000), None);
     }
 
     #[test]

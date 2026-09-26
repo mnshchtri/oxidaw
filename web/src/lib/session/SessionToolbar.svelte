@@ -5,10 +5,12 @@
   // selected marker (ADR-0010 §6).
   //
   // Return to start (Home), Play/Pause (Space) and Record (R); clicking
-  // the ruler seeks anywhere.
+  // the ruler seeks anywhere. The metronome and count-in toggles sit next
+  // to Record (ADR-0014 §2).
   import Icon from '../ui/Icon.svelte';
   import NameInput from '../ui/NameInput.svelte';
   import { engineStore } from '../audio/engine-store.svelte';
+  import { metronome } from '../audio/metronome.svelte';
   import { recording } from '../audio/recording.svelte';
   import { renameProject, setTempo, setTimeSignature } from '../project/edits';
   import { TEMPO_RANGE_BPM, TIME_SIGNATURE_DENOMINATORS, type Project } from '../project/model';
@@ -137,7 +139,9 @@
       class="play"
       class:playing={engineStore.playing}
       onclick={() => recording.togglePlay()}
-      disabled={engineStore.engineState === 'loading' || recording.state === 'stopping'}
+      disabled={engineStore.engineState === 'loading' ||
+        recording.state === 'stopping' ||
+        metronome.calibrating}
       aria-label={engineStore.playing ? 'Pause' : 'Play'}
       title="Play/Pause (Space)"
       data-testid="session-play-button"
@@ -152,6 +156,7 @@
       disabled={recording.state === 'starting' ||
         recording.state === 'stopping' ||
         (recording.state === 'idle' && recording.blockedReason !== null)}
+      class:counting-in={recording.state === 'recording' && engineStore.telemetry.countingIn}
       aria-label={recording.state === 'recording' ? 'Stop recording' : 'Record'}
       aria-pressed={recording.state === 'recording'}
       title={recording.state === 'idle' && recording.blockedReason
@@ -159,8 +164,31 @@
         : 'Record (R)'}
       data-testid="record-button"
       data-state={recording.state}
+      data-counting-in={engineStore.telemetry.countingIn}
     >
       <span class="record-dot"></span>
+    </button>
+    <button
+      type="button"
+      class="panel-toggle"
+      class:on={metronome.enabled}
+      aria-pressed={metronome.enabled}
+      title="Metronome: click on every beat while playing and recording"
+      onclick={() => metronome.toggle()}
+      data-testid="metronome-toggle"
+    >
+      Click
+    </button>
+    <button
+      type="button"
+      class="panel-toggle"
+      class:on={metronome.countIn}
+      aria-pressed={metronome.countIn}
+      title="Count-in: one bar of clicks before recording starts"
+      onclick={() => metronome.toggleCountIn()}
+      data-testid="count-in-toggle"
+    >
+      Count-in
     </button>
     <output class="timecode" data-testid="session-timecode">
       <span class="bars">{formatBarsBeats(playheadSec, tempo)}</span>
@@ -332,6 +360,15 @@
 
   .record.recording .record-dot {
     animation: pulse 1s ease-in-out infinite alternate;
+  }
+
+  /* Waiting for the count-in to end: armed, not yet capturing. */
+  .record.counting-in {
+    background: transparent;
+  }
+
+  .record.counting-in .record-dot {
+    animation-duration: 0.25s;
   }
 
   @keyframes pulse {

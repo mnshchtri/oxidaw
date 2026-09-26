@@ -50,6 +50,13 @@ import {
   OXIDAW_MAX_EFFECTS,
   OXIDAW_MAX_INSERTS,
   OXIDAW_MAX_TEMPO_SEGMENTS,
+  OXIDAW_MAX_CLICK_SEGMENTS,
+  CLICK_TABLE_OFFSET,
+  CLICK_TABLE_SIZE,
+  CLICK_HEADER_SIZE,
+  CLICK_SEGMENT_SIZE,
+  CLICK_FIELD_OFFSET,
+  clickTableOffset,
   TEMPO_HEADER_SIZE,
   TEMPO_SEGMENT_SIZE,
   TEMPO_TABLE_OFFSET,
@@ -72,12 +79,12 @@ describe('§10.2 constants', () => {
   });
 
   it('matches the doc table exactly', () => {
-    expect(OXIDAW_LAYOUT_VERSION).toBe(4);
+    expect(OXIDAW_LAYOUT_VERSION).toBe(5);
     expect(OXIDAW_COMMAND_CAPACITY).toBe(1024);
     expect(OXIDAW_COMMAND_SLOT_SIZE).toBe(16);
     expect(OXIDAW_MAX_CHANNELS).toBe(2);
-    expect(OXIDAW_SHM_BYTES).toBe(169792);
-    expect(OXIDAW_SHM_BYTES).toBe(0x29740);
+    expect(OXIDAW_SHM_BYTES).toBe(174016);
+    expect(OXIDAW_SHM_BYTES).toBe(0x2a7c0);
     expect(OXIDAW_MAX_TRACKS).toBe(64);
     expect(OXIDAW_MAX_BUFFERS).toBe(256);
     expect(OXIDAW_MAX_CLIPS).toBe(1024);
@@ -86,6 +93,7 @@ describe('§10.2 constants', () => {
     expect(OXIDAW_MAX_INSERTS).toBe(8);
     expect(OXIDAW_MAX_EFFECT_PARAMS).toBe(16);
     expect(OXIDAW_MAX_TEMPO_SEGMENTS).toBe(1024);
+    expect(OXIDAW_MAX_CLICK_SEGMENTS).toBe(128);
   });
 
   it('command capacity is a power of two (required by the index & (capacity-1) mask)', () => {
@@ -204,6 +212,7 @@ describe('§10.6 telemetry block — 0x40C0-0x40FF', () => {
     expect(StatusFlag.PLAYING).toBe(0x2);
     expect(StatusFlag.COMMAND_RING_OVERFLOW_SEEN).toBe(0x4);
     expect(StatusFlag.OUTPUT_CLIPPED).toBe(0x8);
+    expect(StatusFlag.COUNTING_IN).toBe(0x10);
   });
 
   it('bounded retry count for the seqlock reader', () => {
@@ -289,10 +298,10 @@ describe('v3 regions (ADR-0011)', () => {
 });
 
 describe('v4 capture block (ADR-0012 §3)', () => {
-  it('sits after the tempo tables and ends at OXIDAW_SHM_BYTES', () => {
+  it('sits after the tempo tables, before the click grid tables', () => {
     expect(CAPTURE_OFFSET).toBe(0x29680);
     expect(CAPTURE_SIZE).toBe(0xc0);
-    expect(CAPTURE_OFFSET + CAPTURE_SIZE).toBe(OXIDAW_SHM_BYTES);
+    expect(CAPTURE_OFFSET + CAPTURE_SIZE).toBe(CLICK_TABLE_OFFSET);
   });
 
   it('gives each writer its own cache line', () => {
@@ -316,6 +325,33 @@ describe('v4 capture block (ADR-0012 §3)', () => {
     expect(CommandTag.CAPTURE).toBe(260);
     expect(CommandTag.TRACK_MONITOR).toBe(261);
     expect(INPUT_METER_INDEX).toBe(65);
+  });
+});
+
+describe('v5 click grid tables (ADR-0014 §1)', () => {
+  it('follow the capture block and end at OXIDAW_SHM_BYTES', () => {
+    expect(CLICK_TABLE_OFFSET).toBe(0x29740);
+    expect(CLICK_TABLE_SIZE).toBe(0x840);
+    expect(CLICK_HEADER_SIZE).toBe(0x40);
+    expect(CLICK_SEGMENT_SIZE).toBe(16);
+    expect(clickTableOffset(0)).toBe(0x29740);
+    expect(clickTableOffset(1)).toBe(0x29f80);
+    expect(clickTableOffset(3)).toBe(0x29f80);
+    expect(clickTableOffset(1) + CLICK_TABLE_SIZE).toBe(OXIDAW_SHM_BYTES);
+  });
+
+  it('segment fields', () => {
+    expect(CLICK_FIELD_OFFSET).toEqual({
+      START_FRAME: 0x0,
+      CLICKS_PER_BAR: 0x4,
+      FIRST_CLICK_IN_BAR: 0x6,
+      FRAMES_PER_CLICK: 0x8,
+    });
+  });
+
+  it('commands 7 and 8', () => {
+    expect(CommandTag.METRONOME).toBe(7);
+    expect(CommandTag.METRONOME_GAIN).toBe(8);
   });
 });
 

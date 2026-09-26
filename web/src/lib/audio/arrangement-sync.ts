@@ -4,15 +4,17 @@
 // acknowledged the previous publish — so the table being written is never
 // the one being read. Until then the change simply waits for a later frame.
 //
-// One swap switches three tables together (ADR-0011 §3): clips, effect
-// chains (built by EffectSync) and the tempo table. The engine reads all
-// three from table `generation & 1`, so every publish writes all three.
+// One swap switches four tables together (ADR-0011 §3, ADR-0014 §1):
+// clips, effect chains (built by EffectSync), the tempo table and the
+// click grid. The engine reads all four from table `generation & 1`, so
+// every publish writes all four.
 
 import { VOLUME_RANGE_DB, type Project, type Track } from '../project/model';
-import { TempoMap } from '../project/tempo';
+import { TempoMap, type ClickSegment } from '../project/tempo';
 import { EffectArena, EffectSync } from './effect-sync';
 import {
   dbToLinear,
+  OXIDAW_MAX_CLICK_SEGMENTS,
   OXIDAW_MAX_CLIPS,
   OXIDAW_MAX_TEMPO_SEGMENTS,
   OXIDAW_MAX_TRACKS,
@@ -69,6 +71,7 @@ export class ArrangementSync {
   private published = 0;
   private publishedClips: ClipEntry[] = [];
   private publishedTempo: TempoEntry[] = [];
+  private publishedClicks: ClickSegment[] = [];
   private readonly effects: EffectSync;
 
   constructor(private readonly bank: SampleBank) {
@@ -164,11 +167,15 @@ export class ArrangementSync {
     const tempoSegments = tempo
       .engineSegments(project.sampleRate)
       .slice(0, OXIDAW_MAX_TEMPO_SEGMENTS);
+    const clickSegments = tempo
+      .clickSegments(project.sampleRate)
+      .slice(0, OXIDAW_MAX_CLICK_SEGMENTS);
 
     const changed =
       !sameClips(clips, this.publishedClips) ||
       this.effects.changed(effects) ||
-      !sameTempo(tempoSegments, this.publishedTempo);
+      !sameTempo(tempoSegments, this.publishedTempo) ||
+      !sameClicks(clickSegments, this.publishedClicks);
     if (changed && acked) {
       for (; this.buffersWritten < this.bank.count; this.buffersWritten++) {
         target.shared.writeBuffer(this.buffersWritten, this.bank.entry(this.buffersWritten));
@@ -177,10 +184,12 @@ export class ArrangementSync {
       target.shared.writeArrangement(generation & 1, clips);
       target.shared.writeEffects(generation & 1, effects.entries);
       target.shared.writeTempo(generation & 1, tempoSegments);
+      target.shared.writeClicks(generation & 1, clickSegments);
       target.swapArrangement(generation);
       this.published = generation;
       this.publishedClips = clips;
       this.publishedTempo = tempoSegments;
+      this.publishedClicks = clickSegments;
       this.effects.published(effects, generation);
     }
     // After the swap: commands apply in order, so a change to an effect
@@ -222,6 +231,7 @@ export class ArrangementSync {
     this.published = 0;
     this.publishedClips = [];
     this.publishedTempo = [];
+    this.publishedClicks = [];
     this.effects.reset();
   }
 
@@ -261,6 +271,19 @@ function sameTempo(a: TempoEntry[], b: TempoEntry[]): boolean {
       (x, i) =>
         x.startFrame === b[i].startFrame &&
         Math.fround(x.secondsPerBeat) === Math.fround(b[i].secondsPerBeat),
+    )
+  );
+}
+
+function sameClicks(a: ClickSegment[], b: ClickSegment[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every(
+      (x, i) =>
+        x.startFrame === b[i].startFrame &&
+        x.clicksPerBar === b[i].clicksPerBar &&
+        x.firstClickInBar === b[i].firstClickInBar &&
+        x.framesPerClick === b[i].framesPerClick,
     )
   );
 }

@@ -1,6 +1,7 @@
 // Main-thread handle on the recorder Worker: one request in flight at a
 // time, each answered by one response.
 
+import type { CapturedInput } from './onset';
 import type {
   RecorderRequest,
   RecorderResponse,
@@ -40,6 +41,17 @@ export class RecorderClient {
     takes: TakeRequest[],
   ): Promise<void> {
     await this.request({ type: 'start', memory, shmPtr, projectId, sampleRate, takes });
+  }
+
+  /** Starts a loopback measurement: keeps up to `capacity` frames of input in memory. */
+  async calibrate(memory: WebAssembly.Memory, shmPtr: number, capacity: number): Promise<void> {
+    await this.request({ type: 'calibrate', memory, shmPtr, capacity });
+  }
+
+  /** Ends a measurement and hands over its input. Call once the engine has applied `CMD_CAPTURE` off. */
+  async stopCalibration(): Promise<CapturedInput | null> {
+    const response = await this.request({ type: 'stop' });
+    return response.type === 'calibrated' ? response.input : null;
   }
 
   /** Finishes the takes. Call once the engine has applied `CMD_CAPTURE` off. */

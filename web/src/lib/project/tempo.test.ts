@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 // implementations can't drift apart (ADR-0010 §2).
 import vectorsJson from '../../../../crates/oxidaw-project/tests/fixtures/tempo-vectors.json?raw';
 import { framesToBeatAt, type MeterChange, type TempoPoint } from './model';
-import { TempoMap } from './tempo';
+import { clickFrames, TempoMap } from './tempo';
 
 interface Case {
   name: string;
@@ -106,5 +106,68 @@ describe('TempoMap', () => {
     // The mid-bar segment's bar line is bar 1's start, before the segment.
     expect(segments[1]).toMatchObject({ barLineBeat: 4, startSeconds: 3, secondsPerBeat: 1 });
     expect(segments[2]).toMatchObject({ barLineBeat: 8, barBeats: 3, startSeconds: 5 });
+  });
+
+  it('builds the click grid: one click per grid beat, the bar line accented', () => {
+    const map = new TempoMap(
+      [
+        { beat: 0, bpm: 120 },
+        { beat: 6, bpm: 60 }, // mid-bar: bar 1's third click
+        { beat: 6.25, bpm: 90 }, // between clicks: the next one is at beat 7
+      ],
+      [
+        { bar: 0, numerator: 4, denominator: 4 },
+        { bar: 2, numerator: 6, denominator: 8 }, // from beat 8, eighths
+      ],
+    );
+    const rate = 48_000;
+    expect(map.clickSegments(rate)).toEqual([
+      { startFrame: 0, clicksPerBar: 4, firstClickInBar: 0, framesPerClick: 24_000 },
+      { startFrame: 144_000, clicksPerBar: 4, firstClickInBar: 2, framesPerClick: 48_000 },
+      // Beat 7: 3 s + 0.25 beats at 1 s + 0.75 beats at 2/3 s = 3.75 s.
+      { startFrame: 180_000, clicksPerBar: 4, firstClickInBar: 3, framesPerClick: 32_000 },
+      // Beat 8: one more beat at 2/3 s.
+      { startFrame: 212_000, clicksPerBar: 6, firstClickInBar: 0, framesPerClick: 16_000 },
+    ]);
+  });
+
+  it('leaves out a segment too short to hold a click', () => {
+    const map = new TempoMap(
+      [
+        { beat: 0, bpm: 120 },
+        { beat: 1.25, bpm: 60 },
+        { beat: 1.5, bpm: 120 },
+      ],
+      fourFour,
+    );
+    expect(map.clickSegments(48_000).map((s) => s.startFrame)).toEqual([0, 54_000]);
+  });
+
+  it('lists click frames from a position, across segments', () => {
+    const segments = [
+      { startFrame: 0, clicksPerBar: 4, firstClickInBar: 0, framesPerClick: 1000.5 },
+      { startFrame: 3000, clicksPerBar: 3, firstClickInBar: 0, framesPerClick: 700 },
+    ];
+    // 1000.5 × 1 rounds up; the first segment stops where the second starts.
+    expect(clickFrames(segments, 1500, 4)).toEqual([2001, 3000, 3700, 4400]);
+    expect(clickFrames(segments, 0, 2)).toEqual([0, 1001]);
+    expect(clickFrames([], 0, 2)).toEqual([]);
+  });
+
+  it('counts in one bar of the meter and tempo at the playhead', () => {
+    const map = new TempoMap(
+      [
+        { beat: 0, bpm: 120 },
+        { beat: 8, bpm: 60 },
+      ],
+      [
+        { bar: 0, numerator: 4, denominator: 4 },
+        { bar: 2, numerator: 6, denominator: 8 },
+      ],
+    );
+    expect(map.countInFrames(0, 48_000)).toBe(96_000);
+    expect(map.countInFrames(-1, 48_000)).toBe(96_000);
+    // 6/8 is three quarter notes a bar, at 1 s each.
+    expect(map.countInFrames(9, 48_000)).toBe(144_000);
   });
 });
