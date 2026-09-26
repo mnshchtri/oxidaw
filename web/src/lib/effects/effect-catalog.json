@@ -1,0 +1,275 @@
+{
+  "effects": [
+    {
+      "id": "eq3",
+      "memory": {
+        "lines": 0,
+        "seconds": 0.0
+      },
+      "name": "3-Band EQ",
+      "params": [
+        {
+          "default": 0.0,
+          "id": "low_gain",
+          "max": 24.0,
+          "min": -24.0,
+          "name": "Low",
+          "scale": "linear",
+          "unit": "dB"
+        },
+        {
+          "default": 120.0,
+          "id": "low_freq",
+          "max": 1000.0,
+          "min": 20.0,
+          "name": "Low freq",
+          "scale": "log",
+          "unit": "Hz"
+        },
+        {
+          "default": 0.0,
+          "id": "mid_gain",
+          "max": 24.0,
+          "min": -24.0,
+          "name": "Mid",
+          "scale": "linear",
+          "unit": "dB"
+        },
+        {
+          "default": 1000.0,
+          "id": "mid_freq",
+          "max": 10000.0,
+          "min": 100.0,
+          "name": "Mid freq",
+          "scale": "log",
+          "unit": "Hz"
+        },
+        {
+          "default": 0.7,
+          "id": "mid_q",
+          "max": 10.0,
+          "min": 0.1,
+          "name": "Mid Q",
+          "scale": "log",
+          "unit": "none"
+        },
+        {
+          "default": 0.0,
+          "id": "high_gain",
+          "max": 24.0,
+          "min": -24.0,
+          "name": "High",
+          "scale": "linear",
+          "unit": "dB"
+        },
+        {
+          "default": 8000.0,
+          "id": "high_freq",
+          "max": 20000.0,
+          "min": 1000.0,
+          "name": "High freq",
+          "scale": "log",
+          "unit": "Hz"
+        },
+        {
+          "default": 0.0,
+          "id": "output",
+          "max": 24.0,
+          "min": -24.0,
+          "name": "Output",
+          "scale": "linear",
+          "unit": "dB"
+        }
+      ],
+      "typeId": 1
+    },
+    {
+      "id": "parametric_eq",
+      "memory": {
+        "lines": 0,
+        "seconds": 0.0
+      },
+      "name": "Parametric EQ",
+      "params": [
+        {
+          "default": 2.0,
+          "id": "band1_shape",
+          "max": 5.0,
+          "min": 0.0,
+          "name": "1 Shape",
+          "options": [
+            "Off",
+            "Bell",
+            "Low shelf",
+            "High shelf",
+            "Low cut",
+            "High cut"
+          ],
+          "scale": "choice",
+          "unit": "none"
+        },
+        {
+          "default": 80.0,
+          "id": "band1_freq",
+          "max": 20000.0,
+          "min": 20.0,
+          "name": "1 Freq",
+          "scale": "log",
+          "unit": "Hz"
+        },
+        {
+          "default": 0.0,
+          "id": "band1_gain",
+          "max": 24.0,
+          "min": -24.0,
+          "name": "1 Gain",
+          "scale": "linear",
+          "unit": "dB"
+        },
+        {
+          "default": 0.70710677,
+          "id": "band1_q",
+          "max": 18.0,
+          "min": 0.1,
+          "name": "1 Q",
+          "scale": "log",
+          "unit": "none"
+        },
+        {
+          "default": 1.0,
+          "id": "band2_shape",
+          "max": 5.0,
+          "min": 0.0,
+          "name": "2 Shape",
+          "options": [
+            "Off",
+            "Bell",
+            "Low shelf",
+            "High shelf",
+            "Low cut",
+            "High cut"
+          ],
+          "scale": "choice",
+          "unit": "none"
+        },
+        {
+          "default": 400.0,
+          "id": "band2_freq",
+          "max": 20000.0,
+          "min": 20.0,
+          "name": "2 Freq",
+          "scale": "log",
+          "unit": "Hz"
+        },
+        {
+          "default": 0.0,
+          "id": "band2_gain",
+          "max": 24.0,
+          "min": -24.0,
+          "name": "2 Gain",
+          "scale": "linear",
+          "unit": "dB"
+        },
+        {
+          "default": 0.70710677,
+          "id": "band2_q",
+          "max": 18.0,
+          "min": 0.1,
+          "name": "2 Q",
+          "scale": "log",
+          "unit": "none"
+        },
+        {
+          "default": 1.0,
+          "id": "band3_shape",
+          "max": 5.0,
+          "min": 0.0,
+          "name": "3 Shape",
+          "options": [
+            "Off",
+            "Bell",
+            "Low shelf",
+            "High shelf",
+            "Low cut",
+            "High cut"
+          ],
+          "scale": "choice",
+          "unit": "none"
+        },
+        {
+          "default": 2500.0,
+          "id": "band3_freq",
+          "max": 20000.0,
+          "min": 20.0,
+          "name": "3 Freq",
+          "scale": "log",
+          "unit": "Hz"
+        },
+        {
+          "default": 0.0,
+          "id": "band3_gain",
+          "max": 24.0,
+          "min": -24.0,
+          "name": "3 Gain",
+          "scale": "linear",
+          "unit": "dB"
+        },
+        {
+          "default": 0.70710677,
+          "id": "band3_q",
+          "max": 18.0,
+          "min": 0.1,
+          "name": "3 Q",
+          "scale": "log",
+          "unit": "none"
+        },
+        {
+          "default": 3.0,
+          "id": "band4_shape",
+          "max": 5.0,
+          "min": 0.0,
+          "name": "4 Shape",
+          "options": [
+            "Off",
+            "Bell",
+            "Low shelf",
+            "High shelf",
+            "Low cut",
+            "High cut"
+          ],
+          "scale": "choice",
+          "unit": "none"
+        },
+        {
+          "default": 10000.0,
+          "id": "band4_freq",
+          "max": 20000.0,
+          "min": 20.0,
+          "name": "4 Freq",
+          "scale": "log",
+          "unit": "Hz"
+        },
+        {
+          "default": 0.0,
+          "id": "band4_gain",
+          "max": 24.0,
+          "min": -24.0,
+          "name": "4 Gain",
+          "scale": "linear",
+          "unit": "dB"
+        },
+        {
+          "default": 0.70710677,
+          "id": "band4_q",
+          "max": 18.0,
+          "min": 0.1,
+          "name": "4 Q",
+          "scale": "log",
+          "unit": "none"
+        }
+      ],
+      "typeId": 2
+    }
+  ],
+  "format": 1
+}

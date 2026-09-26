@@ -33,6 +33,21 @@ import {
   OXIDAW_MAX_TRACKS,
   TRACK_GAIN_RANGE_LINEAR,
   arrangementTableOffset,
+  EFFECT_FIELD_OFFSET,
+  EFFECT_HEADER_SIZE,
+  EFFECT_RECORD_SIZE,
+  EFFECT_TABLE_OFFSET,
+  EFFECT_TABLE_SIZE,
+  OXIDAW_MAX_EFFECT_PARAMS,
+  OXIDAW_MAX_EFFECTS,
+  OXIDAW_MAX_INSERTS,
+  OXIDAW_MAX_TEMPO_SEGMENTS,
+  TEMPO_HEADER_SIZE,
+  TEMPO_SEGMENT_SIZE,
+  TEMPO_TABLE_OFFSET,
+  TEMPO_TABLE_SIZE,
+  effectTableOffset,
+  tempoTableOffset,
   clamp,
   commandSlotByteOffset,
   dbToLinear,
@@ -49,16 +64,20 @@ describe('§10.2 constants', () => {
   });
 
   it('matches the doc table exactly', () => {
-    expect(OXIDAW_LAYOUT_VERSION).toBe(2);
+    expect(OXIDAW_LAYOUT_VERSION).toBe(3);
     expect(OXIDAW_COMMAND_CAPACITY).toBe(1024);
     expect(OXIDAW_COMMAND_SLOT_SIZE).toBe(16);
     expect(OXIDAW_MAX_CHANNELS).toBe(2);
-    expect(OXIDAW_SHM_BYTES).toBe(87424);
-    expect(OXIDAW_SHM_BYTES).toBe(0x15580);
+    expect(OXIDAW_SHM_BYTES).toBe(169600);
+    expect(OXIDAW_SHM_BYTES).toBe(0x29680);
     expect(OXIDAW_MAX_TRACKS).toBe(64);
     expect(OXIDAW_MAX_BUFFERS).toBe(256);
     expect(OXIDAW_MAX_CLIPS).toBe(1024);
     expect(OXIDAW_RENDER_QUANTUM).toBe(128);
+    expect(OXIDAW_MAX_EFFECTS).toBe(256);
+    expect(OXIDAW_MAX_INSERTS).toBe(8);
+    expect(OXIDAW_MAX_EFFECT_PARAMS).toBe(16);
+    expect(OXIDAW_MAX_TEMPO_SEGMENTS).toBe(1024);
   });
 
   it('command capacity is a power of two (required by the index & (capacity-1) mask)', () => {
@@ -83,6 +102,7 @@ describe('§10.3 header offsets — 0x0000-0x003F', () => {
     ['max_tracks', HEADER_OFFSET.MAX_TRACKS, 0x0030],
     ['max_buffers', HEADER_OFFSET.MAX_BUFFERS, 0x0034],
     ['max_clips', HEADER_OFFSET.MAX_CLIPS, 0x0038],
+    ['effect_table_offset', HEADER_OFFSET.EFFECT_TABLE_OFFSET, 0x003c],
   ])('%s is at 0x%s', (_name, actual, expected) => {
     expect(actual).toBe(expected);
   });
@@ -210,11 +230,53 @@ describe('v2 regions (ADR-0009)', () => {
     });
   });
 
-  it('table 1 follows table 0 and ends at OXIDAW_SHM_BYTES', () => {
+  it('table 1 follows table 0 and ends where v3 begins', () => {
     expect(arrangementTableOffset(0)).toBe(0x5500);
     expect(arrangementTableOffset(1)).toBe(0xd540);
     expect(arrangementTableOffset(7)).toBe(0xd540);
-    expect(arrangementTableOffset(1) + ARRANGEMENT_TABLE_SIZE).toBe(OXIDAW_SHM_BYTES);
+    expect(arrangementTableOffset(1) + ARRANGEMENT_TABLE_SIZE).toBe(EFFECT_TABLE_OFFSET);
+  });
+});
+
+describe('v3 regions (ADR-0011)', () => {
+  it('region offsets and sizes', () => {
+    expect(EFFECT_TABLE_OFFSET).toBe(0x15580);
+    expect(EFFECT_TABLE_SIZE).toBe(0x8040);
+    expect(EFFECT_HEADER_SIZE).toBe(0x40);
+    expect(EFFECT_RECORD_SIZE).toBe(128);
+    expect(TEMPO_TABLE_OFFSET).toBe(0x25600);
+    expect(TEMPO_TABLE_SIZE).toBe(0x2040);
+    expect(TEMPO_HEADER_SIZE).toBe(0x40);
+    expect(TEMPO_SEGMENT_SIZE).toBe(8);
+  });
+
+  it('effect record fields', () => {
+    expect(EFFECT_FIELD_OFFSET).toEqual({
+      INSTANCE_SLOT: 0x00,
+      TYPE_ID: 0x04,
+      EPOCH: 0x08,
+      CHAIN: 0x0c,
+      POSITION: 0x10,
+      ENABLED: 0x14,
+      ARENA_OFFSET: 0x18,
+      ARENA_LEN: 0x1c,
+      PARAMS: 0x20,
+    });
+  });
+
+  it('commands 258 and 259', () => {
+    expect(CommandTag.EFFECT_PARAM).toBe(258);
+    expect(CommandTag.EFFECT_ENABLED).toBe(259);
+  });
+
+  it('tables alternate and the tempo tables end at OXIDAW_SHM_BYTES', () => {
+    expect(effectTableOffset(0)).toBe(0x15580);
+    expect(effectTableOffset(1)).toBe(0x1d5c0);
+    expect(effectTableOffset(3)).toBe(0x1d5c0);
+    expect(effectTableOffset(1) + EFFECT_TABLE_SIZE).toBe(TEMPO_TABLE_OFFSET);
+    expect(tempoTableOffset(0)).toBe(0x25600);
+    expect(tempoTableOffset(1)).toBe(0x27640);
+    expect(tempoTableOffset(1) + TEMPO_TABLE_SIZE).toBe(OXIDAW_SHM_BYTES);
   });
 });
 

@@ -190,6 +190,13 @@ export class MessagePortTransport implements TransportChannel {
   setTrackGain(): void {}
   setTrackPan(): void {}
   swapArrangement(): void {}
+  // No clips, so no effects either; reporting success keeps the sync from retrying forever.
+  setEffectParam(): boolean {
+    return true;
+  }
+  setEffectEnabled(): boolean {
+    return true;
+  }
 
   getTelemetry(): TelemetrySnapshot {
     return this.latestTelemetry;

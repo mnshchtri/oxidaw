@@ -1,10 +1,12 @@
 <script lang="ts">
-  import type { Track } from '../project/model';
+  import type { Project } from '../project/model';
+  import { rack } from '../effects/rack.svelte';
   import ChannelStrip from './ChannelStrip.svelte';
   import Meter from './Meter.svelte';
   import { isAudible } from './actions';
 
-  let { tracks }: { tracks: Track[] } = $props();
+  let { project }: { project: Project } = $props();
+  const tracks = $derived(project.tracks);
 </script>
 
 <section class="mixer" aria-label="Mixer" data-testid="mixer">
@@ -15,6 +17,16 @@
   {/each}
   <div class="master" data-testid="master-strip">
     <span class="name">Master</span>
+    <button
+      type="button"
+      class="fx"
+      class:on={rack.isShowing({ kind: 'master' })}
+      aria-pressed={rack.isShowing({ kind: 'master' })}
+      aria-label="Effects for Master"
+      onclick={() => rack.toggle({ kind: 'master' })}
+      data-testid="master-fx-button"
+      >FX{project.masterEffects.length > 0 ? ` ${project.masterEffects.length}` : ''}</button
+    >
     <Meter trackId={null} label="Master level" />
   </div>
 </section>
@@ -45,6 +57,19 @@
   .master .name {
     font-size: 0.75rem;
     font-weight: 600;
+  }
+
+  .fx {
+    width: 100%;
+    padding: 0.1rem 0.4rem;
+    font-size: 0.68rem;
+    font-weight: 700;
+  }
+
+  .fx.on {
+    background: var(--dw-accent);
+    border-color: var(--dw-accent);
+    color: #000;
   }
 
   .empty {

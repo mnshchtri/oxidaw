@@ -11,6 +11,7 @@
   import Meter from './Meter.svelte';
   import { deleteTrack, formatVolume, updateTrack } from './actions';
   import { TRACK_KIND_ICONS } from './track-kind-icons';
+  import { rack } from '../effects/rack.svelte';
 
   let { track, project }: { track: Track; project: Project } = $props();
 
@@ -94,6 +95,17 @@
       aria-label={`Solo ${track.name}`}
       onclick={() => updateTrack(track.id, 'soloed', !track.soloed)}
       data-testid="solo-button">S</button
+    >
+    <button
+      type="button"
+      class="toggle fx"
+      class:on={rack.isShowing({ kind: 'track', trackId: track.id })}
+      class:active={track.effects.length > 0}
+      aria-pressed={rack.isShowing({ kind: 'track', trackId: track.id })}
+      aria-label={`Effects for ${track.name}`}
+      title={`Effects (${track.effects.length})`}
+      onclick={() => rack.toggle({ kind: 'track', trackId: track.id })}
+      data-testid="track-fx-button">FX</button
     >
     <input
       type="range"
@@ -196,6 +208,20 @@
   .solo.on {
     background: var(--dw-ok);
     border-color: var(--dw-ok);
+    color: #000;
+  }
+
+  .fx {
+    width: 1.9rem;
+  }
+
+  .fx.active:not(.on) {
+    color: var(--dw-accent);
+  }
+
+  .fx.on {
+    background: var(--dw-accent);
+    border-color: var(--dw-accent);
     color: #000;
   }
 

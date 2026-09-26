@@ -1,4 +1,4 @@
-# `oxidaw-wasm` ABI reference (M1, layout v2 at M2)
+# `oxidaw-wasm` ABI reference (M1, layout v2 at M2, v3 at M3)
 
 Authoritative handoff doc for the frontend (worklet/UI glue) side of M1
 "hello audio". This documents what `oxidaw-wasm` actually exports today —
@@ -38,10 +38,15 @@ depends on (`+atomics,+bulk-memory`, `--shared-memory`, `--import-memory`,
 `--max-memory=1073741824`). CI (`.github/workflows/rust.yml`'s `wasm-build`
 job) runs this exact invocation as a regression gate.
 
-Verified output (M2, layout v2): a 25,372-byte `.wasm` artifact that
+Verified output (M3 phase 3a, layout v3, nightly 2026-09-25): a
+194,639-byte `.wasm` artifact (19 KB gzipped; M2's was 25,372 bytes — the
+growth is mostly a data segment holding the initial image of the
+`Option<Engine>` static, whose `None` isn't all-zero bytes and so can't go
+in zero-initialised memory) that
 exports exactly the six functions below and imports its memory as
-`env.memory` with `min=18 max=16384 shared=true` (64 KiB pages — `18`
-pages covers the statics including the 87,424-byte control block,
+`env.memory` with `min=21 max=16384 shared=true` (64 KiB pages — `21`
+pages covers the statics including the 169,600-byte control block and the
+~146 KB effect pool,
 `16384` pages = 1 GiB matches `--max-memory`; ADR-0009 §2 raised it from
 M1's 256 MiB for decoded clip audio). The app creates the memory with
 `initial: 256` (16 MiB) regardless. Confirmed by manually parsing the compiled binary's
@@ -213,12 +218,15 @@ Restated from §10 for convenience; §10 is authoritative if this and
 | Meters (v2) | `0x4100` | 65 × 8 B | engine-written `{peak_l, peak_r}`; master then track slots — §10.7 |
 | Buffer table (v2) | `0x4500` | 256 × 16 B | UI-written `{byte_offset, frames, channels, _}` |
 | Arrangement A / B (v2) | `0x5500` / `0xD540` | `0x8040` each | UI-written, double-buffered clip tables |
+| Effect tables A / B (v3) | `0x15580` / `0x1D5C0` | `0x8040` each | UI-written, 128-byte effect records — §10.8 |
+| Tempo tables A / B (v3) | `0x25600` / `0x27640` | `0x2040` each | UI-written `{start_frame, seconds_per_beat}` segments |
 
-Total `SHM_BYTES = 87424` (`0x15580`). `SHM_ALIGN = 64`.
+Total `SHM_BYTES = 169600` (`0x29680`). `SHM_ALIGN = 64`.
 
 Command tags: `CMD_NOOP=0`, `CMD_TRANSPORT_PLAY=1`, `CMD_TRANSPORT_STOP=2`,
 `CMD_SET_FREQUENCY=3`, `CMD_SET_GAIN=4`, `CMD_TRANSPORT_SEEK=5`,
-`CMD_ARRANGEMENT_SWAP=6`, `CMD_TRACK_GAIN=256`, `CMD_TRACK_PAN=257`.
+`CMD_ARRANGEMENT_SWAP=6`, `CMD_TRACK_GAIN=256`, `CMD_TRACK_PAN=257`,
+`CMD_EFFECT_PARAM=258`, `CMD_EFFECT_ENABLED=259`.
 
 Telemetry status-flag bits: `ENGINE_READY=0x1`, `PLAYING=0x2`,
 `COMMAND_RING_OVERFLOW_SEEN=0x4`, `OUTPUT_CLIPPED=0x8`.

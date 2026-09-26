@@ -1,6 +1,6 @@
-// SharedEngineView — main-thread access to layout v2's regions (ADR-0009):
-// the buffer table and arrangement tables it writes, and the meters the
-// engine writes. Only exists on the SharedArrayBuffer path; the MessagePort
+// SharedEngineView — main-thread access to the regions layout v2 and v3 add
+// (ADR-0009, ADR-0011): the buffer, arrangement, effect and tempo tables it
+// writes, and the meters the engine writes. Only exists on the SharedArrayBuffer path; the MessagePort
 // fallback has no shared memory and so no clip playback.
 //
 // Ordering: every write here is a plain store. They become visible to the
@@ -9,6 +9,16 @@
 // which orders all earlier writes before it (§10.5 step 4).
 
 import {
+  effectTableOffset,
+  EFFECT_FIELD_OFFSET,
+  EFFECT_HEADER_SIZE,
+  EFFECT_RECORD_SIZE,
+  OXIDAW_MAX_EFFECT_PARAMS,
+  OXIDAW_MAX_EFFECTS,
+  OXIDAW_MAX_TEMPO_SEGMENTS,
+  tempoTableOffset,
+  TEMPO_HEADER_SIZE,
+  TEMPO_SEGMENT_SIZE,
   arrangementTableOffset,
   ARRANGEMENT_HEADER_SIZE,
   BUFFER_ENTRY_SIZE,
@@ -34,6 +44,27 @@ export interface ClipEntry {
   startFrame: number;
   lengthFrames: number;
   sourceOffsetFrames: number;
+}
+
+export interface EffectEntry {
+  instanceSlot: number;
+  typeId: number;
+  epoch: number;
+  /** 0 = master, `1 + track slot` = that track. */
+  chain: number;
+  position: number;
+  enabled: boolean;
+  /** Bytes from the start of the engine's linear memory; 0 with `arenaLen` 0 for no memory. */
+  arenaOffset: number;
+  /** f32s. */
+  arenaLen: number;
+  /** In the effect's parameter order, at most `OXIDAW_MAX_EFFECT_PARAMS`. */
+  params: readonly number[];
+}
+
+export interface TempoEntry {
+  startFrame: number;
+  secondsPerBeat: number;
 }
 
 /** Floats `readMeters` fills: `{peak_l, peak_r}` for master, then each track slot. */
@@ -75,6 +106,44 @@ export class SharedEngineView {
       this.u32[word + CLIP_FIELD_OFFSET.SOURCE_OFFSET_FRAMES / 4] = clip.sourceOffsetFrames;
     });
     this.u32[base / 4] = clips.length;
+  }
+
+  /** Replaces effect table `table & 1`. Only a new instance reads `enabled` and `params`; later changes are commands. */
+  writeEffects(table: number, effects: readonly EffectEntry[]): void {
+    if (effects.length > OXIDAW_MAX_EFFECTS) throw new RangeError(`${effects.length} effects`);
+    const base = effectTableOffset(table);
+    effects.forEach((effect, i) => {
+      if (effect.params.length > OXIDAW_MAX_EFFECT_PARAMS) {
+        throw new RangeError(`${effect.params.length} params`);
+      }
+      const word = (base + EFFECT_HEADER_SIZE + i * EFFECT_RECORD_SIZE) / 4;
+      this.u32[word + EFFECT_FIELD_OFFSET.INSTANCE_SLOT / 4] = effect.instanceSlot;
+      this.u32[word + EFFECT_FIELD_OFFSET.TYPE_ID / 4] = effect.typeId;
+      this.u32[word + EFFECT_FIELD_OFFSET.EPOCH / 4] = effect.epoch;
+      this.u32[word + EFFECT_FIELD_OFFSET.CHAIN / 4] = effect.chain;
+      this.u32[word + EFFECT_FIELD_OFFSET.POSITION / 4] = effect.position;
+      this.u32[word + EFFECT_FIELD_OFFSET.ENABLED / 4] = effect.enabled ? 1 : 0;
+      this.u32[word + EFFECT_FIELD_OFFSET.ARENA_OFFSET / 4] = effect.arenaOffset;
+      this.u32[word + EFFECT_FIELD_OFFSET.ARENA_LEN / 4] = effect.arenaLen;
+      const params = word + EFFECT_FIELD_OFFSET.PARAMS / 4;
+      this.f32.fill(0, params, params + OXIDAW_MAX_EFFECT_PARAMS);
+      this.f32.set(effect.params, params);
+    });
+    this.u32[base / 4] = effects.length;
+  }
+
+  /** Replaces tempo table `table & 1`. `segments` must be sorted by `startFrame`, the first at 0. */
+  writeTempo(table: number, segments: readonly TempoEntry[]): void {
+    if (segments.length > OXIDAW_MAX_TEMPO_SEGMENTS) {
+      throw new RangeError(`${segments.length} tempo segments`);
+    }
+    const base = tempoTableOffset(table);
+    segments.forEach((segment, i) => {
+      const word = (base + TEMPO_HEADER_SIZE + i * TEMPO_SEGMENT_SIZE) / 4;
+      this.u32[word] = segment.startFrame;
+      this.f32[word + 1] = segment.secondsPerBeat;
+    });
+    this.u32[base / 4] = segments.length;
   }
 
   /** Copies the meters into `out` (length ≥ `METER_FLOATS`). Values may tear between tracks, which is fine for a meter. */

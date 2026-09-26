@@ -2,8 +2,18 @@
 // history.svelte.ts). Each edit is granular and addresses tracks by id, per
 // ADR-0007, so it can later be re-targeted to CRDT operations (M8).
 
+import { effectType } from '../effects/catalog';
 import type { Edit } from './history.svelte';
-import type { Asset, Clip, MeterChange, Project, TempoPoint, TimeSignature, Track } from './model';
+import type {
+  Asset,
+  Clip,
+  EffectInstance,
+  MeterChange,
+  Project,
+  TempoPoint,
+  TimeSignature,
+  Track,
+} from './model';
 
 function trackById(project: Project, id: string): Track {
   const track = project.tracks.find((t) => t.id === id);
@@ -83,8 +93,8 @@ export function removeClip(project: Project, trackId: string, clipId: string): E
   };
 }
 
-/** Fields a track edit may change. `id` and `kind` are fixed for a track's lifetime; clips have their own edits. */
-export type EditableTrackField = Exclude<keyof Track, 'id' | 'kind' | 'clips'>;
+/** Fields a track edit may change. `id` and `kind` are fixed for a track's lifetime; clips and effects have their own edits. */
+export type EditableTrackField = Exclude<keyof Track, 'id' | 'kind' | 'clips' | 'effects'>;
 
 const TRACK_FIELD_LABELS: Record<EditableTrackField, string> = {
   name: 'Rename track',
@@ -232,5 +242,103 @@ export function removeMeterChange(project: Project, bar: number): Edit {
     revert: (p) => {
       insertSorted(p.meterMap, { ...snapshot }, (m) => m.bar);
     },
+  };
+}
+
+// Effects (ADR-0011 §6). A chain belongs to a track, or to the master when
+// `trackId` is `null`. After it is added, an effect is found by its id in
+// whichever chain holds it, so the rack never has to pass the owner along.
+
+/** The chain of track `trackId`, or the master chain for `null`. */
+export function chainOf(project: Project, trackId: string | null): EffectInstance[] {
+  return trackId === null ? project.masterEffects : trackById(project, trackId).effects;
+}
+
+function locateEffect(p: Project, id: string): { chain: EffectInstance[]; index: number } {
+  for (const chain of [p.masterEffects, ...p.tracks.map((t) => t.effects)]) {
+    const index = chain.findIndex((e) => e.id === id);
+    if (index >= 0) return { chain, index };
+  }
+  throw new Error(`no effect ${id}`);
+}
+
+function effectName(effect: EffectInstance): string {
+  return effectType(effect.type)?.name ?? effect.type;
+}
+
+/** Appends `effect` to a chain. */
+export function addEffect(trackId: string | null, effect: EffectInstance): Edit {
+  return {
+    label: `Add ${effectName(effect)}`,
+    apply: (p) => {
+      chainOf(p, trackId).push(copy(effect));
+    },
+    revert: (p) => {
+      const { chain, index } = locateEffect(p, effect.id);
+      chain.splice(index, 1);
+    },
+  };
+}
+
+export function removeEffect(project: Project, id: string): Edit {
+  const { chain, index } = locateEffect(project, id);
+  const snapshot = copy(chain[index]);
+  // Which chain it was in: the master, or the track whose chain it is.
+  const owner = project.tracks.find((t) => t.effects === chain)?.id ?? null;
+  return {
+    label: `Remove ${effectName(snapshot)}`,
+    apply: (p) => {
+      const found = locateEffect(p, id);
+      found.chain.splice(found.index, 1);
+    },
+    revert: (p) => {
+      chainOf(p, owner).splice(index, 0, copy(snapshot));
+    },
+  };
+}
+
+/** Moves an effect to position `to` within its chain. */
+export function moveEffect(project: Project, id: string, to: number): Edit {
+  const from = locateEffect(project, id).index;
+  const move = (p: Project, target: number) => {
+    const { chain, index } = locateEffect(p, id);
+    const [effect] = chain.splice(index, 1);
+    chain.splice(target, 0, effect);
+  };
+  return {
+    label: 'Move effect',
+    apply: (p) => move(p, to),
+    revert: (p) => move(p, from),
+  };
+}
+
+/** Sets one parameter. A slider drag merges into one undo step per effect and parameter. */
+export function setEffectParam(project: Project, id: string, param: string, value: number): Edit {
+  const { chain, index } = locateEffect(project, id);
+  const before = chain[index].params[param];
+  const set = (p: Project, v: number) => {
+    const found = locateEffect(p, id);
+    found.chain[found.index].params[param] = v;
+  };
+  return {
+    label: `Change ${effectName(chain[index])}`,
+    mergeKey: `fx:${id}:${param}`,
+    apply: (p) => set(p, value),
+    revert: (p) => set(p, before),
+  };
+}
+
+/** Enables or bypasses an effect. */
+export function setEffectEnabled(project: Project, id: string, enabled: boolean): Edit {
+  const { chain, index } = locateEffect(project, id);
+  const before = chain[index].enabled;
+  const set = (p: Project, v: boolean) => {
+    const found = locateEffect(p, id);
+    found.chain[found.index].enabled = v;
+  };
+  return {
+    label: `${enabled ? 'Enable' : 'Bypass'} ${effectName(chain[index])}`,
+    apply: (p) => set(p, enabled),
+    revert: (p) => set(p, before),
   };
 }

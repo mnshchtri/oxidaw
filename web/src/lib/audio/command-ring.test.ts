@@ -125,6 +125,19 @@ describe('CommandRingProducer', () => {
     ]);
   });
 
+  it('effect commands pack slot and parameter into target_id', () => {
+    expect(producer.setEffectParam(255, 15, -6.5)).toBe(true);
+    expect(producer.setEffectParam(3, 0, NaN)).toBe(false);
+    producer.setEffectEnabled(7, false);
+    producer.setEffectEnabled(7, true);
+    const drained = drainAsConsumer(sab);
+    expect(drained.map((c) => [c.tag, c.targetId, c.value])).toEqual([
+      [CommandTag.EFFECT_PARAM, (255 << 8) | 15, -6.5],
+      [CommandTag.EFFECT_ENABLED, 7, 0],
+      [CommandTag.EFFECT_ENABLED, 7, 1],
+    ]);
+  });
+
   it('preserves FIFO order across many commands, and the consumer can drain them incrementally', () => {
     for (let i = 0; i < 10; i++) {
       producer.setFrequency(0, 100 + i);

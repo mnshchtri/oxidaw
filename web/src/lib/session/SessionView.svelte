@@ -10,6 +10,8 @@
   import { sessionStore } from '../project/session-store.svelte';
   import { hubHref } from '../router.svelte';
   import Mixer from './Mixer.svelte';
+  import EffectRack from '../effects/EffectRack.svelte';
+  import { rack } from '../effects/rack.svelte';
   import SessionToolbar from './SessionToolbar.svelte';
   import Timeline from './Timeline.svelte';
   import { TempoMap } from '../project/tempo';
@@ -46,6 +48,7 @@
     return () => {
       sessionAudio.close();
       selection.current = null;
+      rack.target = null;
     };
   });
 
@@ -145,9 +148,17 @@
         Some audio won't play: the engine plays up to 64 audio tracks and 1024 clips.
       </p>
     {/if}
+    {#if sessionAudio.syncStatus.effectsDropped > 0}
+      <p class="notice" data-testid="effect-limits">
+        Some effects are bypassed: the engine runs up to 256 effects in a session.
+      </p>
+    {/if}
     <Timeline project={sessionStore.project} {playheadSec} />
+    {#if rack.target}
+      <EffectRack project={sessionStore.project} />
+    {/if}
     {#if mixerOpen}
-      <Mixer tracks={sessionStore.project.tracks} />
+      <Mixer project={sessionStore.project} />
     {/if}
     {#if engineOpen}
       <div class="engine-drawer">

@@ -24,6 +24,10 @@
 #![cfg_attr(not(test), no_std)]
 #![warn(missing_docs)]
 
+pub mod biquad;
+pub mod denormal;
+pub mod effect;
+pub mod effects;
 pub mod osc;
 pub mod smoothing;
 

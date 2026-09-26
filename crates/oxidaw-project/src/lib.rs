@@ -1,4 +1,4 @@
-//! Versioned project document format (schema v3): the JSON a project is
+//! Versioned project document format (schema v4): the JSON a project is
 //! saved as, in the browser today (IndexedDB) and on the server from M5.
 //!
 //! Per `docs/adr/0008-project-sessions-local-persistence.md`, the *live*
@@ -6,8 +6,8 @@
 //! (`web/src/lib/project/`). This crate owns the *document format*: the
 //! serde types, validation, and migrations, so that native code
 //! (`oxidaw-render` at M6, `oxidaw-server` at M5) reads exactly what the
-//! browser writes. `tests/fixtures/project-v3.json` is the golden document
-//! both sides test against; `project-v1.json` and `project-v2.json` are kept
+//! browser writes. `tests/fixtures/project-v4.json` is the golden document
+//! both sides test against; `project-v1.json` to `project-v3.json` are kept
 //! to test migration.
 //!
 //! ADR-0007's CRDT-readiness rules still apply: every addressable entity
@@ -18,13 +18,16 @@
 pub mod audio;
 #[cfg(target_arch = "wasm32")]
 pub mod decoder_abi;
+pub mod effects;
 pub mod tempo;
+
+pub use effects::{EffectInstance, MAX_CHAIN_EFFECTS};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// The schema version this crate writes, and the newest it can read.
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 /// Inclusive tempo range accepted by validation, in beats per minute.
 pub const TEMPO_RANGE_BPM: (f64, f64) = (20.0, 999.0);
@@ -69,6 +72,8 @@ pub struct Project {
     /// Imported audio files, referenced by [`Clip::asset_id`]. The original
     /// bytes live outside the document (OPFS in the browser; ADR-0009).
     pub assets: Vec<Asset>,
+    /// The master bus's effect chain, in processing order (ADR-0011).
+    pub master_effects: Vec<EffectInstance>,
 }
 
 /// One imported audio file.
@@ -156,6 +161,9 @@ pub struct Track {
     pub soloed: bool,
     /// Clips on this track, in no particular order. Only audio tracks have any.
     pub clips: Vec<Clip>,
+    /// Insert effects, in processing order, before the volume and pan
+    /// (ADR-0011).
+    pub effects: Vec<EffectInstance>,
 }
 
 /// What a track records/plays. Serialized as a camelCase string
@@ -209,9 +217,39 @@ pub fn load(json: &str) -> Result<Project, ProjectError> {
     if version <= 2 {
         value = migrate_v2_to_v3(value)?;
     }
-    let project: Project = serde_json::from_value(value)?;
+    if version <= 3 {
+        value = migrate_v3_to_v4(value)?;
+    }
+    let mut project: Project = serde_json::from_value(value)?;
+    effects::fill_defaults(&mut project.master_effects);
+    for track in &mut project.tracks {
+        effects::fill_defaults(&mut track.effects);
+    }
     project.validate()?;
     Ok(project)
+}
+
+/// v4 adds effect chains (ADR-0011): `masterEffects`, and `effects` per
+/// track, all empty in a migrated document.
+fn migrate_v3_to_v4(mut value: serde_json::Value) -> Result<serde_json::Value, ProjectError> {
+    use serde_json::{json, Value};
+    let malformed =
+        || ProjectError::Invalid("v3 document is not an object with a tracks array".into());
+
+    let project = value.as_object_mut().ok_or_else(malformed)?;
+    project.insert("schemaVersion".into(), json!(4));
+    project.insert("masterEffects".into(), json!([]));
+    let tracks = project
+        .get_mut("tracks")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(malformed)?;
+    for track in tracks {
+        track
+            .as_object_mut()
+            .ok_or_else(malformed)?
+            .insert("effects".into(), json!([]));
+    }
+    Ok(value)
 }
 
 /// v2 adds `assets` (project-wide) and `clips` (per track), both empty in
@@ -326,11 +364,13 @@ impl Project {
             asset.validate()?;
             assets.insert(asset.id, asset);
         }
+        effects::validate_chain("the master", &self.master_effects, &mut seen)?;
         for track in &self.tracks {
             if !seen.insert(track.id) {
                 return invalid(format!("duplicate id {}", track.id));
             }
             track.validate()?;
+            effects::validate_chain(&format!("track {}", track.id), &track.effects, &mut seen)?;
             if track.kind != TrackKind::Audio && !track.clips.is_empty() {
                 return invalid(format!(
                     "track {} is not an audio track but has clips",
@@ -487,7 +527,8 @@ fn is_hex_color(s: &str) -> bool {
 mod tests {
     use super::*;
 
-    const FIXTURE: &str = include_str!("../tests/fixtures/project-v3.json");
+    const FIXTURE: &str = include_str!("../tests/fixtures/project-v4.json");
+    const FIXTURE_V3: &str = include_str!("../tests/fixtures/project-v3.json");
     const FIXTURE_V2: &str = include_str!("../tests/fixtures/project-v2.json");
     const FIXTURE_V1: &str = include_str!("../tests/fixtures/project-v1.json");
 
@@ -502,6 +543,9 @@ mod tests {
         assert_eq!(project.tracks.len(), 3);
         assert_eq!(project.tracks[2].kind, TrackKind::DrumMachine);
         assert_eq!(project.tracks[0].clips[0].asset_id, project.assets[0].id);
+        assert_eq!(project.tracks[0].effects[1].effect_type, "parametric_eq");
+        assert!(!project.tracks[0].effects[1].enabled);
+        assert_eq!(project.master_effects.len(), 1);
 
         let reserialized = serde_json::to_string(&project).unwrap();
         assert_eq!(load(&reserialized).unwrap(), project);
@@ -517,10 +561,10 @@ mod tests {
 
     #[test]
     fn rejects_newer_schema_version() {
-        let json = FIXTURE.replacen("\"schemaVersion\":3", "\"schemaVersion\":4", 1);
+        let json = FIXTURE.replacen("\"schemaVersion\":4", "\"schemaVersion\":5", 1);
         assert!(matches!(
             load(&json),
-            Err(ProjectError::UnsupportedVersion { found: 4 })
+            Err(ProjectError::UnsupportedVersion { found: 5 })
         ));
     }
 
@@ -570,6 +614,25 @@ mod tests {
     }
 
     #[test]
+    fn migrates_v3_documents_to_empty_chains() {
+        let project = load(FIXTURE_V3).expect("v3 fixture migrates");
+        assert_eq!(project.schema_version, SCHEMA_VERSION);
+        assert!(project.master_effects.is_empty());
+        assert!(project.tracks.iter().all(|t| t.effects.is_empty()));
+        assert_eq!(project.tracks[0].clips.len(), 1);
+    }
+
+    #[test]
+    fn missing_effect_params_take_their_defaults() {
+        let project = fixture();
+        let eq3 = &project.tracks[0].effects[0];
+        assert_eq!(eq3.params.len(), 8);
+        assert_eq!(eq3.params["low_gain"], 3.0);
+        assert_eq!(eq3.params["low_freq"], 120.0);
+        assert_eq!(project.tracks[0].effects[1].params.len(), 16);
+    }
+
+    #[test]
     fn rejects_missing_schema_version() {
         assert!(matches!(load("{}"), Err(ProjectError::Invalid(_))));
     }
@@ -590,7 +653,7 @@ mod tests {
     fn rejects_out_of_range_values() {
         // An array of plain function pointers: closures that capture nothing
         // coerce to `fn(&mut Project)`, so they can share one array type.
-        let cases: [fn(&mut Project); 25] = [
+        let cases: [fn(&mut Project); 33] = [
             |p| p.tempo_map[0].bpm = 10.0,
             |p| p.tempo_map[1].bpm = f64::NAN,
             |p| p.tempo_map[0].beat = 1.0,
@@ -618,6 +681,39 @@ mod tests {
             |p| {
                 let clip = p.tracks[0].clips.remove(0);
                 p.tracks[1].clips.push(clip); // an instrument track
+            },
+            |p| p.tracks[0].effects[0].effect_type = "flanger9000".into(),
+            |p| {
+                p.tracks[0].effects[0].params.insert("nope".into(), 0.0);
+            },
+            |p| {
+                p.tracks[0].effects[0]
+                    .params
+                    .insert("low_gain".into(), 30.0);
+            },
+            |p| {
+                p.tracks[0].effects[0]
+                    .params
+                    .insert("low_gain".into(), f64::NAN);
+            },
+            |p| {
+                p.tracks[0].effects[1]
+                    .params
+                    .insert("band1_shape".into(), 1.5);
+            },
+            |p| p.master_effects[0].id = p.tracks[0].id,
+            |p| {
+                let effect = p.tracks[0].effects[0].clone();
+                p.tracks[1].effects.push(effect); // same id twice
+            },
+            |p| {
+                let effect = p.master_effects[0].clone();
+                p.master_effects = (0..=MAX_CHAIN_EFFECTS)
+                    .map(|n| EffectInstance {
+                        id: Uuid::from_u128(n as u128 + 1),
+                        ..effect.clone()
+                    })
+                    .collect();
             },
         ];
         for (i, mutate) in cases.iter().enumerate() {

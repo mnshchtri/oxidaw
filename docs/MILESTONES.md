@@ -5,10 +5,10 @@ Status legend: ✅ done · 🔄 in progress · ⬜ not started
 | Milestone | Status |
 |---|---|
 | M0 — Research + ADRs + ARCHITECTURE.md + repo skeleton + CI | ✅ done |
-| M1 — Hello audio (WASM sine wave in AudioWorklet, SAB command queue, latency report) | ⬜ |
+| M1 — Hello audio (WASM sine wave in AudioWorklet, SAB command queue, latency report) | ✅ (Firefox/Safari latency numbers pending) |
 | S — Project hub + DAW sessions ([ADR-0008](adr/0008-project-sessions-local-persistence.md)), phase 1 | 🔄 |
 | M2 — Engine core: transport, tempo, tracks, mixer, metering | ✅ ([ADR-0009](adr/0009-audio-tracks.md), [ADR-0010](adr/0010-tempo-map.md)) |
-| M3 — DSP effects + preset system + effects rack UI | ⬜ |
+| M3 — DSP effects + preset system + effects rack UI | 🔄 phase 3a done ([ADR-0011](adr/0011-effects.md)) |
 | M4 — Timeline editing, undo/redo, recording | ⬜ |
 | M5 — Backend: auth, project save/load, uploads, presets | ⬜ |
 | M6 — Offline export + WASM/native parity test | ⬜ |
@@ -177,6 +177,13 @@ no tempo ramps, time-stretching or metronome (ADR-0010 §7).
 - `Effect` trait + parameter descriptor system; auto-generated control panel UI from descriptors.
 - Preset system: serde JSON, versioned, factory presets ("Vocal Warmth", "Punchy Drums", "Lo-Fi", "Big Room Reverb").
 - Effects rack UI: drag-to-reorder insert slots.
+
+Delivered in four phases ([ADR-0011](adr/0011-effects.md) §8):
+
+- [x] **3a — framework + EQ:** `Effect` trait, descriptors, generated `effect-catalog.json`; static effect pool and chains (pre-fader track inserts, master chain); layout v3 (effect and tempo tables, `CMD_EFFECT_PARAM`/`CMD_EFFECT_ENABLED`, ARCHITECTURE §10.8); effect memory arena; schema v4 (`Track.effects`, `Project.masterEffects`); `EffectSync`; rack with generated panels, drag/Move buttons/Alt+↑↓ reorder, bypass, undo; `eq3`, `parametric_eq`; [`docs/dsp/biquad.md`](dsp/biquad.md).
+- [ ] **3b — dynamics:** `compressor`, `limiter`, `gate`; `docs/dsp/dynamics.md`.
+- [ ] **3c — time and modulation:** `delay` (tempo sync), `chorus`, `reverb`; `docs/dsp/reverb.md`.
+- [ ] **3d — distortion + presets:** `distortion` (4× oversampling), preset format, factory and user presets.
 
 ## M4 — Timeline editing, undo/redo, recording
 

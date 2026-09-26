@@ -94,6 +94,21 @@ export class TempoMap {
     return Math.max(0, Math.round(this.beatToSeconds(beat) * sampleRate));
   }
 
+  /**
+   * The tempo map as the engine's tempo table wants it (ADR-0011 §3): one
+   * `{startFrame, secondsPerBeat}` per tempo point, starts rounded the way
+   * `beatToFrame` rounds a clip's. Points past the u32 frame range can't be
+   * represented and are left out.
+   */
+  engineSegments(sampleRate: number): { startFrame: number; secondsPerBeat: number }[] {
+    return this.tempo
+      .map((segment) => ({
+        startFrame: Math.max(0, Math.round(segment.seconds * sampleRate)),
+        secondsPerBeat: segment.secondsPerBeat,
+      }))
+      .filter((segment) => segment.startFrame <= 0xffff_ffff);
+  }
+
   frameToBeat(frame: number, sampleRate: number): number {
     return this.secondsToBeat(frame / sampleRate);
   }

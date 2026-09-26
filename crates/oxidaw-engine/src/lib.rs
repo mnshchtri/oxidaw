@@ -19,6 +19,7 @@
 #![cfg_attr(not(test), no_std)]
 #![warn(missing_docs)]
 
+pub mod effects;
 pub mod engine;
 pub mod shm;
 

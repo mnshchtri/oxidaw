@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
+import { createEffect, effectType } from '../effects/catalog';
 import {
+  addEffect,
+  moveEffect,
+  removeEffect,
+  setEffectEnabled,
+  setEffectParam,
   addMeterChange,
   addTempoPoint,
   addTrack,
@@ -169,5 +175,70 @@ describe('edits', () => {
     edit.apply(project);
     edit.revert(project);
     expect(project.tracks[0].clips).toEqual([clip]);
+  });
+});
+
+describe('effect edits', () => {
+  const eq3 = () => createEffect(effectType('eq3')!);
+
+  it('addEffect appends to a track chain or the master, and reverts', () => {
+    const project = projectWithTracks(1);
+    const [a, b, m] = [eq3(), eq3(), eq3()];
+    const trackId = project.tracks[0].id;
+    addEffect(trackId, a).apply(project);
+    const add = addEffect(trackId, b);
+    add.apply(project);
+    addEffect(null, m).apply(project);
+    expect(project.tracks[0].effects.map((e) => e.id)).toEqual([a.id, b.id]);
+    expect(project.masterEffects.map((e) => e.id)).toEqual([m.id]);
+    expect(validateProject(project)).toBeNull();
+    add.revert(project);
+    expect(project.tracks[0].effects.map((e) => e.id)).toEqual([a.id]);
+  });
+
+  it('removeEffect puts the effect back in its chain and position', () => {
+    const project = projectWithTracks(1);
+    const effects = [eq3(), eq3(), eq3()];
+    for (const e of effects) addEffect(project.tracks[0].id, e).apply(project);
+    const edit = removeEffect(project, effects[1].id);
+    edit.apply(project);
+    expect(project.tracks[0].effects).toHaveLength(2);
+    edit.revert(project);
+    expect(project.tracks[0].effects.map((e) => e.id)).toEqual(effects.map((e) => e.id));
+    expect(project.masterEffects).toEqual([]);
+  });
+
+  it('moveEffect reorders within the chain and back', () => {
+    const project = projectWithTracks(0);
+    const effects = [eq3(), eq3(), eq3()];
+    for (const e of effects) addEffect(null, e).apply(project);
+    const edit = moveEffect(project, effects[0].id, 2);
+    edit.apply(project);
+    expect(project.masterEffects.map((e) => e.id)).toEqual([
+      effects[1].id,
+      effects[2].id,
+      effects[0].id,
+    ]);
+    edit.revert(project);
+    expect(project.masterEffects.map((e) => e.id)).toEqual(effects.map((e) => e.id));
+  });
+
+  it('setEffectParam merges per effect and parameter; setEffectEnabled toggles bypass', () => {
+    const project = projectWithTracks(1);
+    const effect = eq3();
+    addEffect(project.tracks[0].id, effect).apply(project);
+    const edit = setEffectParam(project, effect.id, 'low_gain', 6);
+    expect(edit.mergeKey).toBe(`fx:${effect.id}:low_gain`);
+    edit.apply(project);
+    expect(project.tracks[0].effects[0].params.low_gain).toBe(6);
+    edit.revert(project);
+    expect(project.tracks[0].effects[0].params.low_gain).toBe(0);
+
+    const bypass = setEffectEnabled(project, effect.id, false);
+    expect(bypass.label).toBe('Bypass 3-Band EQ');
+    bypass.apply(project);
+    expect(project.tracks[0].effects[0].enabled).toBe(false);
+    bypass.revert(project);
+    expect(project.tracks[0].effects[0].enabled).toBe(true);
   });
 });

@@ -1,6 +1,8 @@
 //! The shared-memory control block: byte-exact implementation of
-//! `docs/ARCHITECTURE.md` §10 ("Shared-memory layout", layout v2 — a strict
-//! extension of the frozen v1, see `docs/adr/0009-audio-tracks.md`).
+//! `docs/ARCHITECTURE.md` §10 ("Shared-memory layout", layout v3 — a strict
+//! extension of v2 (`docs/adr/0009-audio-tracks.md`), which extended the
+//! frozen v1; v3 adds the effect and tempo tables of
+//! `docs/adr/0011-effects.md`).
 //!
 //! This module is the Rust side of a hand-maintained contract with the
 //! TypeScript main-thread code (ADR-0001/ADR-0002's documented cost: "any
@@ -33,7 +35,7 @@ pub const SHM_MAGIC: u32 = 0x5744_584F;
 /// reading this field back out of the header after `oxidaw_init` returns
 /// and refusing to start if it disagrees — see [`OXIDAW_ERR_LAYOUT_VERSION`]
 /// and `docs/dsp/wasm-abi.md`'s "Deviations from ADR-0001" section.
-pub const LAYOUT_VERSION: u32 = 2;
+pub const LAYOUT_VERSION: u32 = 3;
 /// Must stay a power of two — the SPSC index math (`index & (capacity-1)`)
 /// depends on it.
 pub const COMMAND_CAPACITY: u32 = 1024;
@@ -48,8 +50,16 @@ pub const MAX_TRACKS: u32 = 64;
 pub const MAX_BUFFERS: u32 = 256;
 /// Clip records per arrangement table (v2).
 pub const MAX_CLIPS: u32 = 1024;
-/// Total size of the control block. `0x15580`.
-pub const SHM_BYTES: usize = 87424;
+/// Effect instances in the engine's pool, and records per effect table (v3).
+pub const MAX_EFFECTS: u32 = 256;
+/// Effects per chain (v3).
+pub const MAX_INSERTS: u32 = 8;
+/// Parameter values stored per effect record (v3).
+pub const MAX_EFFECT_PARAMS: usize = 16;
+/// Segments per tempo table (v3).
+pub const MAX_TEMPO_SEGMENTS: u32 = 1024;
+/// Total size of the control block. `0x29680`.
+pub const SHM_BYTES: usize = 169_600;
 /// The engine renders in fixed 128-frame quanta (Web Audio's native
 /// render quantum), independent of whatever block size a native host might
 /// choose to call `process_block` with — see [`crate::Engine::process_block`].
@@ -65,6 +75,8 @@ const _: () = assert!(
         + METERS_LEN
         + BUFFER_TABLE_LEN
         + 2 * ARRANGEMENT_TABLE_LEN
+        + 2 * EFFECT_TABLE_LEN
+        + 2 * TEMPO_TABLE_LEN
         == SHM_BYTES
 );
 
@@ -88,6 +100,9 @@ const OFF_ARRANGEMENT_OFFSET: usize = 0x002C;
 const OFF_MAX_TRACKS: usize = 0x0030;
 const OFF_MAX_BUFFERS: usize = 0x0034;
 const OFF_MAX_CLIPS: usize = 0x0038;
+// v3 field, in the last word v2 reserved. The tempo tables follow the
+// effect tables directly, so they need no header field of their own.
+const OFF_EFFECT_TABLE_OFFSET: usize = 0x003C;
 const HEADER_LEN: usize = 0x0040;
 
 // ---------------------------------------------------------------------
@@ -141,6 +156,13 @@ pub const CMD_ARRANGEMENT_SWAP: u32 = 6;
 pub const CMD_TRACK_GAIN: u32 = 256;
 /// Sets track slot `target_id`'s pan, clamped to `[-1, 1]` (v2).
 pub const CMD_TRACK_PAN: u32 = 257;
+/// Sets a parameter of an effect instance (v3): `target_id` is
+/// `instance_slot << 8 | param_index`, `value` a plain value in the
+/// parameter's unit (the effect clamps it).
+pub const CMD_EFFECT_PARAM: u32 = 258;
+/// Bypasses (`value == 0`) or enables (anything else) effect instance
+/// `target_id` (v3), with a 5 ms crossfade.
+pub const CMD_EFFECT_ENABLED: u32 = 259;
 
 /// One command slot's payload, decoded from its 16 bytes. `target_id`
 /// addresses parameters/voices numerically (never by name/string — see
@@ -249,6 +271,38 @@ const _: () = assert!(BUFFER_TABLE_LEN == MAX_BUFFERS as usize * BUFFER_ENTRY_SI
 const _: () =
     assert!(ARRANGEMENT_TABLE_LEN == ARRANGEMENT_HEADER_LEN + MAX_CLIPS as usize * CLIP_SIZE);
 
+// ---------------------------------------------------------------------
+// v3 regions — effect tables, tempo tables (ADR-0011)
+// ---------------------------------------------------------------------
+
+/// Byte offset of effect table 0; table 1 follows it directly. Each is a
+/// 0x40 header (`count` at +0) and `MAX_EFFECTS` 128-byte records. Table
+/// `generation & 1` is read on `CMD_ARRANGEMENT_SWAP`, like the clips.
+pub const EFFECT_TABLE_OFFSET: usize = 0x15580;
+const EFFECT_TABLE_LEN: usize = 0x8040;
+const EFFECT_HEADER_LEN: usize = 0x40;
+const EFFECT_RECORD_SIZE: usize = 128;
+
+/// Byte offset of tempo table 0; table 1 follows it directly. Each is a
+/// 0x40 header (`count` at +0) and `MAX_TEMPO_SEGMENTS` 8-byte
+/// `{start_frame u32, seconds_per_beat f32}` segments, sorted by frame.
+/// Swapped with the arrangement too.
+pub const TEMPO_TABLE_OFFSET: usize = 0x25600;
+const TEMPO_TABLE_LEN: usize = 0x2040;
+const TEMPO_HEADER_LEN: usize = 0x40;
+const TEMPO_SEGMENT_SIZE: usize = 8;
+
+/// Seconds per beat when the tempo table is empty (120 BPM).
+pub const DEFAULT_SECONDS_PER_BEAT: f32 = 0.5;
+
+const _: () = assert!(EFFECT_TABLE_OFFSET == ARRANGEMENT_OFFSET + 2 * ARRANGEMENT_TABLE_LEN);
+const _: () =
+    assert!(EFFECT_TABLE_LEN == EFFECT_HEADER_LEN + MAX_EFFECTS as usize * EFFECT_RECORD_SIZE);
+const _: () = assert!(EFFECT_RECORD_SIZE >= 32 + MAX_EFFECT_PARAMS * 4);
+const _: () = assert!(TEMPO_TABLE_OFFSET == EFFECT_TABLE_OFFSET + 2 * EFFECT_TABLE_LEN);
+const _: () =
+    assert!(TEMPO_TABLE_LEN == TEMPO_HEADER_LEN + MAX_TEMPO_SEGMENTS as usize * TEMPO_SEGMENT_SIZE);
+
 /// One buffer-table entry: interleaved f32 PCM at `byte_offset` in the
 /// engine's linear memory (see [`crate::engine::SampleMemory`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -275,6 +329,44 @@ pub struct ClipEntry {
     pub length_frames: u32,
     /// Frame within the buffer that plays at `start_frame`.
     pub source_offset_frames: u32,
+}
+
+/// One effect-table record: an instance in a chain.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct EffectEntry {
+    /// Index into the engine's pool, `< MAX_EFFECTS`.
+    pub instance_slot: u32,
+    /// The effect's `EffectDescriptor::type_id`.
+    pub type_id: u32,
+    /// Bumped by the main thread each time it gives `instance_slot` to a
+    /// new effect. A new `(instance_slot, epoch)` pair means "create the
+    /// instance"; a known one means "keep its state".
+    pub epoch: u32,
+    /// 0 = master, `1 + track slot` = that track.
+    pub chain: u32,
+    /// Position in the chain, `< MAX_INSERTS`.
+    pub position: u32,
+    /// Whether the effect starts enabled. Only read when the instance is
+    /// created; afterwards `CMD_EFFECT_ENABLED` changes it.
+    pub enabled: bool,
+    /// Byte offset of the instance's effect memory, relative to the
+    /// memory's base like a buffer's `byte_offset`. 0 with `arena_len` 0.
+    pub arena_offset: u32,
+    /// Length of the effect memory, in `f32`s.
+    pub arena_len: u32,
+    /// Parameter values, in descriptor order. Like `enabled`, only read
+    /// when the instance is created.
+    pub params: [f32; MAX_EFFECT_PARAMS],
+}
+
+/// One tempo-table segment: from `start_frame` on, a beat lasts
+/// `seconds_per_beat`.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct TempoSegment {
+    /// Timeline frame the segment starts at.
+    pub start_frame: u32,
+    /// Length of a quarter note, in seconds.
+    pub seconds_per_beat: f32,
 }
 
 /// `oxidaw_init` return codes (§10.1). Kept as plain `i32` constants rather
@@ -418,7 +510,8 @@ impl ShmView {
             self.write_u32_plain(OFF_MAX_TRACKS, MAX_TRACKS);
             self.write_u32_plain(OFF_MAX_BUFFERS, MAX_BUFFERS);
             self.write_u32_plain(OFF_MAX_CLIPS, MAX_CLIPS);
-            for off in (OFF_MAX_CLIPS + 4..HEADER_LEN).step_by(4) {
+            self.write_u32_plain(OFF_EFFECT_TABLE_OFFSET, EFFECT_TABLE_OFFSET as u32);
+            for off in (OFF_EFFECT_TABLE_OFFSET + 4..HEADER_LEN).step_by(4) {
                 self.write_u32_plain(off, 0);
             }
         }
@@ -728,6 +821,7 @@ impl ShmView {
                 max_tracks: self.read_u32_plain(OFF_MAX_TRACKS),
                 max_buffers: self.read_u32_plain(OFF_MAX_BUFFERS),
                 max_clips: self.read_u32_plain(OFF_MAX_CLIPS),
+                effect_table_offset: self.read_u32_plain(OFF_EFFECT_TABLE_OFFSET),
             }
         }
     }
@@ -842,6 +936,134 @@ impl ShmView {
         }
         self.store(base, count as u32);
     }
+
+    // -- v3: effect tables, tempo tables ---------------------------------
+
+    fn effect_table_offset(table: u32) -> usize {
+        EFFECT_TABLE_OFFSET + (table & 1) as usize * EFFECT_TABLE_LEN
+    }
+
+    /// Record count of effect table `table & 1`, clamped to `MAX_EFFECTS`.
+    #[must_use]
+    pub fn effect_count(self, table: u32) -> u32 {
+        self.load(Self::effect_table_offset(table)).min(MAX_EFFECTS)
+    }
+
+    /// Reads record `index` of effect table `table & 1`, or `None` past
+    /// `MAX_EFFECTS`.
+    #[must_use]
+    pub fn read_effect(self, table: u32, index: u32) -> Option<EffectEntry> {
+        if index >= MAX_EFFECTS {
+            return None;
+        }
+        let off = Self::effect_table_offset(table)
+            + EFFECT_HEADER_LEN
+            + index as usize * EFFECT_RECORD_SIZE;
+        Some(EffectEntry {
+            instance_slot: self.load(off),
+            type_id: self.load(off + 4),
+            epoch: self.load(off + 8),
+            chain: self.load(off + 12),
+            position: self.load(off + 16),
+            enabled: self.load(off + 20) != 0,
+            arena_offset: self.load(off + 24),
+            arena_len: self.load(off + 28),
+            params: core::array::from_fn(|i| f32::from_bits(self.load(off + 32 + i * 4))),
+        })
+    }
+
+    /// Replaces effect table `table & 1` with `effects` (truncated to
+    /// `MAX_EFFECTS`). The main thread's job; used by tests.
+    pub fn write_effects(self, table: u32, effects: &[EffectEntry]) {
+        let base = Self::effect_table_offset(table);
+        let count = effects.len().min(MAX_EFFECTS as usize);
+        for (i, e) in effects.iter().take(count).enumerate() {
+            let off = base + EFFECT_HEADER_LEN + i * EFFECT_RECORD_SIZE;
+            self.store(off, e.instance_slot);
+            self.store(off + 4, e.type_id);
+            self.store(off + 8, e.epoch);
+            self.store(off + 12, e.chain);
+            self.store(off + 16, e.position);
+            self.store(off + 20, u32::from(e.enabled));
+            self.store(off + 24, e.arena_offset);
+            self.store(off + 28, e.arena_len);
+            for (j, value) in e.params.iter().enumerate() {
+                self.store(off + 32 + j * 4, value.to_bits());
+            }
+        }
+        self.store(base, count as u32);
+    }
+
+    fn tempo_table_offset(table: u32) -> usize {
+        TEMPO_TABLE_OFFSET + (table & 1) as usize * TEMPO_TABLE_LEN
+    }
+
+    /// Segment count of tempo table `table & 1`, clamped to
+    /// `MAX_TEMPO_SEGMENTS`.
+    #[must_use]
+    pub fn tempo_count(self, table: u32) -> u32 {
+        self.load(Self::tempo_table_offset(table))
+            .min(MAX_TEMPO_SEGMENTS)
+    }
+
+    /// Reads segment `index` of tempo table `table & 1`, or `None` past
+    /// `MAX_TEMPO_SEGMENTS`.
+    #[must_use]
+    pub fn read_tempo(self, table: u32, index: u32) -> Option<TempoSegment> {
+        if index >= MAX_TEMPO_SEGMENTS {
+            return None;
+        }
+        let off = Self::tempo_table_offset(table)
+            + TEMPO_HEADER_LEN
+            + index as usize * TEMPO_SEGMENT_SIZE;
+        Some(TempoSegment {
+            start_frame: self.load(off),
+            seconds_per_beat: f32::from_bits(self.load(off + 4)),
+        })
+    }
+
+    /// Replaces tempo table `table & 1` with `segments` (truncated to
+    /// `MAX_TEMPO_SEGMENTS`). The main thread's job; used by tests.
+    pub fn write_tempo(self, table: u32, segments: &[TempoSegment]) {
+        let base = Self::tempo_table_offset(table);
+        let count = segments.len().min(MAX_TEMPO_SEGMENTS as usize);
+        for (i, s) in segments.iter().take(count).enumerate() {
+            let off = base + TEMPO_HEADER_LEN + i * TEMPO_SEGMENT_SIZE;
+            self.store(off, s.start_frame);
+            self.store(off + 4, s.seconds_per_beat.to_bits());
+        }
+        self.store(base, count as u32);
+    }
+
+    /// Seconds per beat at `frame` in tempo table `table & 1`: the last
+    /// segment starting at or before `frame`, found by binary search (at
+    /// most 10 probes). [`DEFAULT_SECONDS_PER_BEAT`] for an empty table,
+    /// a frame before the first segment, or a value that isn't a positive
+    /// finite number.
+    #[must_use]
+    pub fn seconds_per_beat_at(self, table: u32, frame: u64) -> f32 {
+        let count = self.tempo_count(table);
+        // Invariant: segments `< lo` start at or before `frame`; segments
+        // `>= hi` start after it.
+        let (mut lo, mut hi) = (0u32, count);
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            let start = self.read_tempo(table, mid).map_or(0, |s| s.start_frame);
+            if u64::from(start) <= frame {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        let Some(segment) = lo.checked_sub(1).and_then(|i| self.read_tempo(table, i)) else {
+            return DEFAULT_SECONDS_PER_BEAT;
+        };
+        if segment.seconds_per_beat.is_finite() && segment.seconds_per_beat > 0.0 {
+            segment.seconds_per_beat
+        } else {
+            DEFAULT_SECONDS_PER_BEAT
+        }
+    }
 }
 
 /// Returned by [`ShmView::push_command`] when the ring is full. Carries no
@@ -886,6 +1108,9 @@ pub struct Header {
     pub max_buffers: u32,
     /// [`MAX_CLIPS`] (v2).
     pub max_clips: u32,
+    /// Byte offset of effect table 0 (v3). The tempo tables follow the
+    /// two effect tables.
+    pub effect_table_offset: u32,
 }
 
 #[cfg(test)]
@@ -913,11 +1138,15 @@ mod tests {
     #[test]
     fn layout_constants_match_architecture_doc_section_10() {
         assert_eq!(SHM_MAGIC, 0x5744_584F);
-        assert_eq!(LAYOUT_VERSION, 2);
+        assert_eq!(LAYOUT_VERSION, 3);
         assert_eq!(COMMAND_CAPACITY, 1024);
         assert_eq!(COMMAND_SLOT_SIZE, 16);
         assert_eq!(MAX_CHANNELS, 2);
-        assert_eq!(SHM_BYTES, 0x15580);
+        assert_eq!(SHM_BYTES, 0x29680);
+        assert_eq!(MAX_EFFECTS, 256);
+        assert_eq!(MAX_INSERTS, 8);
+        assert_eq!(MAX_EFFECT_PARAMS, 16);
+        assert_eq!(MAX_TEMPO_SEGMENTS, 1024);
         assert_eq!(MAX_TRACKS, 64);
         assert_eq!(MAX_BUFFERS, 256);
         assert_eq!(MAX_CLIPS, 1024);
@@ -938,6 +1167,7 @@ mod tests {
         assert_eq!(OFF_MAX_TRACKS, 0x0030);
         assert_eq!(OFF_MAX_BUFFERS, 0x0034);
         assert_eq!(OFF_MAX_CLIPS, 0x0038);
+        assert_eq!(OFF_EFFECT_TABLE_OFFSET, 0x003C);
 
         assert_eq!(OFF_COMMAND_WRITE_INDEX, 0x0040);
         assert_eq!(OFF_COMMAND_DROPPED_COUNT, 0x0044);
@@ -963,6 +1193,11 @@ mod tests {
         assert_eq!(BUFFER_TABLE_OFFSET, 0x4500);
         assert_eq!(ARRANGEMENT_OFFSET, 0x5500);
         assert_eq!(ARRANGEMENT_OFFSET + ARRANGEMENT_TABLE_LEN, 0xD540);
+        assert_eq!(EFFECT_TABLE_OFFSET, 0x15580);
+        assert_eq!(EFFECT_TABLE_OFFSET + EFFECT_TABLE_LEN, 0x1D5C0);
+        assert_eq!(TEMPO_TABLE_OFFSET, 0x25600);
+        assert_eq!(TEMPO_TABLE_OFFSET + TEMPO_TABLE_LEN, 0x27640);
+        assert_eq!(TEMPO_TABLE_OFFSET + 2 * TEMPO_TABLE_LEN, SHM_BYTES);
     }
 
     #[test]
@@ -987,6 +1222,7 @@ mod tests {
         assert_eq!(h.max_tracks, MAX_TRACKS);
         assert_eq!(h.max_buffers, MAX_BUFFERS);
         assert_eq!(h.max_clips, MAX_CLIPS);
+        assert_eq!(h.effect_table_offset, EFFECT_TABLE_OFFSET as u32);
 
         let t = view
             .read_telemetry()
@@ -1269,5 +1505,81 @@ mod tests {
         assert_eq!(COMMAND_SLOTS_OFFSET + COMMAND_SLOTS_LEN, TELEMETRY_OFFSET);
         assert_eq!(TELEMETRY_OFFSET + TELEMETRY_LEN, 0x4100);
         assert_eq!(METERS_OFFSET, 0x4100);
+    }
+
+    #[test]
+    fn effect_tables_round_trip_and_are_independent() {
+        let mut region = new_region();
+        let view = unsafe { view_of(&mut region) };
+        view.init(48_000);
+
+        let mut entry = EffectEntry {
+            instance_slot: 255,
+            type_id: 2,
+            epoch: 7,
+            chain: 64,
+            position: 7,
+            enabled: true,
+            arena_offset: 0x0200_0000,
+            arena_len: 96_000,
+            params: [0.0; MAX_EFFECT_PARAMS],
+        };
+        entry.params[15] = -3.5;
+        view.write_effects(1, &[entry]);
+        assert_eq!(view.effect_count(0), 0);
+        assert_eq!(view.effect_count(1), 1);
+        assert_eq!(view.read_effect(1, 0), Some(entry));
+        assert_eq!(view.read_effect(1, MAX_EFFECTS), None);
+
+        // The last record of table 1 ends where the tempo tables begin.
+        let full = [entry; MAX_EFFECTS as usize];
+        view.write_effects(1, &full);
+        assert_eq!(view.read_effect(1, MAX_EFFECTS - 1), Some(entry));
+        assert_eq!(view.tempo_count(0), 0);
+        assert_eq!(view.effect_count(0), 0);
+    }
+
+    #[test]
+    fn tempo_lookup_finds_the_segment_in_effect() {
+        let mut region = new_region();
+        let view = unsafe { view_of(&mut region) };
+        view.init(48_000);
+
+        assert_eq!(view.seconds_per_beat_at(0, 1000), DEFAULT_SECONDS_PER_BEAT);
+        let segments = [
+            TempoSegment {
+                start_frame: 0,
+                seconds_per_beat: 0.6,
+            },
+            TempoSegment {
+                start_frame: 48_000,
+                seconds_per_beat: 0.4,
+            },
+            TempoSegment {
+                start_frame: 96_000,
+                seconds_per_beat: f32::NAN,
+            },
+        ];
+        view.write_tempo(0, &segments);
+        assert_eq!(view.seconds_per_beat_at(0, 0), 0.6);
+        assert_eq!(view.seconds_per_beat_at(0, 47_999), 0.6);
+        assert_eq!(view.seconds_per_beat_at(0, 48_000), 0.4);
+        assert_eq!(view.seconds_per_beat_at(0, 95_999), 0.4);
+        assert_eq!(
+            view.seconds_per_beat_at(0, 1 << 40),
+            DEFAULT_SECONDS_PER_BEAT,
+            "a bad value falls back"
+        );
+        assert_eq!(view.seconds_per_beat_at(1, 0), DEFAULT_SECONDS_PER_BEAT);
+
+        let full = [segments[1]; MAX_TEMPO_SEGMENTS as usize];
+        view.write_tempo(1, &full);
+        assert_eq!(
+            view.read_tempo(1, MAX_TEMPO_SEGMENTS - 1),
+            Some(segments[1])
+        );
+        assert_eq!(view.read_tempo(1, MAX_TEMPO_SEGMENTS), None);
+        assert_eq!(view.seconds_per_beat_at(1, 10), DEFAULT_SECONDS_PER_BEAT);
+        assert_eq!(view.seconds_per_beat_at(1, 48_000), 0.4);
     }
 }

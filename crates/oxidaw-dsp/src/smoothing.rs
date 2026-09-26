@@ -93,6 +93,12 @@ impl OnePoleSmoother {
     pub fn current(&self) -> f32 {
         self.current
     }
+
+    /// The value this smoother is moving towards.
+    #[must_use]
+    pub fn target(&self) -> f32 {
+        self.target
+    }
 }
 
 #[cfg(test)]

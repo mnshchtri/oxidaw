@@ -4,6 +4,7 @@
   import { VOLUME_RANGE_DB, type Track } from '../project/model';
   import Meter from './Meter.svelte';
   import { formatPan, formatVolume, updateTrack } from './actions';
+  import { rack } from '../effects/rack.svelte';
 
   let { track, audible }: { track: Track; audible: boolean } = $props();
 </script>
@@ -15,6 +16,16 @@
   data-testid="channel-strip"
 >
   <span class="name" title={track.name}>{track.name}</span>
+  <button
+    type="button"
+    class="fx"
+    class:on={rack.isShowing({ kind: 'track', trackId: track.id })}
+    aria-pressed={rack.isShowing({ kind: 'track', trackId: track.id })}
+    aria-label={`Effects for ${track.name}`}
+    onclick={() => rack.toggle({ kind: 'track', trackId: track.id })}
+    data-testid="strip-fx-button"
+    >FX{track.effects.length > 0 ? ` ${track.effects.length}` : ''}</button
+  >
   <label class="pan">
     <span class="value">{formatPan(track.pan)}</span>
     <input
@@ -136,6 +147,19 @@
     padding: 0.1rem 0;
     font-size: 0.7rem;
     font-weight: 700;
+  }
+
+  .fx {
+    width: 100%;
+    padding: 0.1rem 0;
+    font-size: 0.68rem;
+    font-weight: 700;
+  }
+
+  .fx.on {
+    background: var(--dw-accent);
+    border-color: var(--dw-accent);
+    color: #000;
   }
 
   .mute.on {
