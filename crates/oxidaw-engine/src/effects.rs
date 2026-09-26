@@ -9,7 +9,7 @@
 
 use oxidaw_dsp::effect::{Effect, ProcessContext};
 use oxidaw_dsp::effects::{
-    self, Chorus, Compressor, Delay, Eq3, Gate, Limiter, ParametricEq, Reverb,
+    self, Chorus, Compressor, Delay, Distortion, Eq3, Gate, Limiter, ParametricEq, Reverb,
 };
 use oxidaw_dsp::smoothing::OnePoleSmoother;
 
@@ -85,7 +85,8 @@ effect_kinds!(
     Gate,
     Delay,
     Chorus,
-    Reverb
+    Reverb,
+    Distortion
 );
 
 /// One pool entry: the instance plus what the engine tracks about it.

@@ -1,0 +1,53 @@
+{
+  "schemaVersion": 1,
+  "name": "Vocal Warmth",
+  "effects": [
+    {
+      "type": "parametric_eq",
+      "enabled": true,
+      "params": {
+        "band1_shape": 4,
+        "band1_freq": 90,
+        "band1_gain": 0,
+        "band1_q": 0.70710677,
+        "band2_shape": 1,
+        "band2_freq": 250,
+        "band2_gain": 2,
+        "band2_q": 0.8,
+        "band3_shape": 1,
+        "band3_freq": 3500,
+        "band3_gain": -1.5,
+        "band3_q": 1.2,
+        "band4_shape": 3,
+        "band4_freq": 10000,
+        "band4_gain": 2.5,
+        "band4_q": 0.70710677
+      }
+    },
+    {
+      "type": "compressor",
+      "enabled": true,
+      "params": {
+        "threshold": -20,
+        "ratio": 3,
+        "attack": 8,
+        "release": 120,
+        "knee": 8,
+        "makeup": 4,
+        "mix": 100,
+        "detector": 1
+      }
+    },
+    {
+      "type": "reverb",
+      "enabled": true,
+      "params": {
+        "predelay": 25,
+        "decay": 1400,
+        "damping": 5000,
+        "width": 80,
+        "mix": 12
+      }
+    }
+  ]
+}

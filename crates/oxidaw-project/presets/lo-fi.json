@@ -1,0 +1,51 @@
+{
+  "schemaVersion": 1,
+  "name": "Lo-Fi",
+  "effects": [
+    {
+      "type": "distortion",
+      "enabled": true,
+      "params": {
+        "drive": 14,
+        "shape": 2,
+        "tone": 3500,
+        "output": -6,
+        "mix": 80
+      }
+    },
+    {
+      "type": "parametric_eq",
+      "enabled": true,
+      "params": {
+        "band1_shape": 4,
+        "band1_freq": 300,
+        "band1_gain": 0,
+        "band1_q": 0.70710677,
+        "band2_shape": 1,
+        "band2_freq": 1200,
+        "band2_gain": 3,
+        "band2_q": 0.9,
+        "band3_shape": 0,
+        "band3_freq": 2500,
+        "band3_gain": 0,
+        "band3_q": 0.70710677,
+        "band4_shape": 5,
+        "band4_freq": 4500,
+        "band4_gain": 0,
+        "band4_q": 0.70710677
+      }
+    },
+    {
+      "type": "chorus",
+      "enabled": true,
+      "params": {
+        "rate": 0.3,
+        "depth": 1.5,
+        "delay": 6,
+        "feedback": 0,
+        "spread": 30,
+        "mix": 35
+      }
+    }
+  ]
+}

@@ -109,32 +109,56 @@ pub(crate) fn validate_chain(
         if !seen.insert(effect.id) {
             return invalid(format!("duplicate id {}", effect.id));
         }
-        let Some(kind) = catalog().get(&effect.effect_type) else {
-            return invalid(format!(
-                "effect {} has unknown type {:?}",
-                effect.id, effect.effect_type
-            ));
+        validate_params(
+            &format!("effect {}", effect.id),
+            &effect.effect_type,
+            &effect.params,
+        )?;
+    }
+    Ok(())
+}
+
+/// Checks one effect's type and parameters against the catalog; `label`
+/// names it in the error (`effect <uuid>`, or a preset's effect).
+pub(crate) fn validate_params(
+    label: &str,
+    effect_type: &str,
+    params: &BTreeMap<String, f64>,
+) -> Result<(), ProjectError> {
+    let invalid = |msg: String| Err(ProjectError::Invalid(msg));
+    let Some(kind) = catalog().get(effect_type) else {
+        return invalid(format!("{label} has unknown type {effect_type:?}"));
+    };
+    for (id, &value) in params {
+        let Some(param) = kind.params.iter().find(|p| &p.id == id) else {
+            return invalid(format!("{label} has unknown parameter {id:?}"));
         };
-        for (id, &value) in &effect.params {
-            let Some(param) = kind.params.iter().find(|p| &p.id == id) else {
-                return invalid(format!("effect {} has unknown parameter {id:?}", effect.id));
-            };
-            // A float range's `contains` is false for NaN.
-            if !(param.min..=param.max).contains(&value) {
-                return invalid(format!(
-                    "effect {} parameter {id} = {value} outside {}..={}",
-                    effect.id, param.min, param.max
-                ));
-            }
-            if param.scale == "choice" && value.fract() != 0.0 {
-                return invalid(format!(
-                    "effect {} parameter {id} = {value} is not a whole number",
-                    effect.id
-                ));
-            }
+        // A float range's `contains` is false for NaN.
+        if !(param.min..=param.max).contains(&value) {
+            return invalid(format!(
+                "{label} parameter {id} = {value} outside {}..={}",
+                param.min, param.max
+            ));
+        }
+        if param.scale == "choice" && value.fract() != 0.0 {
+            return invalid(format!(
+                "{label} parameter {id} = {value} is not a whole number"
+            ));
         }
     }
     Ok(())
+}
+
+/// `params` with every parameter of `effect_type` that it lacks added at
+/// its default.
+pub(crate) fn fill_param_defaults(effect_type: &str, params: &mut BTreeMap<String, f64>) {
+    let Some(kind) = catalog().get(effect_type) else {
+        return; // validation reports it
+    };
+    for param in &kind.params {
+        // `entry().or_insert` only inserts when the key is absent.
+        params.entry(param.id.clone()).or_insert(param.default);
+    }
 }
 
 /// Adds every parameter missing from a known effect at its default: how a
@@ -142,16 +166,7 @@ pub(crate) fn validate_chain(
 /// schema bump (ADR-0011 §4).
 pub(crate) fn fill_defaults(chain: &mut [EffectInstance]) {
     for effect in chain {
-        let Some(kind) = catalog().get(&effect.effect_type) else {
-            continue; // validation reports it
-        };
-        for param in &kind.params {
-            // `entry().or_insert` only inserts when the key is absent.
-            effect
-                .params
-                .entry(param.id.clone())
-                .or_insert(param.default);
-        }
+        fill_param_defaults(&effect.effect_type, &mut effect.params);
     }
 }
 

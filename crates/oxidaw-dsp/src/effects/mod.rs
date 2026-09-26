@@ -9,6 +9,7 @@
 pub mod chorus;
 pub mod compressor;
 pub mod delay;
+pub mod distortion;
 pub mod eq3;
 pub mod gate;
 pub mod limiter;
@@ -21,6 +22,7 @@ use crate::effect::{ControlParam, Effect, EffectDescriptor, ParamDescriptor, Sca
 pub use chorus::Chorus;
 pub use compressor::Compressor;
 pub use delay::Delay;
+pub use distortion::Distortion;
 pub use eq3::Eq3;
 pub use gate::Gate;
 pub use limiter::Limiter;
@@ -37,6 +39,7 @@ pub const CATALOG: &[&EffectDescriptor] = &[
     Delay::DESCRIPTOR,
     Chorus::DESCRIPTOR,
     Reverb::DESCRIPTOR,
+    Distortion::DESCRIPTOR,
 ];
 
 /// The descriptor with `type_id`, if any.

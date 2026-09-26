@@ -1,13 +1,16 @@
 // Local project storage (docs/adr/0008): one IndexedDB object store of
 // project documents, keyed by project id. Imported audio lives in OPFS
-// (../audio/opfs.ts, ADR-0009); only JSON documents are stored here.
+// (../audio/opfs.ts, ADR-0009); only JSON documents are stored here. The
+// same database holds user effect presets (../effects/preset-storage.ts,
+// ADR-0011 §7) in a second store.
 
 import { deleteProjectFiles } from '../audio/opfs';
 import { migrateProject, validateProject, type Project } from './model';
 
 const DB_NAME = 'oxidaw';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 const STORE = 'projects';
+export const PRESET_STORE = 'presets';
 
 export interface ProjectSummary {
   id: string;
@@ -17,7 +20,7 @@ export interface ProjectSummary {
 }
 
 /** Wraps an IDBRequest in a promise — IndexedDB predates promises. */
-function request<T>(req: IDBRequest<T>): Promise<T> {
+export function request<T>(req: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error ?? new Error('IndexedDB request failed'));
@@ -29,8 +32,14 @@ let dbPromise: Promise<IDBDatabase> | null = null;
 function openDb(): Promise<IDBDatabase> {
   dbPromise ??= new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
+    // Runs for a new database and for each version bump. Version 2 added
+    // the presets store; an existing store is kept.
     req.onupgradeneeded = () => {
-      req.result.createObjectStore(STORE, { keyPath: 'id' });
+      for (const name of [STORE, PRESET_STORE]) {
+        if (!req.result.objectStoreNames.contains(name)) {
+          req.result.createObjectStore(name, { keyPath: 'id' });
+        }
+      }
     };
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => {
@@ -41,9 +50,12 @@ function openDb(): Promise<IDBDatabase> {
   return dbPromise;
 }
 
-async function store(mode: IDBTransactionMode): Promise<IDBObjectStore> {
+export async function store(
+  mode: IDBTransactionMode,
+  name: string = STORE,
+): Promise<IDBObjectStore> {
   const db = await openDb();
-  return db.transaction(STORE, mode).objectStore(STORE);
+  return db.transaction(name, mode).objectStore(name);
 }
 
 export async function listProjects(): Promise<ProjectSummary[]> {

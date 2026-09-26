@@ -38,11 +38,16 @@ depends on (`+atomics,+bulk-memory`, `--shared-memory`, `--import-memory`,
 `--max-memory=1073741824`). CI (`.github/workflows/rust.yml`'s `wasm-build`
 job) runs this exact invocation as a regression gate.
 
-Verified output (M3 phase 3c, layout v7, nightly 2026-09-26): a
-224,261-byte `.wasm` artifact (3b's was 207,811 bytes, E2a's 199,406; the effects added the difference) (29 KB gzipped; M2's was 25,372 bytes — the
-growth is mostly a data segment holding the initial image of the
-`Option<Engine>` static, whose `None` isn't all-zero bytes and so can't go
-in zero-initialised memory) that
+Verified output (M3 phase 3d, layout v7, nightly 2026-09-26): a
+79,892-byte `.wasm` artifact (31 KB gzipped). 3c's was 224,261 bytes and
+3b's 207,811. Almost all of that was a data segment holding the initial
+image of the engine static: as an `Option<Engine>`, its `None` is encoded
+in a niche inside `Engine`, so the value isn't all-zero bytes and the
+whole engine had to be stored in the file. Adding the distortion made
+every effect slot bigger and took the file to 293,893 bytes. 3d changed
+the static to `MaybeUninit<Engine>` (`READY` already says whether it has
+been written), which needs no bytes in the file; the data section went
+from 219,722 bytes to 6,486. The artifact
 exports exactly the six functions below and imports its memory as
 `env.memory` with `min=22 max=16384 shared=true` (64 KiB pages — `22`
 pages covers the statics including the 174,016-byte control block and the

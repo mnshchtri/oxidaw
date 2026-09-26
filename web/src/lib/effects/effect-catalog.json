@@ -664,6 +664,68 @@
         }
       ],
       "typeId": 8
+    },
+    {
+      "id": "distortion",
+      "memory": {
+        "lines": 0,
+        "seconds": 0.0
+      },
+      "name": "Distortion",
+      "params": [
+        {
+          "default": 12.0,
+          "id": "drive",
+          "max": 48.0,
+          "min": 0.0,
+          "name": "Drive",
+          "scale": "linear",
+          "unit": "dB"
+        },
+        {
+          "default": 0.0,
+          "id": "shape",
+          "max": 3.0,
+          "min": 0.0,
+          "name": "Shape",
+          "options": [
+            "Soft",
+            "Hard",
+            "Tube",
+            "Fold"
+          ],
+          "scale": "choice",
+          "unit": "none"
+        },
+        {
+          "default": 20000.0,
+          "id": "tone",
+          "max": 20000.0,
+          "min": 500.0,
+          "name": "Tone",
+          "scale": "log",
+          "unit": "Hz"
+        },
+        {
+          "default": 0.0,
+          "id": "output",
+          "max": 12.0,
+          "min": -24.0,
+          "name": "Output",
+          "scale": "linear",
+          "unit": "dB"
+        },
+        {
+          "default": 100.0,
+          "id": "mix",
+          "max": 100.0,
+          "min": 0.0,
+          "name": "Mix",
+          "scale": "linear",
+          "unit": "%"
+        }
+      ],
+      "typeId": 9
     }
   ],
   "format": 1

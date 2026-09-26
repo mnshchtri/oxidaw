@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "name": "Punchy Drums",
+  "effects": [
+    {
+      "type": "compressor",
+      "enabled": true,
+      "params": {
+        "threshold": -16,
+        "ratio": 4,
+        "attack": 20,
+        "release": 80,
+        "knee": 4,
+        "makeup": 5,
+        "mix": 70,
+        "detector": 0
+      }
+    },
+    {
+      "type": "eq3",
+      "enabled": true,
+      "params": {
+        "low_gain": 3,
+        "low_freq": 80,
+        "mid_gain": -3,
+        "mid_freq": 400,
+        "mid_q": 1,
+        "high_gain": 2.5,
+        "high_freq": 6000,
+        "output": -1
+      }
+    },
+    {
+      "type": "limiter",
+      "enabled": true,
+      "params": {
+        "input": 2,
+        "ceiling": -1,
+        "release": 60
+      }
+    }
+  ]
+}

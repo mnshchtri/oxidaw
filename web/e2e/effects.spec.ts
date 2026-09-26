@@ -181,3 +181,55 @@ test('a track chain reorders by button and keyboard, and survives a reload', asy
   await page.getByTestId('close-rack-button').click();
   await expect(page.getByTestId('effect-rack')).toHaveCount(0);
 });
+
+// M3d presets (ADR-0011 §7).
+test('presets replace a chain in one undo step, save, rename, delete and load into a slot', async ({
+  page,
+}) => {
+  await createProject(page, 'Presets');
+  await page.getByTestId('empty-add-audio').click();
+  await page.getByTestId('track-fx-button').click();
+  const rack = page.getByTestId('effect-rack');
+  const names = rack.getByTestId('effect-expand-button');
+  await rack.getByTestId('add-effect-button').click();
+  await rack.getByTestId('add-effect-eq3').click();
+
+  await rack.getByTestId('preset-menu-button').click();
+  await rack.getByTestId('apply-preset').filter({ hasText: 'Lo-Fi' }).click();
+  await expect(names).toHaveText(['▸ Distortion', '▸ Parametric EQ', '▸ Chorus / Flanger']);
+  await page.getByTestId('undo-button').click();
+  await expect(names).toHaveText(['▸ 3-Band EQ']);
+  await page.getByTestId('redo-button').click();
+  await expect(names).toHaveText(['▸ Distortion', '▸ Parametric EQ', '▸ Chorus / Flanger']);
+
+  // Save the chain; it survives a reload.
+  await rack.getByTestId('preset-menu-button').click();
+  const popover = rack.getByTestId('preset-popover');
+  await expect(popover).toContainText('None saved yet.');
+  await popover.getByTestId('preset-name-input').fill('My Lo-Fi');
+  await popover.getByTestId('save-preset-button').click();
+  await expect(popover.getByTestId('user-preset')).toHaveText(/My Lo-Fi/);
+  await expect(page.getByTestId('save-state')).toHaveAttribute('data-save-state', 'saved');
+  await page.reload();
+  await page.getByTestId('track-fx-button').click();
+  await expect(names).toHaveCount(3);
+  await rack.getByTestId('preset-menu-button').click();
+  await expect(popover.getByTestId('user-preset')).toHaveText(/My Lo-Fi/);
+  await popover.getByTestId('rename-preset-button').click();
+  await popover.getByTestId('rename-preset-input').fill('Crunch');
+  await popover.getByTestId('rename-preset-input').press('Enter');
+  await expect(popover.getByTestId('user-preset')).toHaveText(/Crunch/);
+  await popover.getByTestId('delete-preset-button').click();
+  await expect(popover.getByTestId('user-preset')).toHaveCount(0);
+  await rack.getByTestId('preset-menu-button').click();
+
+  // A single-effect preset loads into a slot of its type.
+  await rack.getByTestId('add-effect-button').click();
+  await rack.getByTestId('add-effect-reverb').click();
+  await names.nth(3).click();
+  const slot = rack.getByTestId('effect-slot').nth(3);
+  await slot.getByTestId('slot-preset-select').selectOption({ label: 'Big Room Reverb' });
+  await expect(slot.locator('[data-param="decay"]').getByTestId('effect-param-value')).toHaveText(
+    '4.50 s',
+  );
+});

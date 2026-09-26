@@ -19,9 +19,11 @@ pub mod audio;
 #[cfg(target_arch = "wasm32")]
 pub mod decoder_abi;
 pub mod effects;
+pub mod presets;
 pub mod tempo;
 
 pub use effects::{EffectInstance, MAX_CHAIN_EFFECTS};
+pub use presets::{load_preset, Preset, PresetEffect};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -708,7 +710,7 @@ impl Track {
     }
 }
 
-fn validate_name(what: &str, name: &str) -> Result<(), ProjectError> {
+pub(crate) fn validate_name(what: &str, name: &str) -> Result<(), ProjectError> {
     if name.trim().is_empty() {
         return Err(ProjectError::Invalid(format!("{what} is empty")));
     }

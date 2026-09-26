@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "name": "Big Room Reverb",
+  "effects": [
+    {
+      "type": "reverb",
+      "enabled": true,
+      "params": {
+        "predelay": 40,
+        "decay": 4500,
+        "damping": 7000,
+        "width": 100,
+        "mix": 35
+      }
+    }
+  ]
+}
