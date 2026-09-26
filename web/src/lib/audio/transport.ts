@@ -29,6 +29,10 @@ export interface TransportChannel {
   setTrackPan(slot: number, pan: number): void;
   /** Push `CMD_ARRANGEMENT_SWAP(generation)` once table `generation & 1` is written through `shared`. */
   swapArrangement(generation: number): void;
+  /** `CMD_EFFECT_PARAM`; `false` if the command was dropped (ring full), so the caller retries. */
+  setEffectParam(slot: number, param: number, value: number): boolean;
+  /** `CMD_EFFECT_ENABLED`; `false` if the command was dropped. */
+  setEffectEnabled(slot: number, enabled: boolean): boolean;
 
   /** Buffer/arrangement tables and meters; `null` on the MessagePort fallback, which can't play clips. */
   readonly shared: SharedEngineView | null;

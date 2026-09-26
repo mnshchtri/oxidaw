@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 // `?raw` imports the file as a string (Vite), so the test parses the same
 // bytes the Rust tests load.
-import fixtureJson from '../../../../crates/oxidaw-project/tests/fixtures/project-v3.json?raw';
+import fixtureJson from '../../../../crates/oxidaw-project/tests/fixtures/project-v4.json?raw';
+import fixtureV3Json from '../../../../crates/oxidaw-project/tests/fixtures/project-v3.json?raw';
 import fixtureV2Json from '../../../../crates/oxidaw-project/tests/fixtures/project-v2.json?raw';
 import fixtureV1Json from '../../../../crates/oxidaw-project/tests/fixtures/project-v1.json?raw';
 import {
@@ -21,7 +22,7 @@ function fixture(): Project {
   return JSON.parse(fixtureJson) as Project;
 }
 
-describe('schema v3 golden fixture (shared with crates/oxidaw-project)', () => {
+describe('schema v4 golden fixture (shared with crates/oxidaw-project)', () => {
   it('is valid', () => {
     expect(validateProject(fixture())).toBeNull();
   });
@@ -42,6 +43,13 @@ describe('schema v3 golden fixture (shared with crates/oxidaw-project)', () => {
       offsetFrames: 4800,
       lengthFrames: 144000,
     });
+    expect(p.tracks[0].effects.map((e) => [e.type, e.enabled])).toEqual([
+      ['eq3', true],
+      ['parametric_eq', false],
+    ]);
+    expect(p.tracks[0].effects[0].params.mid_gain).toBe(-4.5);
+    expect(p.tracks[1].effects).toEqual([]);
+    expect(p.masterEffects[0].params).toEqual({ high_gain: 1.5, output: -1 });
   });
 });
 
@@ -67,15 +75,29 @@ describe('migrateProject', () => {
     expect(validateProject(p)).toBeNull();
   });
 
-  it('leaves a current document alone', () => {
+  it('upgrades the v3 fixture to empty chains', () => {
+    const p = migrateProject(JSON.parse(fixtureV3Json)) as Project;
+    expect(p.schemaVersion).toBe(SCHEMA_VERSION);
+    expect(p.masterEffects).toEqual([]);
+    expect(p.tracks.every((t) => t.effects.length === 0)).toBe(true);
+    expect(validateProject(p)).toBeNull();
+  });
+
+  it('leaves a current document alone, apart from filling in missing effect params', () => {
     const p = fixture();
     expect(migrateProject(p)).toBe(p);
+    const master = p.masterEffects[0].params;
+    expect(master.high_gain).toBe(1.5);
+    expect(master.low_freq).toBe(120);
+    expect(Object.keys(master)).toHaveLength(8);
+    expect(p.tracks[0].effects[1].params.band4_shape).toBe(3);
+    expect(validateProject(p)).toBeNull();
   });
 });
 
 describe('validateProject', () => {
   const cases: [string, (p: Project) => void][] = [
-    ['newer schema', (p) => (p.schemaVersion = 4)],
+    ['newer schema', (p) => (p.schemaVersion = 5)],
     ['empty name', (p) => (p.name = '   ')],
     ['tempo too low', (p) => (p.tempoMap[0].bpm = 19)],
     ['tempo NaN', (p) => (p.tempoMap[1].bpm = Number.NaN)],
@@ -105,6 +127,20 @@ describe('validateProject', () => {
     ['NaN clip start', (p) => (p.tracks[0].clips[0].startBeat = Number.NaN)],
     ['fractional clip length', (p) => (p.tracks[0].clips[0].lengthFrames = 0.5)],
     ['clip on an instrument track', (p) => p.tracks[1].clips.push(p.tracks[0].clips.pop()!)],
+    ['unknown effect type', (p) => (p.masterEffects[0].type = 'flanger')],
+    ['unknown effect param', (p) => (p.masterEffects[0].params.wobble = 0)],
+    ['effect param out of range', (p) => (p.tracks[0].effects[0].params.low_gain = 25)],
+    ['NaN effect param', (p) => (p.tracks[0].effects[0].params.mid_q = Number.NaN)],
+    ['fractional choice', (p) => (p.tracks[0].effects[1].params.band1_shape = 1.5)],
+    ['effect id shared with a track', (p) => (p.masterEffects[0].id = p.tracks[0].id)],
+    [
+      'too many effects',
+      (p) =>
+        (p.masterEffects = Array.from({ length: 9 }, (_, i) => ({
+          ...p.masterEffects[0],
+          id: `00000000-0000-4000-8000-${String(i).padStart(12, '0')}`,
+        }))),
+    ],
   ];
 
   it.each(cases)('rejects %s', (_label, corrupt) => {

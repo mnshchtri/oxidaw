@@ -5,7 +5,7 @@ Status: M0 draft. This document describes the target architecture; most of it do
 ## 1. Guiding principles
 
 1. **One engine, two targets.** `oxidaw-engine` + `oxidaw-dsp` compile unmodified to `wasm32-unknown-unknown` (browser playback, inside an AudioWorklet) and to native (server-side offline render via `oxidaw-render`). The same code produces the same audio in both places — verified by a parity test at M6 (see [ADR-0005](adr/0005-audio-decoding.md) for why the decoder is also shared, which is what makes this achievable).
-2. **The audio thread is sacred.** Inside `process()`: no heap allocation, no locks, no panics, no I/O, no logging. All buffers preallocated. Denormals flushed to zero. Every user-facing parameter is smoothed (no zipper noise). Commands from the UI are applied at sample-accurate offsets within a block, not "whenever convenient."
+2. **The audio thread is sacred.** Inside `process()`: no heap allocation, no locks, no panics, no I/O, no logging. All buffers preallocated. Denormals flushed to zero **in code** (`oxidaw_dsp::denormal::flush` on every feedback state variable), never with hardware FTZ/DAZ: wasm has no such mode, so enabling it natively would break M6 parity ([ADR-0011](adr/0011-effects.md) §1). Every user-facing parameter is smoothed (no zipper noise). Commands from the UI are applied at sample-accurate offsets within a block, not "whenever convenient."
 3. **Ownership split:** the **main thread owns the project model** (the `serde`-serializable source of truth — see [ADR-0007](adr/0007-project-model-undo-crdt-readiness.md); per [ADR-0008](adr/0008-project-sessions-local-persistence.md) the live model and undo history are TypeScript, and `oxidaw-project` owns the document format); the **audio thread owns render state** (the live DSP graph, smoothed parameter values, playhead). The UI never mutates render state directly — it sends commands through the ring buffer (ADR-0002), and the engine is the only thing that applies them, at a block boundary, in engine-defined order.
 4. **Real-time-safety is tested, not just hoped for.** Native tests run under a debug-build allocation guard (`assert_no_alloc` or equivalent) around every call to the render path, so an accidental allocation in `process()` fails CI instead of shipping as an intermittent glitch.
 
@@ -81,6 +81,8 @@ oxidaw/
   crates/
     oxidaw-dsp/       # pure DSP primitives: filters, oscillators, envelopes, effects.
                        # no_std-friendly, zero allocation in process().
+                       # The Effect trait + descriptors (ADR-0011); tests/catalog.rs
+                       # generates effect-catalog.json from them (see below).
     oxidaw-engine/    # audio graph, tracks, buses, mixer, transport,
                        # sample-accurate scheduling. Owns render state.
     oxidaw-project/   # serde project document: versioned schema, validation, migrations,
@@ -98,6 +100,8 @@ oxidaw/
 ```
 
 Crate dependency direction: `oxidaw-dsp` has no dependency on any other workspace crate. `oxidaw-engine` depends on `oxidaw-dsp`. `oxidaw-project` depends on neither (pure data + validation + migrations). `oxidaw-wasm` and `oxidaw-render` both depend on `oxidaw-engine` + `oxidaw-project` and are the two "targets" referred to by principle #1. `oxidaw-server` depends on `oxidaw-project` (to validate/store project JSON) and `oxidaw-render` (to run exports) but never on `oxidaw-wasm`.
+
+**The effect catalog** (ADR-0011 §1) crosses that "no dependency" line as a generated file instead of a crate dependency: `oxidaw-dsp`'s `tests/catalog.rs` serialises every effect descriptor to `crates/oxidaw-project/effect-catalog.json` (embedded by `oxidaw-project` for validation) and a byte-identical copy at `web/src/lib/effects/effect-catalog.json` (the web build's Docker context only contains `web/`). The test fails if either copy is stale; `UPDATE_CATALOG=1` regenerates both.
 
 ## 5. Thread/process model (browser)
 
@@ -185,27 +189,34 @@ sequenceDiagram
 
 ## 8. Sequence: Adding an effect
 
+As implemented in M3 ([ADR-0011](adr/0011-effects.md) §2–§5). The engine never receives "add" or "remove" commands: chain *layouts* travel in the double-buffered effect table and are swapped in with the arrangement, so a chain is never observed half-edited; only parameter and bypass *changes* travel as commands.
+
 ```mermaid
 sequenceDiagram
     actor User
     participant UI as Svelte UI (Effects Rack)
-    participant Project as oxidaw-project
-    participant Undo as Undo Stack
+    participant Model as Project model + undo (TS)
+    participant Sync as EffectSync / ArrangementSync
+    participant SHM as Effect table (SAB)
     participant Ring as Command Ring (SAB)
     participant Engine as AudioWorklet
 
-    User->>UI: drag "Compressor" onto a channel's insert slot
-    UI->>Project: build AddEffectCommand{track_id, effect_id (new UUID), slot}
-    UI->>Undo: push command, execute
-    Project->>Project: apply command to project model\n(source of truth updated first)
-    Project->>Ring: enqueue Command{AddEffect, effect_type, effect_id, track_id, slot}
-    Engine->>Ring: drain, instantiate effect instance\n(preallocated pool, no runtime alloc)
-    Engine->>Engine: splice into the mixer graph at the next block boundary
-    UI->>UI: auto-generate control panel from the effect's\nparameter descriptors (id, range, default, unit)
-    User->>UI: adjust a knob
-    UI->>Ring: enqueue Command{SetParam, effect_id, param_id, value, sample_offset}
-    Engine->>Engine: apply with per-sample smoothing toward target value
+    User->>UI: Add effect → "3-Band EQ" on a track
+    UI->>Model: addEffect edit (new UUID, default params), pushed on the undo stack
+    Sync->>Sync: next frame: assign instance slot, epoch and\narena region (zeroed) to the new UUID
+    Sync->>SHM: write clips, effect table and tempo table (gen+1) & 1
+    Sync->>Ring: CMD_ARRANGEMENT_SWAP(gen+1)
+    Engine->>Ring: drain at the block boundary
+    Engine->>SHM: rebuild each chain's order from the table:\nnew (slot, epoch) → create instance in the static pool (no alloc)\nknown (slot, epoch) → keep its state
+    Engine-->>Sync: telemetry acknowledges gen+1\n(slots of removed effects are now free)
+    UI->>UI: generated panel from the catalog descriptors (id, range, default, unit, scale)
+    User->>UI: drag a slider
+    UI->>Model: setEffectParam edit (merged per drag)
+    Sync->>Ring: CMD_EFFECT_PARAM(slot << 8 | param, value)
+    Engine->>Engine: control-rate smoothing toward the target
 ```
+
+**Routing.** Inserts are pre-fader: each track's clips are summed at unity into a track bus, the track's chain runs on it, then gain and pan apply, and the tracks sum into the master bus, which the master chain processes before the meters and output. Pan law: a track holding any stereo clip uses the balance law, with its mono clips at −3 dB so they sit where constant-power would put them at centre; a mono-only track keeps constant-power. A track with no effects therefore sounds as it did in M2, except a mixed mono+stereo track panned off centre, whose mono clips now follow the balance law.
 
 ## 9. Sequence: Export (offline render)
 
@@ -240,12 +251,13 @@ sequenceDiagram
 
 ## 10. Shared-memory layout (ADR-0001 / ADR-0002)
 
-**Layout version 2 — normative. Frozen as of M2** ([ADR-0009](adr/0009-audio-tracks.md)); v2 is a strict extension of M1's v1: the first `0x4100` bytes are byte-identical, v2 only fills previously reserved words and appends regions (§10.7). This section is the single source of truth for the Rust↔TypeScript shared-memory contract. Rust defines it as `#[repr(C)]` structs with compile-time size/offset assertions; TypeScript mirrors it as a `LAYOUT` constant with a unit test asserting every offset below. Neither side may change a number here without changing this table and bumping `layout_version`.
+**Layout version 3 — normative. Frozen as of M3 phase 3a** ([ADR-0011](adr/0011-effects.md)); v3 is a strict extension of M2's v2, which extended M1's v1: the first `0x15580` bytes are byte-identical to v2 apart from one previously reserved header word (`0x003C`), and v3 appends regions (§10.8). This section is the single source of truth for the Rust↔TypeScript shared-memory contract. Rust defines it as `#[repr(C)]` structs with compile-time size/offset assertions; TypeScript mirrors it as a `LAYOUT` constant with a unit test asserting every offset below. Neither side may change a number here without changing this table and bumping `layout_version`.
 
 The `SharedArrayBuffer`-backed WASM linear memory holds three regions:
 
-- **Control block** — the command ring, the telemetry block, the meters, and the buffer/arrangement tables, specified byte-for-byte in §10.1–§10.7 below.
+- **Control block** — the command ring, the telemetry block, the meters, the buffer/arrangement tables and the effect/tempo tables, specified byte-for-byte in §10.1–§10.8 below.
 - **Audio sample memory** — decoded PCM buffers, one `memory.grow` each, written by the main thread at import/session-open and read-only from the audio thread thereafter — no locking needed. Located through the buffer table (§10.7).
+- **Effect memory** (v3) — per-instance delay/reverb buffers, grown the same way but written by the audio thread; located through the effect table (§10.8).
 
 ### 10.1 Shared memory creation and handoff
 
@@ -274,14 +286,18 @@ The control block is a statically reserved, 64-byte-aligned region inside the mo
 | Constant | Value |
 |---|---|
 | `OXIDAW_SHM_MAGIC` | `0x5744584F` (`"OXDW"`, little-endian) |
-| `OXIDAW_LAYOUT_VERSION` | `2` |
+| `OXIDAW_LAYOUT_VERSION` | `3` |
 | `OXIDAW_COMMAND_CAPACITY` | `1024` slots (power of two — required) |
 | `OXIDAW_COMMAND_SLOT_SIZE` | `16` bytes |
 | `OXIDAW_MAX_CHANNELS` | `2` (layout v1) |
 | `OXIDAW_MAX_TRACKS` | `64` track slots |
 | `OXIDAW_MAX_BUFFERS` | `256` sample buffers |
 | `OXIDAW_MAX_CLIPS` | `1024` clips per arrangement table |
-| `OXIDAW_SHM_BYTES` | `87424` (`0x15580`) |
+| `OXIDAW_MAX_EFFECTS` | `256` effect instances (pool size) — v3 |
+| `OXIDAW_MAX_INSERTS` | `8` effects per chain — v3 |
+| `OXIDAW_MAX_EFFECT_PARAMS` | `16` parameters per effect — v3 |
+| `OXIDAW_MAX_TEMPO_SEGMENTS` | `1024` segments per tempo table — v3 |
+| `OXIDAW_SHM_BYTES` | `169600` (`0x29680`) |
 
 All multi-byte values are **little-endian** (wasm32 linear memory is LE). TypeScript should use typed-array views for the hot path — `Uint32Array` / `Float32Array` over the `SharedArrayBuffer` — and reserve `DataView` (with `littleEndian = true` passed explicitly) for tests. The base pointer is 64-byte aligned and every field is naturally 4-byte aligned, which is what the atomic accesses below require.
 
@@ -306,7 +322,7 @@ The three cache-line-separated regions (header / producer / consumer) exist to k
 | `0x0030` | `u32` | `max_tracks` (= `64`) — v2 |
 | `0x0034` | `u32` | `max_buffers` (= `256`) — v2 |
 | `0x0038` | `u32` | `max_clips` (= `1024`) — v2 |
-| `0x003C`–`0x003F` | — | reserved, zero |
+| `0x003C` | `u32` | `effect_table_offset` (= `0x15580`) — v3 |
 
 ### 10.4 Ring indices
 
@@ -352,7 +368,9 @@ Tags:
 | `7`–`255` | reserved — transport/global | | |
 | `256` | `CMD_TRACK_GAIN` | track slot | **linear** gain, clamped `[0, 4]`; mute/solo folded in by the UI |
 | `257` | `CMD_TRACK_PAN` | track slot | pan, clamped `[-1, 1]` |
-| `258`–`1023` | reserved — graph/effect commands | | |
+| `258` | `CMD_EFFECT_PARAM` | `instance_slot << 8 \| param_index` | plain value in the parameter's unit; the effect clamps and smooths it |
+| `259` | `CMD_EFFECT_ENABLED` | instance slot | `0` = bypass, anything else = enable (5 ms crossfade) |
+| `260`–`1023` | reserved — graph/effect commands | | |
 
 `CMD_SET_GAIN` carries linear amplitude, not dB. The UI's slider is in dB and the UI converts (`10 ** (dB / 20)`) before writing, so the audio thread never evaluates a transcendental per command. The engine smooths both frequency and gain per-sample toward the target (principle §1.2) — the ring carries targets, not ramps. The engine must consume and ignore tags it does not recognise rather than stopping the drain, so a newer UI against an older engine degrades instead of deadlocking.
 
@@ -420,6 +438,38 @@ Clip record: `buffer_id u32, track_slot u32, start_frame u32, length_frames u32,
 **Publishing (UI thread).** Write only when the engine has acknowledged the previous generation (`telemetry.arrangement_generation == published`): write any new buffer-table entries and table `(published + 1) & 1`, then push `CMD_ARRANGEMENT_SWAP(published + 1)`. The ring's publish store (§10.5 step 4) orders the plain table writes before the command, and the engine only ever reads the table it last acknowledged, so no table is read and written at once. Track gain/pan commands for a slot are sent before its clips are published.
 
 **Validation (audio thread).** The engine bounds-checks every clip against the buffer table and every buffer against the current memory size; an invalid entry is skipped (silent), never read out of bounds. `oxidaw_init` zeroes these regions, so the UI rewrites the buffer table on every new engine instance.
+
+### 10.8 Effect tables, tempo tables — `0x15580`–`0x2967F` (v3)
+
+| Region | Offset | Size | Written by | Contents |
+|---|---|---|---|---|
+| effect table A | `0x15580` | `0x8040` | UI thread | `0x40` header `{ count u32 }` + `MAX_EFFECTS × 128 B` effect records |
+| effect table B | `0x1D5C0` | `0x8040` | UI thread | same |
+| tempo table A | `0x25600` | `0x2040` | UI thread | `0x40` header `{ count u32 }` + `MAX_TEMPO_SEGMENTS × 8 B { start_frame u32, seconds_per_beat f32 }` |
+| tempo table B | `0x27640` | `0x2040` | UI thread | same |
+
+Effect record (128 B):
+
+| Offset | Type | Field |
+|---|---|---|
+| `+0` | `u32` | `instance_slot` — pool index, `< MAX_EFFECTS` |
+| `+4` | `u32` | `type_id` — the descriptor's type number (catalog) |
+| `+8` | `u32` | `epoch` — never `0`; a new `(instance_slot, epoch)` pair creates the instance, a known one keeps its state |
+| `+12` | `u32` | `chain` — `0` = master, `1 + track_slot` = that track |
+| `+16` | `u32` | `position` in the chain, `< MAX_INSERTS` |
+| `+20` | `u32` | `enabled` (`0`/`1`) — read only when the instance is created |
+| `+24` | `u32` | `arena_offset` — byte offset of the instance's effect memory, relative to the memory base like a buffer's `byte_offset`; `0` with `arena_len` `0` |
+| `+28` | `u32` | `arena_len` — effect memory length in `f32`s |
+| `+32` | `f32 × 16` | `params`, in descriptor order — read only when the instance is created |
+| `+96`–`+127` | — | reserved, zero |
+
+Tempo segments are sorted by `start_frame`. They are the project's tempo map (ADR-0010) resolved to frames on the main thread, so the engine can give tempo-synced effects `seconds_per_beat` without knowing about beats.
+
+**Publishing.** Every publish writes the clip, effect and tempo tables of the same index (`generation & 1`) before the one `CMD_ARRANGEMENT_SWAP`, so the three always switch together (§10.7's protocol, unchanged). Parameter and bypass changes between publishes go through `CMD_EFFECT_PARAM` / `CMD_EFFECT_ENABLED`. The main thread (`EffectSync`) only reuses a removed effect's slot and memory after the engine has acknowledged a table without it, and zeroes reused memory before publishing it.
+
+**Effect memory.** Effects that need buffers (delay lines, reverb) get a region of linear memory grown with `memory.grow`, like sample memory; the main thread aligns regions to 16 bytes. Unlike sample memory, the audio thread writes it, and each region belongs to one instance. Every block, the engine checks the region against the current memory size and `f32` alignment; a region that fails, or is shorter than the type needs at the current sample rate, bypasses its effect.
+
+**Validation (audio thread).** An entry with an out-of-range slot, chain or position, or an unknown `type_id`, is skipped (that effect doesn't run); the engine never reads out of bounds. `oxidaw_init` zeroes these regions.
 
 ## 11. Cross-origin isolation requirement
 

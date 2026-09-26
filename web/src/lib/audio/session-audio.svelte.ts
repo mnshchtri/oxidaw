@@ -25,7 +25,7 @@ import type { TransportChannel } from './transport';
 export type AssetState =
   { status: 'loading' } | { status: 'ready' } | { status: 'error'; message: string };
 
-const NO_SYNC_PROBLEMS: SyncStatus = { tracksWithoutSlot: 0, clipsDropped: 0 };
+const NO_SYNC_PROBLEMS: SyncStatus = { tracksWithoutSlot: 0, clipsDropped: 0, effectsDropped: 0 };
 
 class SessionAudio {
   /** Per asset id. Assets not in here haven't been seen yet. */
@@ -201,7 +201,8 @@ class SessionAudio {
     );
     if (
       status.tracksWithoutSlot !== this.syncStatus.tracksWithoutSlot ||
-      status.clipsDropped !== this.syncStatus.clipsDropped
+      status.clipsDropped !== this.syncStatus.clipsDropped ||
+      status.effectsDropped !== this.syncStatus.effectsDropped
     ) {
       this.syncStatus = status;
     }

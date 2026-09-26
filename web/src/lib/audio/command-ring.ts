@@ -180,6 +180,31 @@ export class CommandRingProducer {
     });
   }
 
+  /**
+   * `CMD_EFFECT_PARAM`: parameter `param` of instance `slot`, a plain value
+   * in the parameter's unit (the engine clamps it against the descriptor).
+   * Non-finite values are dropped rather than written.
+   */
+  setEffectParam(slot: number, param: number, value: number): boolean {
+    if (!Number.isFinite(value)) return false;
+    return this.push({
+      tag: CommandTag.EFFECT_PARAM,
+      targetId: ((slot & 0xff) << 8) | (param & 0xff),
+      value,
+      sampleOffset: 0,
+    });
+  }
+
+  /** `CMD_EFFECT_ENABLED`: bypass (`false`) or enable instance `slot`, with a short crossfade. */
+  setEffectEnabled(slot: number, enabled: boolean): boolean {
+    return this.push({
+      tag: CommandTag.EFFECT_ENABLED,
+      targetId: slot,
+      value: enabled ? 1 : 0,
+      sampleOffset: 0,
+    });
+  }
+
   /** Diagnostics only — reads the producer-visible dropped-write counter (§10.4). */
   get droppedCount(): number {
     return Atomics.load(this.i32, this.droppedCountWord) >>> 0;

@@ -6,12 +6,16 @@ import {
   framesToBeatAt,
   type Project,
 } from '../project/model';
+import { createEffect, effectType } from '../effects/catalog';
 import { ArrangementSync, effectiveGain, type ArrangementTarget } from './arrangement-sync';
+import { EffectArena } from './effect-sync';
 import {
   arrangementTableOffset,
   ARRANGEMENT_HEADER_SIZE,
   BUFFER_TABLE_OFFSET,
+  effectTableOffset,
   OXIDAW_SHM_BYTES,
+  tempoTableOffset,
 } from './layout';
 import { SampleBank } from './sample-bank';
 import { SharedEngineView } from './shared-engine';
@@ -19,13 +23,45 @@ import { SharedEngineView } from './shared-engine';
 function fakeEngine() {
   const block = new ArrayBuffer(OXIDAW_SHM_BYTES);
   const log: string[] = [];
+  /** Set to make the next effect commands fail, as a full ring would. */
+  const ring = { full: false };
   const target: ArrangementTarget = {
     shared: new SharedEngineView(block),
     setTrackGain: (slot, gain) => log.push(`gain ${slot} ${gain.toFixed(3)}`),
     setTrackPan: (slot, pan) => log.push(`pan ${slot} ${pan}`),
     swapArrangement: (generation) => log.push(`swap ${generation}`),
+    setEffectParam: (slot, param, value) => {
+      if (ring.full) return false;
+      log.push(`fx ${slot} param ${param} ${value}`);
+      return true;
+    },
+    setEffectEnabled: (slot, enabled) => {
+      if (ring.full) return false;
+      log.push(`fx ${slot} ${enabled ? 'on' : 'off'}`);
+      return true;
+    },
   };
   const u32 = new Uint32Array(block);
+  const f32 = new Float32Array(block);
+  /** Effect records as `[slot, typeId, epoch, chain, position, enabled, arenaOffset, arenaLen]`. */
+  const effects = (t: number) => {
+    const base = effectTableOffset(t) / 4;
+    return Array.from({ length: u32[base] }, (_, i) => {
+      const w = base + (0x40 + i * 128) / 4;
+      return Array.from(u32.subarray(w, w + 8));
+    });
+  };
+  const effectParams = (t: number, i: number) => {
+    const w = (effectTableOffset(t) + 0x40 + i * 128 + 32) / 4;
+    return Array.from(f32.subarray(w, w + 16));
+  };
+  const tempo = (t: number) => {
+    const base = tempoTableOffset(t) / 4;
+    return Array.from({ length: u32[base] }, (_, i) => [
+      u32[base + 16 + i * 2],
+      f32[base + 16 + i * 2 + 1],
+    ]);
+  };
   const table = (t: number) => {
     const base = arrangementTableOffset(t) / 4;
     const count = u32[base];
@@ -34,7 +70,7 @@ function fakeEngine() {
       return Array.from(u32.subarray(w, w + 5));
     });
   };
-  return { target, log, table, u32 };
+  return { target, log, table, u32, effects, effectParams, tempo, ring };
 }
 
 /** `frame` as a beat in the default project (120 BPM, 48 kHz): 24 000 frames per beat. */
@@ -150,6 +186,165 @@ describe('ArrangementSync', () => {
     sync.sync(p, engine.target, 1, (id) => buffers[id]);
     expect(sync.slotOf(removed.id)).toBeUndefined();
     expect(sync.slotOf(added.id)).toBe(0);
+  });
+});
+
+describe('ArrangementSync effects and tempo (ADR-0011)', () => {
+  const eq3 = () => createEffect(effectType('eq3')!);
+  const peq = () => createEffect(effectType('parametric_eq')!);
+  const fxLog = (log: string[]) => log.filter((l) => l.startsWith('fx') || l.startsWith('swap'));
+
+  it('publishes chains and tempo in the same table as the clips', () => {
+    const p = project();
+    const [a, b, m, i] = [eq3(), peq(), eq3(), eq3()];
+    a.params.low_gain = 6;
+    b.enabled = false;
+    p.tracks[2].effects.push(a, b); // audio track in slot 1
+    p.tracks[1].effects.push(i); // instrument track: no engine slot, not published
+    p.masterEffects.push(m);
+    const engine = fakeEngine();
+    const status = new ArrangementSync(bankWith(2)).sync(p, engine.target, 0, (id) => buffers[id]);
+
+    expect(status.effectsDropped).toBe(0);
+    // Master first (chain 0), then chain 1 + slot; slots in first-seen order.
+    expect(engine.effects(1)).toEqual([
+      [0, 1, 1, 0, 0, 1, 0, 0],
+      [1, 1, 2, 2, 0, 1, 0, 0],
+      [2, 2, 3, 2, 1, 0, 0, 0],
+    ]);
+    expect(engine.effectParams(1, 1).slice(0, 8)).toEqual([
+      6,
+      120,
+      0,
+      1000,
+      Math.fround(0.7),
+      0,
+      8000,
+      0,
+    ]);
+    expect(engine.effects(0)).toEqual([]);
+    expect(engine.tempo(1)).toEqual([[0, 0.5]]);
+    // No commands: new instances start from the table's values.
+    expect(fxLog(engine.log)).toEqual(['swap 1']);
+  });
+
+  it('sends parameter and bypass changes as commands, retrying dropped ones', () => {
+    const p = project();
+    const effect = eq3();
+    p.tracks[0].effects.push(effect);
+    const engine = fakeEngine();
+    const sync = new ArrangementSync(bankWith(2));
+    sync.sync(p, engine.target, 0, (id) => buffers[id]);
+
+    p.tracks[0].effects[0].params.mid_gain = -3;
+    p.tracks[0].effects[0].enabled = false;
+    engine.ring.full = true;
+    sync.sync(p, engine.target, 1, (id) => buffers[id]);
+    engine.ring.full = false;
+    sync.sync(p, engine.target, 1, (id) => buffers[id]);
+    sync.sync(p, engine.target, 1, (id) => buffers[id]);
+    // Sent once, after the retry; no republish for a value change.
+    expect(fxLog(engine.log)).toEqual(['swap 1', 'fx 0 off', 'fx 0 param 2 -3']);
+  });
+
+  it("keeps an effect's slot and epoch when it moves, so the engine keeps its state", () => {
+    const p = project();
+    const [a, b] = [eq3(), eq3()];
+    p.masterEffects.push(a, b);
+    const engine = fakeEngine();
+    const sync = new ArrangementSync(bankWith(2));
+    sync.sync(p, engine.target, 0, (id) => buffers[id]);
+    p.masterEffects.reverse();
+    sync.sync(p, engine.target, 1, (id) => buffers[id]);
+    expect(engine.log.at(-1)).toBe('swap 2');
+    expect(engine.effects(0).map((e) => e.slice(0, 5))).toEqual([
+      [1, 1, 2, 0, 0],
+      [0, 1, 1, 0, 1],
+    ]);
+  });
+
+  it("reuses a removed effect's slot only after the engine acknowledges the table without it", () => {
+    const p = project();
+    const [a, b] = [eq3(), eq3()];
+    p.masterEffects.push(a);
+    const engine = fakeEngine();
+    const sync = new ArrangementSync(bankWith(2));
+    sync.sync(p, engine.target, 0, (id) => buffers[id]);
+
+    p.masterEffects = [b];
+    sync.sync(p, engine.target, 1, (id) => buffers[id]); // publishes 2: b in slot 1
+    expect(engine.effects(0)).toEqual([[1, 1, 2, 0, 0, 1, 0, 0]]);
+
+    // Generation 2 isn't acknowledged yet, so the engine may still run
+    // `a` in slot 0: a new effect gets another slot.
+    p.masterEffects.push(eq3());
+    sync.sync(p, engine.target, 1, (id) => buffers[id]);
+    sync.sync(p, engine.target, 2, (id) => buffers[id]);
+    expect(engine.effects(1).map((e) => e[0])).toEqual([1, 2]);
+
+    // Acknowledged: slot 0 is free, and the next effect gets it with a new epoch.
+    p.masterEffects.push(eq3());
+    sync.sync(p, engine.target, 3, (id) => buffers[id]);
+    expect(engine.effects(0).at(-1)).toEqual([0, 1, 4, 0, 2, 1, 0, 0]);
+  });
+
+  it('republishes when the tempo changes, even with no clips', () => {
+    const p = project();
+    for (const t of p.tracks) t.clips = [];
+    p.tempoMap.push({ beat: 4, bpm: 60 });
+    const engine = fakeEngine();
+    const sync = new ArrangementSync(bankWith(0));
+    sync.sync(p, engine.target, 0, () => undefined);
+    expect(engine.tempo(1)).toEqual([
+      [0, 0.5],
+      [96_000, 1],
+    ]);
+    p.tempoMap[1].bpm = 120;
+    sync.sync(p, engine.target, 1, () => undefined);
+    expect(engine.log.at(-1)).toBe('swap 2');
+    expect(engine.tempo(0)[1]).toEqual([96_000, 0.5]);
+  });
+
+  it('republishes every effect for a new engine', () => {
+    const p = project();
+    p.masterEffects.push(eq3());
+    const sync = new ArrangementSync(bankWith(2));
+    sync.sync(p, fakeEngine().target, 0, (id) => buffers[id]);
+    const second = fakeEngine();
+    sync.sync(p, second.target, 0, (id) => buffers[id]);
+    expect(second.effects(1)).toHaveLength(1);
+  });
+
+  it('drops effects past the pool size and reports them', () => {
+    const p = createProject(DEFAULT_PROJECT_OPTIONS);
+    for (let i = 0; i < 33; i++) {
+      const track = createTrack(p, 'audio');
+      track.effects = Array.from({ length: 8 }, eq3);
+      p.tracks.push(track);
+    }
+    const engine = fakeEngine();
+    const status = new ArrangementSync(bankWith(0)).sync(p, engine.target, 0, () => undefined);
+    expect(status.effectsDropped).toBe(33 * 8 - 256);
+    expect(engine.effects(1)).toHaveLength(256);
+  });
+});
+
+describe('EffectArena', () => {
+  it('hands out zeroed regions and reuses released ones by length, zeroing them again', () => {
+    const memory = new WebAssembly.Memory({ initial: 1, maximum: 16 });
+    const arena = new EffectArena(memory);
+    expect(arena.alloc(0)).toEqual({ byteOffset: 0, length: 0 });
+    const a = arena.alloc(100);
+    const b = arena.alloc(100);
+    expect(a.byteOffset).toBe(65_536); // the first grown page
+    expect(b.byteOffset).toBe(65_536 + 400);
+    new Float32Array(memory.buffer, a.byteOffset, 100).fill(1);
+    arena.release(a);
+    const c = arena.alloc(100);
+    expect(c).toEqual(a);
+    expect(new Float32Array(memory.buffer, c.byteOffset, 100).every((x) => x === 0)).toBe(true);
+    const big = arena.alloc(20_000); // doesn't fit the page's tail: grows 2 more pages
+    expect(big.byteOffset).toBe(2 * 65_536);
   });
 });
 

@@ -10,8 +10,15 @@ import {
   removeTempoPoint,
   removeTrack,
   setTrackField,
+  addEffect,
+  chainOf,
+  moveEffect,
+  removeEffect,
+  setEffectEnabled,
+  setEffectParam,
   type EditableTrackField,
 } from '../project/edits';
+import { createEffect, MAX_CHAIN_EFFECTS, type EffectType } from '../effects/catalog';
 import {
   createTrack,
   MAX_MAP_ENTRIES,
@@ -24,6 +31,39 @@ import {
 import { TempoMap } from '../project/tempo';
 import { sessionStore } from '../project/session-store.svelte';
 import { selection } from './selection.svelte';
+
+// Effects: `trackId` null means the master chain.
+
+export function addEffectOfType(trackId: string | null, type: EffectType): void {
+  const project = sessionStore.project;
+  if (!project || chainOf(project, trackId).length >= MAX_CHAIN_EFFECTS) return;
+  sessionStore.apply(addEffect(trackId, createEffect(type)));
+}
+
+export function deleteEffect(id: string): void {
+  const project = sessionStore.project;
+  if (project) sessionStore.apply(removeEffect(project, id));
+}
+
+/** Moves an effect to `to` in its chain; out-of-range targets do nothing. */
+export function moveEffectTo(trackId: string | null, id: string, to: number): void {
+  const project = sessionStore.project;
+  if (!project) return;
+  const chain = chainOf(project, trackId);
+  const from = chain.findIndex((e) => e.id === id);
+  if (from < 0 || to < 0 || to >= chain.length || to === from) return;
+  sessionStore.apply(moveEffect(project, id, to));
+}
+
+export function updateEffectParam(id: string, param: string, value: number): void {
+  const project = sessionStore.project;
+  if (project) sessionStore.apply(setEffectParam(project, id, param, value));
+}
+
+export function toggleEffect(id: string, enabled: boolean): void {
+  const project = sessionStore.project;
+  if (project) sessionStore.apply(setEffectEnabled(project, id, enabled));
+}
 
 export function addTrackOfKind(kind: TrackKind): void {
   const project = sessionStore.project;

@@ -1,10 +1,14 @@
-// Project document model, schema v3 — the TypeScript mirror of
-// crates/oxidaw-project/src/lib.rs (docs/adr/0008, 0009, 0010). The Rust crate
+// Project document model, schema v4 — the TypeScript mirror of
+// crates/oxidaw-project/src/lib.rs (docs/adr/0008, 0009, 0010, 0011). The Rust crate
 // owns the format; this file must stay in step with it. model.test.ts loads
 // the same golden fixtures (crates/oxidaw-project/tests/fixtures/) the Rust
 // tests do, so a change on one side only fails CI.
 
-export const SCHEMA_VERSION = 3;
+import { fillDefaults, validateChain, type EffectInstance } from '../effects/catalog';
+
+export type { EffectInstance } from '../effects/catalog';
+
+export const SCHEMA_VERSION = 4;
 export const TEMPO_RANGE_BPM = [20, 999] as const;
 /** Maximum entries in each of `tempoMap` and `meterMap`. */
 export const MAX_MAP_ENTRIES = 1024;
@@ -45,6 +49,8 @@ export interface Track {
   soloed: boolean;
   /** Clips on this track, in no particular order. Only audio tracks have any. */
   clips: Clip[];
+  /** Insert effects, pre-fader, in processing order (ADR-0011). */
+  effects: EffectInstance[];
 }
 
 /** One imported audio file. Its original bytes live in OPFS (ADR-0009), not in the document. */
@@ -91,6 +97,8 @@ export interface Project {
   /** Display order, top to bottom. Always address tracks by `id`, never by index (ADR-0007). */
   tracks: Track[];
   assets: Asset[];
+  /** The master chain, in processing order (ADR-0011). */
+  masterEffects: EffectInstance[];
 }
 
 export interface TrackKindInfo {
@@ -155,6 +163,7 @@ export function createProject(options: NewProjectOptions, now = Date.now()): Pro
     sampleRate: options.sampleRate,
     tracks: [],
     assets: [],
+    masterEffects: [],
   };
 }
 
@@ -172,13 +181,15 @@ export function createTrack(project: Project, kind: TrackKind): Track {
     muted: false,
     soloed: false,
     clips: [],
+    effects: [],
   };
 }
 
 /**
- * Upgrades an older stored document to the current schema, mirroring
- * `load()` in Rust. Returns the input unchanged when it's already current
- * (or unrecognisable — `validateProject` reports that).
+ * Upgrades an older stored document to the current schema and fills in
+ * effect parameters it lacks, mirroring `load()` in Rust. Returns the
+ * input otherwise unchanged when it's already current (or unrecognisable —
+ * `validateProject` reports that).
  */
 export function migrateProject(doc: unknown): unknown {
   if (typeof doc !== 'object' || doc === null) return doc;
@@ -214,6 +225,23 @@ export function migrateProject(doc: unknown): unknown {
         }),
       })),
     };
+  }
+  if (p.schemaVersion === 3 && Array.isArray(p.tracks)) {
+    // v4 (ADR-0011): empty effect chains.
+    p = {
+      ...p,
+      schemaVersion: 4,
+      masterEffects: [],
+      tracks: p.tracks.map((t: object) => ({ ...t, effects: [] })),
+    };
+  }
+  // A parameter added to an effect since the document was saved takes its
+  // default, without a schema bump (ADR-0011 §4).
+  if (p.schemaVersion === SCHEMA_VERSION && Array.isArray(p.tracks)) {
+    if (Array.isArray(p.masterEffects)) fillDefaults(p.masterEffects as EffectInstance[]);
+    for (const t of p.tracks as { effects?: unknown }[]) {
+      if (Array.isArray(t.effects)) fillDefaults(t.effects as EffectInstance[]);
+    }
   }
   return p;
 }
@@ -253,6 +281,8 @@ export function validateProject(p: Project): string | null {
     }
     assets.set(a.id, a);
   }
+  const masterError = validateChain('the master', p.masterEffects, seen);
+  if (masterError) return masterError;
   for (const t of p.tracks) {
     if (seen.has(t.id)) return `duplicate id ${t.id}`;
     seen.add(t.id);
@@ -262,6 +292,8 @@ export function validateProject(p: Project): string | null {
     if (!/^#[0-9a-fA-F]{6}$/.test(t.color)) return `track ${t.id} color is not #rrggbb`;
     if (!inRange(t.volumeDb, VOLUME_RANGE_DB)) return `track ${t.id} volume out of range`;
     if (!inRange(t.pan, [-1, 1])) return `track ${t.id} pan out of range`;
+    const chainError = validateChain(`track ${t.id}`, t.effects, seen);
+    if (chainError) return chainError;
     if (t.kind !== 'audio' && t.clips.length > 0) return `track ${t.id} is not audio but has clips`;
     for (const c of t.clips) {
       if (seen.has(c.id)) return `duplicate id ${c.id}`;

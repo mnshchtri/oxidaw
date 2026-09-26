@@ -9,3 +9,5 @@ publish.workspace = true
 libm.workspace = true
 
 [dev-dependencies]
+# tests/catalog.rs renders the descriptors as effect-catalog.json.
+serde_json.workspace = true

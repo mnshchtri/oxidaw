@@ -1,7 +1,7 @@
 # ADR-0011: Effects — static-dispatch effect pool, published chains, effect memory arena, schema v4, layout v3
 
 ## Status
-Proposed. Covers M3 (`docs/MILESTONES.md`). Builds on [ADR-0001](0001-audio-runtime-wasm-audioworklet.md) (no allocation on the audio thread), [ADR-0002](0002-main-thread-audio-thread-communication.md) (command ring), [ADR-0007](0007-project-model-undo-crdt-readiness.md) (a UUID for every effect instance), [ADR-0009](0009-audio-tracks.md) (double-buffered tables, shared sample memory) and [ADR-0010](0010-tempo-map.md) (which deferred the engine's tempo table to its first consumer: the tempo-synced delay).
+Accepted. Covers M3 (`docs/MILESTONES.md`). Builds on [ADR-0001](0001-audio-runtime-wasm-audioworklet.md) (no allocation on the audio thread), [ADR-0002](0002-main-thread-audio-thread-communication.md) (command ring), [ADR-0007](0007-project-model-undo-crdt-readiness.md) (a UUID for every effect instance), [ADR-0009](0009-audio-tracks.md) (double-buffered tables, shared sample memory) and [ADR-0010](0010-tempo-map.md) (which deferred the engine's tempo table to its first consumer: the tempo-synced delay).
 
 ## Context
 

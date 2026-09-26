@@ -96,6 +96,14 @@ export class SabTransport implements TransportChannel {
     this.producer.arrangementSwap(generation);
   }
 
+  setEffectParam(slot: number, param: number, value: number): boolean {
+    return this.producer.setEffectParam(slot, param, value);
+  }
+
+  setEffectEnabled(slot: number, enabled: boolean): boolean {
+    return this.producer.setEffectEnabled(slot, enabled);
+  }
+
   getTelemetry(): TelemetrySnapshot {
     return this.telemetryReader.read();
   }

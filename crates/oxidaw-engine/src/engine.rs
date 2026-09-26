@@ -10,15 +10,21 @@
 //! audio tracks: each block mixes the clips of the current arrangement
 //! table through their track's smoothed gain/pan into the master bus, next
 //! to the M1 test-tone voice.
+//!
+//! Since layout v3 (`docs/adr/0011-effects.md`) each track runs its insert
+//! chain before its gain/pan, and the master bus runs the master chain
+//! before the output (see [`crate::effects`]).
 
 use core::marker::PhantomData;
 
+use crate::effects::EffectPool;
 use crate::shm::{
     self, BufferEntry, ClipEntry, Command, ShmView, Telemetry, CMD_ARRANGEMENT_SWAP,
-    CMD_SET_FREQUENCY, CMD_SET_GAIN, CMD_TRACK_GAIN, CMD_TRACK_PAN, CMD_TRANSPORT_PLAY,
-    CMD_TRANSPORT_SEEK, CMD_TRANSPORT_STOP, COMMAND_RING_OVERFLOW_SEEN, ENGINE_READY, MAX_TRACKS,
-    OUTPUT_CLIPPED, PLAYING, RENDER_QUANTUM,
+    CMD_EFFECT_ENABLED, CMD_EFFECT_PARAM, CMD_SET_FREQUENCY, CMD_SET_GAIN, CMD_TRACK_GAIN,
+    CMD_TRACK_PAN, CMD_TRANSPORT_PLAY, CMD_TRANSPORT_SEEK, CMD_TRANSPORT_STOP,
+    COMMAND_RING_OVERFLOW_SEEN, ENGINE_READY, MAX_TRACKS, OUTPUT_CLIPPED, PLAYING, RENDER_QUANTUM,
 };
+use oxidaw_dsp::effect::ProcessContext;
 use oxidaw_dsp::osc::SineOscillator;
 use oxidaw_dsp::smoothing::OnePoleSmoother;
 
@@ -53,13 +59,15 @@ pub const NUM_CHANNELS: usize = shm::MAX_CHANNELS as usize;
 const TRACKS: usize = MAX_TRACKS as usize;
 const CHUNK: usize = RENDER_QUANTUM as usize;
 
-/// The memory the buffer table's `byte_offset`s point into.
+/// The memory the buffer table's `byte_offset`s and the effect table's
+/// `arena_offset`s point into.
 ///
 /// In the worklet that's the whole wasm linear memory (base address 0,
-/// length `memory.size`), which the main thread grows and fills with PCM;
-/// in native tests and `oxidaw-render` it's an ordinary slice. The engine
-/// never trusts an offset: [`SampleMemory::pcm`] bounds-checks every buffer
-/// against `len` before handing out a slice.
+/// length `memory.size`), which the main thread grows and fills with PCM
+/// and effect memory; in native tests and `oxidaw-render` it's an ordinary
+/// slice. The engine never trusts an offset: [`SampleMemory::pcm`] and
+/// [`SampleMemory::effect_memory`] bounds-check every region against `len`
+/// before handing out a slice.
 ///
 /// The `'a` lifetime ties a slice-backed `SampleMemory` to the slice it
 /// borrows, so the borrow checker stops it outliving that slice; the
@@ -69,6 +77,9 @@ const CHUNK: usize = RENDER_QUANTUM as usize;
 pub struct SampleMemory<'a> {
     base_addr: usize,
     len: usize,
+    /// Whether effect memory may be handed out: false for memory built
+    /// from a shared slice, which must never be written.
+    writable: bool,
     _borrow: PhantomData<&'a [f32]>,
 }
 
@@ -77,6 +88,7 @@ impl SampleMemory<'static> {
     pub const EMPTY: Self = Self {
         base_addr: 0,
         len: 0,
+        writable: false,
         _borrow: PhantomData,
     };
 
@@ -87,11 +99,16 @@ impl SampleMemory<'static> {
     /// the duration of the `process_block` call it's passed to, and any
     /// buffer the buffer table publishes must not be written while it's
     /// referenced by the current arrangement (ADR-0009's write-once rule).
+    /// Every effect-memory region the effect table publishes must be
+    /// writable and touched by nothing else while it's published
+    /// (ADR-0011: the main thread zeroes it before, and reuses it only
+    /// after the engine has acknowledged the table that dropped it).
     #[must_use]
     pub unsafe fn from_raw(base_addr: usize, len: usize) -> Self {
         Self {
             base_addr,
             len,
+            writable: true,
             _borrow: PhantomData,
         }
     }
@@ -107,8 +124,50 @@ impl<'a> SampleMemory<'a> {
             // pointer later (in `pcm`), which is exactly what happens.
             base_addr: samples.as_ptr().expose_provenance(),
             len: core::mem::size_of_val(samples),
+            writable: false,
             _borrow: PhantomData,
         }
+    }
+
+    /// Sample and effect memory backed by `memory`, which the engine may
+    /// write effect state into.
+    #[must_use]
+    pub fn from_mut_slice(memory: &'a mut [f32]) -> Self {
+        Self {
+            base_addr: memory.as_mut_ptr().expose_provenance(),
+            len: core::mem::size_of_val(memory),
+            writable: true,
+            _borrow: PhantomData,
+        }
+    }
+
+    /// The `len` `f32`s of effect memory at `byte_offset`, or `None` if
+    /// that isn't a region fully inside writable memory. An empty region
+    /// is always valid (most effects need no memory).
+    ///
+    /// Borrows `self` mutably so two regions can't be held at once from
+    /// the same value.
+    pub fn effect_memory(&mut self, byte_offset: u32, len: u32) -> Option<&mut [f32]> {
+        if len == 0 {
+            return Some(&mut []);
+        }
+        if !self.writable {
+            return None;
+        }
+        let offset = byte_offset as usize;
+        let end = offset.checked_add((len as usize).checked_mul(size_of::<f32>())?)?;
+        if end > self.len {
+            return None;
+        }
+        let addr = self.base_addr.checked_add(offset)?;
+        if addr == 0 || !addr.is_multiple_of(align_of::<f32>()) {
+            return None;
+        }
+        let ptr = core::ptr::with_exposed_provenance_mut::<f32>(addr);
+        // SAFETY: in range, non-null and aligned (checked above); the
+        // constructor vouched that the memory is writable and that a
+        // published region belongs to its effect alone.
+        Some(unsafe { core::slice::from_raw_parts_mut(ptr, len as usize) })
     }
 
     /// The interleaved samples of `entry`, or `None` if the entry is not
@@ -152,6 +211,8 @@ struct TrackState {
     /// `[begin, end)` of this track's clips in the current arrangement
     /// table, which is sorted by track slot.
     clips: (u32, u32),
+    /// Whether any of those clips is stereo, which picks the pan law.
+    stereo: bool,
 }
 
 impl TrackState {
@@ -162,6 +223,7 @@ impl TrackState {
             smoothers: [OnePoleSmoother::new(sample_rate, SMOOTHING_TIME_CONSTANT_MS, 0.0); 4],
             meter: [0.0; 2],
             clips: (0, 0),
+            stereo: false,
         };
         let targets = track.channel_gains();
         for (smoother, target) in track.smoothers.iter_mut().zip(targets) {
@@ -224,6 +286,7 @@ pub struct Engine {
     /// Last `CMD_ARRANGEMENT_SWAP` generation; its low bit picks the table.
     arrangement_generation: u32,
     master_meter: [f32; NUM_CHANNELS],
+    effects: EffectPool,
 }
 
 impl Engine {
@@ -262,6 +325,7 @@ impl Engine {
             active_tracks: 0,
             arrangement_generation: 0,
             master_meter: [0.0; NUM_CHANNELS],
+            effects: EffectPool::new(sample_rate),
         }
     }
 
@@ -284,7 +348,10 @@ impl Engine {
             CMD_ARRANGEMENT_SWAP => {
                 self.arrangement_generation = cmd.target_id;
                 self.index_arrangement(shm);
+                self.effects.rebuild(shm, cmd.target_id);
             }
+            CMD_EFFECT_PARAM => self.effects.set_param(cmd.target_id, cmd.value),
+            CMD_EFFECT_ENABLED => self.effects.set_enabled(cmd.target_id, cmd.value),
             CMD_TRACK_GAIN | CMD_TRACK_PAN => {
                 // `get_mut` instead of indexing: an out-of-range slot from
                 // the other thread is ignored rather than a panic.
@@ -314,6 +381,7 @@ impl Engine {
     fn index_arrangement(&mut self, shm: ShmView) {
         for track in &mut self.tracks {
             track.clips = (0, 0);
+            track.stereo = false;
         }
         let table = self.arrangement_generation;
         let mut previous_slot = 0;
@@ -330,6 +398,9 @@ impl Engine {
                 track.clips.0 = index;
             }
             track.clips.1 = index + 1;
+            track.stereo |= shm
+                .read_buffer(clip.buffer_id)
+                .is_some_and(|buffer| buffer.channels == 2);
             previous_slot = slot;
             self.active_tracks = self.active_tracks.max(slot + 1);
         }
@@ -368,6 +439,12 @@ impl Engine {
         stats: &mut BlockStats,
     ) {
         let frames = out.len() / NUM_CHANNELS;
+        let mut samples = samples;
+        let table = self.arrangement_generation;
+        let ctx = ProcessContext {
+            sample_rate: self.sample_rate,
+            seconds_per_beat: shm.seconds_per_beat_at(table, self.playhead),
+        };
 
         // The test-tone voice starts the master bus.
         for frame in out.as_chunks_mut::<NUM_CHANNELS>().0.iter_mut() {
@@ -384,7 +461,6 @@ impl Engine {
             frame.fill(sample);
         }
 
-        let table = self.arrangement_generation;
         for (slot, track) in self.tracks[..self.active_tracks as usize]
             .iter_mut()
             .enumerate()
@@ -399,29 +475,56 @@ impl Engine {
                 continue;
             }
 
+            // Pre-fader inserts: the clips are summed at unity, the chain
+            // runs, and only then do gain and pan apply. A track with a
+            // stereo clip uses the balance law, with its mono clips spread
+            // at -3 dB so they sit where the constant-power law would put
+            // them at centre; a mono-only track keeps the constant-power
+            // law. Either way a track with no effects sounds exactly as it
+            // did before inserts existed, except a mixed track panned off
+            // centre, whose mono clips now follow the balance law.
+            let mono_gain = if track.stereo {
+                core::f32::consts::FRAC_1_SQRT_2
+            } else {
+                1.0
+            };
             let mut bus = [0.0f32; CHUNK * NUM_CHANNELS];
             let bus = &mut bus[..out.len()];
             for index in track.clips.0..track.clips.1 {
                 if let Some(clip) = shm.read_clip(table, index) {
                     if clip.track_slot as usize == slot {
-                        mix_clip(bus, clip, shm, samples, self.playhead, &gains);
+                        mix_clip(bus, clip, shm, samples, self.playhead, mono_gain);
                     }
                 }
             }
+            self.effects
+                .process_chain(1 + slot, bus, &mut samples, &ctx);
 
+            let [mono_l, mono_r, stereo_l, stereo_r] = &gains;
+            let (left, right) = if track.stereo {
+                (stereo_l, stereo_r)
+            } else {
+                (mono_l, mono_r)
+            };
             let peak = &mut stats.track_peak[slot];
-            for (out_frame, bus_frame) in out
+            for (i, (out_frame, bus_frame)) in out
                 .as_chunks_mut::<NUM_CHANNELS>()
                 .0
                 .iter_mut()
                 .zip(bus.as_chunks::<NUM_CHANNELS>().0.iter())
+                .enumerate()
             {
-                for ch in 0..NUM_CHANNELS {
-                    out_frame[ch] += bus_frame[ch];
-                    peak[ch] = peak[ch].max(bus_frame[ch].abs());
-                }
+                let l = bus_frame[0] * left[i];
+                let r = bus_frame[1] * right[i];
+                out_frame[0] += l;
+                out_frame[1] += r;
+                peak[0] = peak[0].max(l.abs());
+                peak[1] = peak[1].max(r.abs());
             }
         }
+
+        // The master chain, after every track and before the meters.
+        self.effects.process_chain(0, out, &mut samples, &ctx);
 
         for frame in out.as_chunks::<NUM_CHANNELS>().0.iter() {
             for (ch, &sample) in frame.iter().enumerate() {
@@ -568,6 +671,7 @@ impl Engine {
                 smoother.set_time_constant(sample_rate, SMOOTHING_TIME_CONSTANT_MS);
             }
         }
+        self.effects.set_sample_rate(sample_rate);
     }
 
     /// The sample rate this engine was constructed/last updated with.
@@ -578,16 +682,16 @@ impl Engine {
 }
 
 /// Adds the part of `clip` that overlaps this chunk (`playhead ..
-/// playhead + frames`) into `bus`, through the track's per-frame gains.
-/// Skips the clip entirely if its buffer isn't valid or the clip reads
-/// past the end of it.
+/// playhead + frames`) into `bus`: stereo as is, mono to both sides at
+/// `mono_gain`. Skips the clip entirely if its buffer isn't valid or the
+/// clip reads past the end of it.
 fn mix_clip(
     bus: &mut [f32],
     clip: ClipEntry,
     shm: ShmView,
     samples: SampleMemory<'_>,
     playhead: u64,
-    gains: &[[f32; CHUNK]; 4],
+    mono_gain: f32,
 ) {
     let Some(entry) = shm.read_buffer(clip.buffer_id) else {
         return;
@@ -618,26 +722,19 @@ fn mix_clip(
     let bus = &mut bus[first * NUM_CHANNELS..(first + count) * NUM_CHANNELS];
 
     if channels == 1 {
-        for (i, (out, &s)) in bus
-            .as_chunks_mut::<NUM_CHANNELS>()
-            .0
-            .iter_mut()
-            .zip(source)
-            .enumerate()
-        {
-            out[0] += s * gains[0][first + i];
-            out[1] += s * gains[1][first + i];
+        for (out, &s) in bus.as_chunks_mut::<NUM_CHANNELS>().0.iter_mut().zip(source) {
+            out[0] += s * mono_gain;
+            out[1] += s * mono_gain;
         }
     } else {
-        for (i, (out, input)) in bus
+        for (out, input) in bus
             .as_chunks_mut::<NUM_CHANNELS>()
             .0
             .iter_mut()
             .zip(source.as_chunks::<2>().0.iter())
-            .enumerate()
         {
-            out[0] += input[0] * gains[2][first + i];
-            out[1] += input[1] * gains[3][first + i];
+            out[0] += input[0];
+            out[1] += input[1];
         }
     }
 }
@@ -1233,5 +1330,231 @@ mod tests {
         assert!(samples.pcm(entry(u32::MAX, 1, 1)).is_none());
         assert!(samples.pcm(entry(0, u32::MAX, 2)).is_none());
         assert!(SampleMemory::EMPTY.pcm(entry(4, 0, 1)).is_none());
+    }
+
+    // -- layout v3: effects ------------------------------------------------
+
+    use crate::shm::{EffectEntry, MAX_EFFECT_PARAMS};
+    use oxidaw_dsp::effect::{db_to_gain, Effect};
+    use oxidaw_dsp::effects::eq3::{self, Eq3};
+
+    /// An `eq3` record at `chain`/`position`, every parameter at its
+    /// default except `output_db`.
+    fn eq3_entry(slot: u32, epoch: u32, chain: u32, position: u32, output_db: f32) -> EffectEntry {
+        let mut params = [0.0; MAX_EFFECT_PARAMS];
+        for (value, p) in params.iter_mut().zip(Eq3::DESCRIPTOR.params) {
+            *value = p.default;
+        }
+        params[eq3::param::OUTPUT] = output_db;
+        EffectEntry {
+            instance_slot: slot,
+            type_id: Eq3::DESCRIPTOR.type_id,
+            epoch,
+            chain,
+            position,
+            enabled: true,
+            arena_offset: 0,
+            arena_len: 0,
+            params,
+        }
+    }
+
+    /// A 1 s constant stereo clip of 0.5 on track 0, playing.
+    fn dc_track(view: ShmView, memory: &mut Vec<f32>) -> shm::ClipEntry {
+        add_buffer(view, memory, 0, &vec![0.5; 96_000], 2);
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+        clip(0, 0, 0, 48_000)
+    }
+
+    fn publish_with_effects(
+        view: ShmView,
+        generation: u32,
+        clips: &[shm::ClipEntry],
+        effects: &[EffectEntry],
+    ) {
+        view.write_effects(generation, effects);
+        publish(view, generation, clips);
+    }
+
+    fn last_left(out: &[f32]) -> f32 {
+        out[out.len() - 2]
+    }
+
+    #[test]
+    fn a_track_insert_runs_before_the_fader() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = Vec::new();
+        let c = dc_track(view, &mut memory);
+        publish_with_effects(view, 1, &[c], &[eq3_entry(3, 1, 1, 0, -6.0)]);
+        view.push_command(cmd(CMD_TRACK_GAIN, 0, 0.5)).unwrap();
+
+        // Created with the table's values: -6 dB from the first sample.
+        let out = render(&mut engine, view, &memory, 128);
+        let expected = 0.5 * db_to_gain(-6.0);
+        assert!((out[0] - expected).abs() < 1e-3, "first sample {}", out[0]);
+        let out = render(&mut engine, view, &memory, 4800);
+        assert!((last_left(&out) - expected * 0.5).abs() < 1e-3);
+        // The track meter reads after the fader, as before inserts (it is
+        // still falling from the pre-ramp level, never above it).
+        let meter = view.read_meter(1);
+        assert!(
+            meter[0] >= expected * 0.5 - 1e-3 && meter[0] < expected,
+            "{meter:?}"
+        );
+    }
+
+    #[test]
+    fn the_master_chain_processes_the_sum() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = Vec::new();
+        let c = dc_track(view, &mut memory);
+        publish_with_effects(view, 1, &[c], &[eq3_entry(0, 1, 0, 0, -12.0)]);
+        let out = render(&mut engine, view, &memory, 256);
+        assert!((last_left(&out) - 0.5 * db_to_gain(-12.0)).abs() < 1e-3);
+        let master = view.read_meter(0);
+        assert!((master[0] - 0.5 * db_to_gain(-12.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn chain_order_follows_positions_and_param_commands_ramp() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = Vec::new();
+        let c = dc_track(view, &mut memory);
+        // Listed out of order: position decides, not the record order.
+        publish_with_effects(
+            view,
+            1,
+            &[c],
+            &[eq3_entry(9, 1, 1, 1, -6.0), eq3_entry(2, 1, 1, 0, -6.0)],
+        );
+        let out = render(&mut engine, view, &memory, 128);
+        assert!((last_left(&out) - 0.5 * db_to_gain(-12.0)).abs() < 1e-3);
+
+        let target = 9 << 8 | eq3::param::OUTPUT as u32;
+        view.push_command(cmd(CMD_EFFECT_PARAM, target, 0.0))
+            .unwrap();
+        let out = render(&mut engine, view, &memory, 4800);
+        assert!(out[0] < 0.5 * db_to_gain(-11.0), "no jump: {}", out[0]);
+        assert!((last_left(&out) - 0.5 * db_to_gain(-6.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn bypass_crossfades_and_the_bypassed_effect_is_skipped() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = Vec::new();
+        let c = dc_track(view, &mut memory);
+        let mut entry = eq3_entry(1, 1, 1, 0, -24.0);
+        entry.enabled = false;
+        publish_with_effects(view, 1, &[c], &[entry]);
+        let out = render(&mut engine, view, &memory, 128);
+        assert!(out.iter().all(|&s| close(s, 0.5)), "starts bypassed");
+
+        view.push_command(cmd(CMD_EFFECT_ENABLED, 1, 1.0)).unwrap();
+        let out = render(&mut engine, view, &memory, 4800);
+        assert!(out[0] > 0.45, "crossfade, not a jump: {}", out[0]);
+        assert!((last_left(&out) - 0.5 * db_to_gain(-24.0)).abs() < 1e-3);
+
+        view.push_command(cmd(CMD_EFFECT_ENABLED, 1, 0.0)).unwrap();
+        let out = render(&mut engine, view, &memory, 4800);
+        assert!(close(last_left(&out), 0.5));
+    }
+
+    #[test]
+    fn a_known_slot_and_epoch_keeps_its_state_and_a_new_epoch_recreates() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = Vec::new();
+        let c = dc_track(view, &mut memory);
+        publish_with_effects(view, 1, &[c], &[eq3_entry(5, 1, 1, 0, -6.0)]);
+        let target = 5 << 8 | eq3::param::OUTPUT as u32;
+        view.push_command(cmd(CMD_EFFECT_PARAM, target, 0.0))
+            .unwrap();
+        render(&mut engine, view, &memory, 4800);
+
+        // Same (slot, epoch), now at another position of another chain:
+        // the table's stale -6 dB is not re-applied.
+        publish_with_effects(view, 2, &[c], &[eq3_entry(5, 1, 0, 3, -6.0)]);
+        let out = render(&mut engine, view, &memory, 128);
+        assert!(close(last_left(&out), 0.5), "{}", last_left(&out));
+
+        publish_with_effects(view, 3, &[c], &[eq3_entry(5, 2, 0, 3, -6.0)]);
+        let out = render(&mut engine, view, &memory, 128);
+        assert!((last_left(&out) - 0.5 * db_to_gain(-6.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn bad_effect_records_are_skipped() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = Vec::new();
+        let c = dc_track(view, &mut memory);
+        let unknown_type = EffectEntry {
+            type_id: 999,
+            ..eq3_entry(0, 1, 1, 0, -6.0)
+        };
+        publish_with_effects(
+            view,
+            1,
+            &[c],
+            &[
+                unknown_type,
+                eq3_entry(shm::MAX_EFFECTS, 1, 1, 1, -6.0),
+                eq3_entry(1, 1, 1 + shm::MAX_TRACKS, 0, -6.0),
+                eq3_entry(2, 1, 1, shm::MAX_INSERTS, -6.0),
+            ],
+        );
+        // Out-of-range commands are ignored too.
+        view.push_command(cmd(CMD_EFFECT_PARAM, u32::MAX, 1.0))
+            .unwrap();
+        view.push_command(cmd(CMD_EFFECT_ENABLED, u32::MAX, 1.0))
+            .unwrap();
+        let out = render(&mut engine, view, &memory, 128);
+        assert!(out.iter().all(|&s| close(s, 0.5)));
+    }
+
+    #[test]
+    fn effect_memory_is_bounds_checked_and_needs_writable_memory() {
+        let mut backing = vec![0.0f32; 64];
+        let mut memory = SampleMemory::from_mut_slice(&mut backing);
+        assert_eq!(memory.effect_memory(0, 0).map(|m| m.len()), Some(0));
+        assert_eq!(memory.effect_memory(16, 60).map(|m| m.len()), Some(60));
+        assert!(memory.effect_memory(16, 61).is_none(), "past the end");
+        assert!(memory.effect_memory(2, 4).is_none(), "misaligned");
+        assert!(memory.effect_memory(u32::MAX, 2).is_none(), "overflow");
+        memory.effect_memory(4, 1).unwrap()[0] = 7.0;
+        assert_eq!(backing[1], 7.0);
+
+        let shared = [0.0f32; 64];
+        let mut memory = SampleMemory::from_slice(&shared);
+        assert!(memory.effect_memory(16, 4).is_none(), "read-only memory");
+        let mut empty = SampleMemory::EMPTY;
+        assert!(empty.effect_memory(16, 4).is_none());
+    }
+
+    #[test]
+    fn the_tempo_table_is_swapped_with_the_arrangement() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        view.write_tempo(
+            1,
+            &[shm::TempoSegment {
+                start_frame: 0,
+                seconds_per_beat: 0.25,
+            }],
+        );
+        assert_eq!(
+            view.seconds_per_beat_at(engine.arrangement_generation, 0),
+            shm::DEFAULT_SECONDS_PER_BEAT
+        );
+        publish(view, 1, &[]);
+        render(&mut engine, view, &[], 128);
+        assert_eq!(
+            view.seconds_per_beat_at(engine.arrangement_generation, 0),
+            0.25
+        );
     }
 }

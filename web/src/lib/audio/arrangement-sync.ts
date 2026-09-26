@@ -3,12 +3,22 @@
 // project, and publishes only when it changed *and* the engine has
 // acknowledged the previous publish — so the table being written is never
 // the one being read. Until then the change simply waits for a later frame.
+//
+// One swap switches three tables together (ADR-0011 §3): clips, effect
+// chains (built by EffectSync) and the tempo table. The engine reads all
+// three from table `generation & 1`, so every publish writes all three.
 
 import { VOLUME_RANGE_DB, type Project } from '../project/model';
 import { TempoMap } from '../project/tempo';
-import { dbToLinear, OXIDAW_MAX_CLIPS, OXIDAW_MAX_TRACKS } from './layout';
+import { EffectArena, EffectSync } from './effect-sync';
+import {
+  dbToLinear,
+  OXIDAW_MAX_CLIPS,
+  OXIDAW_MAX_TEMPO_SEGMENTS,
+  OXIDAW_MAX_TRACKS,
+} from './layout';
 import type { SampleBank } from './sample-bank';
-import type { ClipEntry } from './shared-engine';
+import type { ClipEntry, TempoEntry } from './shared-engine';
 import type { TransportChannel } from './transport';
 
 const U32_MAX = 0xffff_ffff;
@@ -16,7 +26,7 @@ const U32_MAX = 0xffff_ffff;
 /** What the sync needs from the engine; a `TransportChannel` with shared memory satisfies it. */
 export type ArrangementTarget = Pick<
   TransportChannel,
-  'setTrackGain' | 'setTrackPan' | 'swapArrangement'
+  'setTrackGain' | 'setTrackPan' | 'swapArrangement' | 'setEffectParam' | 'setEffectEnabled'
 > & {
   shared: NonNullable<TransportChannel['shared']>;
 };
@@ -26,6 +36,8 @@ export interface SyncStatus {
   tracksWithoutSlot: number;
   /** Clips that didn't fit the 1024-clip table or the u32 frame range; they don't play. */
   clipsDropped: number;
+  /** Effects beyond the 256-instance pool, or without effect memory; they don't play. */
+  effectsDropped: number;
 }
 
 /** A track's effective linear gain: volume, with mute and solo folded in (the engine only knows gain). */
@@ -48,8 +60,12 @@ export class ArrangementSync {
   private buffersWritten = 0;
   private published = 0;
   private publishedClips: ClipEntry[] = [];
+  private publishedTempo: TempoEntry[] = [];
+  private readonly effects: EffectSync;
 
-  constructor(private readonly bank: SampleBank) {}
+  constructor(private readonly bank: SampleBank) {
+    this.effects = new EffectSync(new EffectArena(bank.memory));
+  }
 
   slotOf(trackId: string): number | undefined {
     return this.slots.get(trackId);
@@ -66,7 +82,10 @@ export class ArrangementSync {
     bufferIdOf: (assetId: string) => number | undefined,
   ): SyncStatus {
     if (target !== this.target) this.reset(target);
-    const status: SyncStatus = { tracksWithoutSlot: 0, clipsDropped: 0 };
+    const status: SyncStatus = { tracksWithoutSlot: 0, clipsDropped: 0, effectsDropped: 0 };
+    // `>>> 0` compares as u32, matching the engine's wrapping counter.
+    const acked = ackedGeneration >>> 0 === this.published >>> 0;
+    if (acked) this.effects.settled();
     const audioTracks = project.tracks.filter((t) => t.kind === 'audio');
     this.assignSlots(audioTracks.map((t) => t.id));
 
@@ -121,18 +140,33 @@ export class ArrangementSync {
       clips.length = OXIDAW_MAX_CLIPS;
     }
 
-    const changed = !sameClips(clips, this.publishedClips);
-    // `>>> 0` compares as u32, matching the engine's wrapping counter.
-    if (changed && ackedGeneration >>> 0 === this.published >>> 0) {
+    const effects = this.effects.layout(project, (id) => this.slots.get(id), project.sampleRate);
+    status.effectsDropped = effects.dropped;
+    const tempoSegments = tempo
+      .engineSegments(project.sampleRate)
+      .slice(0, OXIDAW_MAX_TEMPO_SEGMENTS);
+
+    const changed =
+      !sameClips(clips, this.publishedClips) ||
+      this.effects.changed(effects) ||
+      !sameTempo(tempoSegments, this.publishedTempo);
+    if (changed && acked) {
       for (; this.buffersWritten < this.bank.count; this.buffersWritten++) {
         target.shared.writeBuffer(this.buffersWritten, this.bank.entry(this.buffersWritten));
       }
       const generation = (this.published + 1) >>> 0;
       target.shared.writeArrangement(generation & 1, clips);
+      target.shared.writeEffects(generation & 1, effects.entries);
+      target.shared.writeTempo(generation & 1, tempoSegments);
       target.swapArrangement(generation);
       this.published = generation;
       this.publishedClips = clips;
+      this.publishedTempo = tempoSegments;
+      this.effects.published(effects, generation);
     }
+    // After the swap: commands apply in order, so a change to an effect
+    // published just now reaches the instance the swap creates.
+    this.effects.sendChanges(project, target);
     return status;
   }
 
@@ -144,6 +178,8 @@ export class ArrangementSync {
     this.buffersWritten = 0;
     this.published = 0;
     this.publishedClips = [];
+    this.publishedTempo = [];
+    this.effects.reset();
   }
 
   private assignSlots(trackIds: string[]): void {
@@ -171,6 +207,17 @@ function sameClips(a: ClipEntry[], b: ClipEntry[]): boolean {
         x.startFrame === b[i].startFrame &&
         x.lengthFrames === b[i].lengthFrames &&
         x.sourceOffsetFrames === b[i].sourceOffsetFrames,
+    )
+  );
+}
+
+function sameTempo(a: TempoEntry[], b: TempoEntry[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every(
+      (x, i) =>
+        x.startFrame === b[i].startFrame &&
+        Math.fround(x.secondsPerBeat) === Math.fround(b[i].secondsPerBeat),
     )
   );
 }

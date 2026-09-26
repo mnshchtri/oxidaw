@@ -1,9 +1,12 @@
-// Shared-memory layout v2 — TypeScript half of the Rust <-> TS ABI contract.
+// Shared-memory layout v3 — TypeScript half of the Rust <-> TS ABI contract.
 //
 // This file is the byte-exact mirror of docs/ARCHITECTURE.md §10
 // ("Shared-memory layout (ADR-0001 / ADR-0002)"): v1 was frozen at M1
 // (PR #2); v2 (docs/adr/0009-audio-tracks.md) only fills reserved fields and
-// appends regions after 0x4100, so the first 0x4100 bytes are unchanged. Every number below must match that table exactly — see
+// appends regions after 0x4100, so the first 0x4100 bytes are unchanged; v3
+// (docs/adr/0011-effects.md) likewise fills the last reserved header word
+// and appends the effect and tempo tables after 0x15580. Every number below
+// must match that table exactly — see
 // layout.test.ts, which asserts each one individually against the doc so a
 // drift is a loud test failure, not a silent runtime bug shared with the
 // Rust-core agent's `#[repr(C)]` structs.
@@ -20,7 +23,7 @@
 /** `"OXDW"`, little-endian u32. */
 export const OXIDAW_SHM_MAGIC = 0x5744584f;
 
-export const OXIDAW_LAYOUT_VERSION = 2;
+export const OXIDAW_LAYOUT_VERSION = 3;
 
 /** Power-of-two command ring capacity (slots). Required for the `index & (capacity - 1)` mask trick in §10.4. */
 export const OXIDAW_COMMAND_CAPACITY = 1024;
@@ -38,8 +41,17 @@ export const OXIDAW_MAX_BUFFERS = 256;
 /** Clips per arrangement table (v2). */
 export const OXIDAW_MAX_CLIPS = 1024;
 
-/** Total size of the control block (v1's 0x4100 plus v2's meters, buffer table and two arrangement tables). */
-export const OXIDAW_SHM_BYTES = 0x15580; // 87424
+/** Effect instances in the engine's pool, and records per effect table (v3). */
+export const OXIDAW_MAX_EFFECTS = 256;
+/** Effects per chain (v3). */
+export const OXIDAW_MAX_INSERTS = 8;
+/** Parameter values per effect record (v3). */
+export const OXIDAW_MAX_EFFECT_PARAMS = 16;
+/** Segments per tempo table (v3). */
+export const OXIDAW_MAX_TEMPO_SEGMENTS = 1024;
+
+/** Total size of the control block (v2's 0x15580 plus v3's two effect tables and two tempo tables). */
+export const OXIDAW_SHM_BYTES = 0x29680; // 169600
 
 /**
  * Render quantum (frames per `process()` call). Fixed by the Web Audio API's
@@ -68,7 +80,8 @@ export const HEADER_OFFSET = {
   MAX_TRACKS: 0x0030,
   MAX_BUFFERS: 0x0034,
   MAX_CLIPS: 0x0038,
-  // 0x003C-0x003F reserved, zero.
+  /** v3: effect table 0; the tempo tables follow the two effect tables. */
+  EFFECT_TABLE_OFFSET: 0x003c,
 } as const;
 
 /** Expected value of `command_slots_offset` in the header — see §10.5. */
@@ -127,7 +140,11 @@ export const CommandTag = {
   TRACK_GAIN: 256,
   /** `target_id` = track slot, `value` = pan in [-1, 1]. */
   TRACK_PAN: 257,
-  // 258-1023 reserved: graph/effect commands.
+  /** v3: `target_id` = `instance_slot << 8 | param_index`, `value` = plain value in the parameter's unit. */
+  EFFECT_PARAM: 258,
+  /** v3: `target_id` = instance slot, `value` = 0 (bypass) or 1 (enabled). */
+  EFFECT_ENABLED: 259,
+  // 260-1023 reserved: graph/effect commands.
 } as const;
 export type CommandTagValue = (typeof CommandTag)[keyof typeof CommandTag];
 
@@ -203,6 +220,50 @@ export function arrangementTableOffset(table: number): number {
 }
 
 // ---------------------------------------------------------------------------
+// v3 regions (ADR-0011) — written by the main thread, swapped with the arrangement
+// ---------------------------------------------------------------------------
+
+/** Effect table 0; table 1 follows directly. Each: 0x40 header (`count` u32 at +0) + `MAX_EFFECTS` × 128 B records. */
+export const EFFECT_TABLE_OFFSET = 0x15580;
+export const EFFECT_TABLE_SIZE = 0x8040;
+export const EFFECT_HEADER_SIZE = 0x40;
+export const EFFECT_RECORD_SIZE = 128;
+
+/** Field offsets within a 128-byte effect record; +0x60..0x7F reserved, zero. */
+export const EFFECT_FIELD_OFFSET = {
+  INSTANCE_SLOT: 0x00,
+  TYPE_ID: 0x04,
+  EPOCH: 0x08,
+  /** 0 = master, `1 + track slot` = that track. */
+  CHAIN: 0x0c,
+  POSITION: 0x10,
+  /** u32, 0 or 1. Read only when the instance is created. */
+  ENABLED: 0x14,
+  /** Bytes from the start of the engine's linear memory. */
+  ARENA_OFFSET: 0x18,
+  /** f32s. */
+  ARENA_LEN: 0x1c,
+  /** `MAX_EFFECT_PARAMS` f32s. Read only when the instance is created. */
+  PARAMS: 0x20,
+} as const;
+
+/** Tempo table 0; table 1 follows directly. Each: 0x40 header (`count` u32 at +0) + `MAX_TEMPO_SEGMENTS` × 8 B `{start_frame u32, seconds_per_beat f32}`. */
+export const TEMPO_TABLE_OFFSET = 0x25600;
+export const TEMPO_TABLE_SIZE = 0x2040;
+export const TEMPO_HEADER_SIZE = 0x40;
+export const TEMPO_SEGMENT_SIZE = 8;
+
+/** Byte offset of effect table `table & 1`. */
+export function effectTableOffset(table: number): number {
+  return EFFECT_TABLE_OFFSET + (table & 1) * EFFECT_TABLE_SIZE;
+}
+
+/** Byte offset of tempo table `table & 1`. */
+export function tempoTableOffset(table: number): number {
+  return TEMPO_TABLE_OFFSET + (table & 1) * TEMPO_TABLE_SIZE;
+}
+
+// ---------------------------------------------------------------------------
 // Derived sanity checks (also exercised individually in layout.test.ts)
 // ---------------------------------------------------------------------------
 
@@ -225,6 +286,8 @@ export function assertLayoutIsSelfConsistent(): void {
       ARRANGEMENT_OFFSET,
       2 * (ARRANGEMENT_HEADER_SIZE + OXIDAW_MAX_CLIPS * CLIP_ENTRY_SIZE),
     ],
+    ['effect tables', EFFECT_TABLE_OFFSET, 2 * EFFECT_TABLE_SIZE],
+    ['tempo tables', TEMPO_TABLE_OFFSET, 2 * TEMPO_TABLE_SIZE],
   ];
   let totalBytes = TELEMETRY_OFFSET + telemetryBlockSize;
   for (const [name, offset, size] of regions) {
@@ -235,6 +298,15 @@ export function assertLayoutIsSelfConsistent(): void {
       );
     }
     totalBytes += size;
+  }
+  if (EFFECT_TABLE_SIZE !== EFFECT_HEADER_SIZE + OXIDAW_MAX_EFFECTS * EFFECT_RECORD_SIZE) {
+    throw new Error('layout.ts is internally inconsistent: effect table size');
+  }
+  if (EFFECT_FIELD_OFFSET.PARAMS + OXIDAW_MAX_EFFECT_PARAMS * 4 > EFFECT_RECORD_SIZE) {
+    throw new Error('layout.ts is internally inconsistent: effect params overflow the record');
+  }
+  if (TEMPO_TABLE_SIZE !== TEMPO_HEADER_SIZE + OXIDAW_MAX_TEMPO_SEGMENTS * TEMPO_SEGMENT_SIZE) {
+    throw new Error('layout.ts is internally inconsistent: tempo table size');
   }
   if ((1 + OXIDAW_MAX_TRACKS) * METER_ENTRY_SIZE > 0x400) {
     throw new Error('layout.ts is internally inconsistent: meters overflow their region');
