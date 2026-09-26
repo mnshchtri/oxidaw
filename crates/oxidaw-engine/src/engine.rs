@@ -40,6 +40,7 @@ use crate::shm::{
     RENDER_QUANTUM,
 };
 use oxidaw_dsp::effect::ProcessContext;
+use oxidaw_dsp::fade;
 use oxidaw_dsp::osc::SineOscillator;
 use oxidaw_dsp::smoothing::OnePoleSmoother;
 
@@ -945,8 +946,9 @@ fn mix_input(bus: &mut [f32], input: &[f32], monitor: u32, mono_gain: f32) {
 
 /// Adds the part of `clip` that overlaps this chunk (`playhead ..
 /// playhead + frames`) into `bus`: stereo as is, mono to both sides at
-/// `mono_gain`. Skips the clip entirely if its buffer isn't valid or the
-/// clip reads past the end of it.
+/// `mono_gain`, both scaled by the clip's gain and fades (ADR-0016 §2).
+/// Skips the clip entirely if its buffer isn't valid or the clip reads
+/// past the end of it.
 fn mix_clip(
     bus: &mut [f32],
     clip: ClipEntry,
@@ -983,21 +985,84 @@ fn mix_clip(
     };
     let bus = &mut bus[first * NUM_CHANNELS..(first + count) * NUM_CHANNELS];
 
+    let fades = Fades::of(&clip, from - start, count as u64);
     if channels == 1 {
-        for (out, &s) in bus.as_chunks_mut::<NUM_CHANNELS>().0.iter_mut().zip(source) {
-            out[0] += s * mono_gain;
-            out[1] += s * mono_gain;
+        let gain = clip.gain * mono_gain;
+        for (i, (out, &s)) in bus
+            .as_chunks_mut::<NUM_CHANNELS>()
+            .0
+            .iter_mut()
+            .zip(source)
+            .enumerate()
+        {
+            let s = s * fades.level(gain, i);
+            out[0] += s;
+            out[1] += s;
         }
     } else {
-        for (out, input) in bus
+        for (i, (out, input)) in bus
             .as_chunks_mut::<NUM_CHANNELS>()
             .0
             .iter_mut()
             .zip(source.as_chunks::<2>().0.iter())
+            .enumerate()
         {
-            out[0] += input[0];
-            out[1] += input[1];
+            let gain = fades.level(clip.gain, i);
+            out[0] += input[0] * gain;
+            out[1] += input[1] * gain;
         }
+    }
+}
+
+/// A clip record's fades over one chunk: the record's frame the chunk
+/// starts at, and the fade lengths clamped so they fit the record.
+struct Fades {
+    /// Frame within the record of the chunk's first frame.
+    first: u64,
+    length: u64,
+    fade_in: u64,
+    fade_out: u64,
+    /// False when no frame of the chunk is inside a fade, which is most of
+    /// the time: then every sample is just scaled by the gain.
+    active: bool,
+}
+
+impl Fades {
+    fn of(clip: &ClipEntry, first: u64, count: u64) -> Self {
+        let length = u64::from(clip.length_frames);
+        // Clamped here too, so a bad table can't make the fades overlap.
+        let fade_in = u64::from(clip.fade_in_frames).min(length);
+        let fade_out = u64::from(clip.fade_out_frames).min(length - fade_in);
+        // The chunk's last frame is the one nearest the fade-out.
+        let active = first < fade_in || length - (first + count - 1) < fade_out;
+        Self {
+            first,
+            length,
+            fade_in,
+            fade_out,
+            active,
+        }
+    }
+
+    /// `gain` times the fades at the chunk's frame `i`: `curve(p / in)`
+    /// while `p < in` and `curve((length - p) / out)` while
+    /// `length - p < out`, so an `X`-frame fade-out and fade-in over the
+    /// same frames keep constant power.
+    #[inline]
+    fn level(&self, gain: f32, i: usize) -> f32 {
+        if !self.active {
+            return gain;
+        }
+        let p = self.first + i as u64;
+        let mut level = gain;
+        if p < self.fade_in {
+            level *= fade::curve(p as f32 / self.fade_in as f32);
+        }
+        let left = self.length - p;
+        if left < self.fade_out {
+            level *= fade::curve(left as f32 / self.fade_out as f32);
+        }
+        level
     }
 }
 
@@ -1321,7 +1386,7 @@ mod tests {
             track_slot,
             start_frame: start,
             length_frames: length,
-            source_offset_frames: 0,
+            ..shm::ClipEntry::default()
         }
     }
 
@@ -1351,6 +1416,167 @@ mod tests {
             assert!(close(out[frame * 2 + 1], expected), "R frame {frame}");
         }
         assert_eq!(view.read_telemetry().unwrap().arrangement_generation, 1);
+    }
+
+    /// The expected fade level at frame `p` of a record (ADR-0016 §2).
+    fn fade_level(p: u64, length: u64, fade_in: u64, fade_out: u64) -> f32 {
+        let mut level = 1.0;
+        if p < fade_in {
+            level *= fade::curve(p as f32 / fade_in as f32);
+        }
+        if length - p < fade_out {
+            level *= fade::curve((length - p) as f32 / fade_out as f32);
+        }
+        level
+    }
+
+    #[test]
+    fn clip_gain_scales_every_sample() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = Vec::new();
+        let pcm: Vec<f32> = (0..64).map(|i| (i as f32 - 32.0) / 40.0).collect();
+        add_buffer(view, &mut memory, 0, &pcm, 2);
+        let quiet = shm::ClipEntry {
+            gain: 0.3,
+            ..clip(0, 0, 0, 32)
+        };
+        publish(view, 1, &[quiet]);
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+
+        let out = render(&mut engine, view, &memory, 32);
+        for (i, (&o, &s)) in out.iter().zip(&pcm).enumerate() {
+            assert!(close(o, s * 0.3), "sample {i}");
+        }
+    }
+
+    #[test]
+    fn fades_follow_the_curve_across_blocks() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = Vec::new();
+        add_buffer(view, &mut memory, 0, &vec![1.0; 1000], 2);
+        // Starts mid-block, and both fades cross a block boundary.
+        let faded = shm::ClipEntry {
+            fade_in_frames: 100,
+            fade_out_frames: 50,
+            ..clip(0, 0, 10, 300)
+        };
+        publish(view, 1, &[faded]);
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+
+        let mut out = Vec::new();
+        for _ in 0..3 {
+            out.extend(render(&mut engine, view, &memory, 128));
+        }
+        for frame in 0..384 {
+            let expected = if (10..310).contains(&frame) {
+                fade_level(frame - 10, 300, 100, 50)
+            } else {
+                0.0
+            };
+            let (l, r) = (out[frame as usize * 2], out[frame as usize * 2 + 1]);
+            assert!(
+                close(l, expected) && close(r, expected),
+                "frame {frame}: {l}"
+            );
+        }
+        assert_eq!(out[20], 0.0, "a fade-in starts at silence");
+        assert!(close(out[2 * 109], fade::curve(99.0 / 100.0)));
+        assert!(close(out[2 * 110], 1.0), "full level after the fade-in");
+    }
+
+    #[test]
+    fn a_mono_clip_gets_gain_and_fades_on_both_sides() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = Vec::new();
+        add_buffer(view, &mut memory, 0, &[0.25; 16], 1);
+        let faded = shm::ClipEntry {
+            gain: 2.0,
+            fade_in_frames: 4,
+            ..clip(0, 0, 0, 16)
+        };
+        publish(view, 1, &[faded]);
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+
+        let out = render(&mut engine, view, &memory, 16);
+        let centre = core::f32::consts::FRAC_1_SQRT_2;
+        for p in 0..16 {
+            let expected = 0.25 * 2.0 * centre * fade_level(p, 16, 4, 0);
+            let i = p as usize * 2;
+            assert!(
+                close(out[i], expected) && close(out[i + 1], expected),
+                "frame {p}"
+            );
+        }
+    }
+
+    #[test]
+    fn overlong_fades_are_clamped_to_the_record() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = Vec::new();
+        add_buffer(view, &mut memory, 0, &[1.0; 32], 2);
+        let bad = shm::ClipEntry {
+            fade_in_frames: u32::MAX,
+            fade_out_frames: u32::MAX,
+            ..clip(0, 0, 0, 16)
+        };
+        publish(view, 1, &[bad]);
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+
+        // The fade-in takes the whole record and leaves no room to fade out.
+        let out = render(&mut engine, view, &memory, 16);
+        for p in 0..16 {
+            let expected = fade::curve(p as f32 / 16.0);
+            assert!(close(out[p * 2], expected), "frame {p}");
+        }
+    }
+
+    #[test]
+    fn a_crossfade_keeps_constant_power() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = Vec::new();
+        // Two takes as the UI publishes them (ADR-0016 §3): the lower one
+        // runs 64 frames into the upper one and fades out there, while the
+        // upper one fades in. Each on its own buffer so the power can be
+        // read back as the sum of squares.
+        add_buffer(view, &mut memory, 0, &[1.0; 512], 2);
+        let lower = shm::ClipEntry {
+            fade_out_frames: 64,
+            ..clip(0, 0, 0, 164)
+        };
+        let upper = shm::ClipEntry {
+            fade_in_frames: 64,
+            ..clip(0, 0, 100, 156)
+        };
+        let mut levels = [[0.0f32; 256]; 2];
+        for (which, entry) in [lower, upper].into_iter().enumerate() {
+            let mut region = new_region();
+            let (view, mut engine) = clip_engine(&mut region);
+            let mut memory = Vec::new();
+            add_buffer(view, &mut memory, 0, &[1.0; 512], 2);
+            publish(view, 1, &[entry]);
+            view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+            let out = render(&mut engine, view, &memory, 128);
+            let out2 = render(&mut engine, view, &memory, 128);
+            for (i, f) in out.iter().chain(&out2).step_by(2).enumerate() {
+                levels[which][i] = *f;
+            }
+        }
+        let [lower_level, upper_level] = &levels;
+        let overlap = lower_level.iter().zip(upper_level).enumerate();
+        for (frame, (a, b)) in overlap.take(164).skip(100) {
+            let power = a.powi(2) + b.powi(2);
+            assert!((power - 1.0).abs() < 2e-4, "power {power} at {frame}");
+        }
+        // Both together sum sample by sample.
+        publish(view, 1, &[lower, upper]);
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+        let out = render(&mut engine, view, &memory, 128);
+        assert!(close(out[2 * 120], levels[0][120] + levels[1][120]));
     }
 
     #[test]

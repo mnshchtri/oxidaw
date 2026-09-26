@@ -1,5 +1,5 @@
-// Project document model, schema v7 — the TypeScript mirror of
-// crates/oxidaw-project/src/lib.rs (docs/adr/0008–0015). The Rust crate
+// Project document model, schema v8 — the TypeScript mirror of
+// crates/oxidaw-project/src/lib.rs (docs/adr/0008–0016). The Rust crate
 // owns the format; this file must stay in step with it. model.test.ts loads
 // the same golden fixtures (crates/oxidaw-project/tests/fixtures/) the Rust
 // tests do, so a change on one side only fails CI.
@@ -8,12 +8,16 @@ import { fillDefaults, validateChain, type EffectInstance } from '../effects/cat
 
 export type { EffectInstance } from '../effects/catalog';
 
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 export const TEMPO_RANGE_BPM = [20, 999] as const;
 /** Maximum entries in each of `tempoMap` and `meterMap`. */
 export const MAX_MAP_ENTRIES = 1024;
 /** The bottom of the range means silence (−∞ dB), not literally −60 dB. */
 export const VOLUME_RANGE_DB = [-60, 6] as const;
+/** Clip gain (ADR-0016 §1); as with volume, the bottom means silence. */
+export const CLIP_GAIN_RANGE_DB = [-60, 12] as const;
+/** A new clip's fades and gain: none, and 0 dB. */
+export const CLIP_LEVEL_DEFAULTS = { fadeInFrames: 0, fadeOutFrames: 0, gainDb: 0 } as const;
 export const MAX_NAME_CHARS = 100;
 export const TIME_SIGNATURE_DENOMINATORS = [1, 2, 4, 8, 16, 32] as const;
 
@@ -99,6 +103,11 @@ export interface Clip {
   muted: boolean;
   /** The take lane it's drawn in when its track is expanded (ADR-0015 §4); display only. */
   lane: number;
+  /** Fade lengths from the start and before the end (ADR-0016 §1); together at most `lengthFrames`. */
+  fadeInFrames: number;
+  fadeOutFrames: number;
+  /** Clip gain in dB, within `CLIP_GAIN_RANGE_DB`. */
+  gainDb: number;
 }
 
 /** A stretch of the song in quarter-note beats (ADR-0015 §1). */
@@ -303,6 +312,17 @@ export function migrateProject(doc: unknown): unknown {
       })),
     };
   }
+  if (p.schemaVersion === 7 && Array.isArray(p.tracks)) {
+    // v8 (ADR-0016): no fades, 0 dB.
+    p = {
+      ...p,
+      schemaVersion: 8,
+      tracks: (p.tracks as { clips?: object[] }[]).map((t) => ({
+        ...t,
+        clips: (t.clips ?? []).map((c) => ({ ...c, fadeInFrames: 0, fadeOutFrames: 0, gainDb: 0 })),
+      })),
+    };
+  }
   // A parameter added to an effect since the document was saved takes its
   // default, without a schema bump (ADR-0011 §4).
   if (p.schemaVersion === SCHEMA_VERSION && Array.isArray(p.tracks)) {
@@ -395,6 +415,13 @@ export function validateProject(p: Project): string | null {
       if (c.lengthFrames === 0 || c.offsetFrames + c.lengthFrames > asset.frames) {
         return `clip ${c.id} does not fit inside asset ${asset.id}`;
       }
+      if (!isCount(c.fadeInFrames) || !isCount(c.fadeOutFrames)) {
+        return `clip ${c.id} has a non-integer or negative fade`;
+      }
+      if (c.fadeInFrames + c.fadeOutFrames > c.lengthFrames) {
+        return `clip ${c.id} fades are longer than it`;
+      }
+      if (!inRange(c.gainDb, CLIP_GAIN_RANGE_DB)) return `clip ${c.id} gain out of range`;
     }
   }
   return null;

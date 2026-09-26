@@ -10,7 +10,7 @@ Status legend: ✅ done · 🔄 in progress · ⬜ not started
 | M2 — Engine core: transport, tempo, tracks, mixer, metering | ✅ ([ADR-0009](adr/0009-audio-tracks.md), [ADR-0010](adr/0010-tempo-map.md)) |
 | M3 — DSP effects + preset system + effects rack UI | 🔄 phase 3a done ([ADR-0011](adr/0011-effects.md)); 3b–3d after R |
 | R — Recording from an audio interface, pulled ahead of M3 3b ([ADR-0012](adr/0012-audio-recording.md)) | ✅ R1 (record), R2 (calibration, metronome), R3a (loop, punch) and R3b (loop recording, takes) done |
-| E — Clip editing, pulled ahead of R2 ([ADR-0013](adr/0013-clip-editing.md)) | 🔄 E1 (basic editing) done; E2 (fades, crossfades, clip gain) later |
+| E — Clip editing, pulled ahead of R2 ([ADR-0013](adr/0013-clip-editing.md)) | 🔄 E1 (basic editing) and E2a (fades, crossfades, clip gain) done; E2b (clipboard, marquee) next |
 | M4 — Timeline editing, undo/redo, recording | ⬜ (most of it moved to R and E) |
 | M5 — Backend: auth, project save/load, uploads, presets | ⬜ |
 | M6 — Offline export + WASM/native parity test | ⬜ |
@@ -201,7 +201,9 @@ Pulled ahead of M3 3b–3d at the user's request (record a guitar through a Focu
 Pulled ahead of R2 at the user's request: recorded takes need to be moved, trimmed and split like in any DAW.
 
 - [x] **E1 — basic editing:** move (also across audio tracks), trim either edge, split (S, or at the pointer from the menu), duplicate (Ctrl/Cmd+D), delete, multi-select (Shift/Ctrl-click), snap to the beat (G, Alt bypasses), Escape cancels a drag, a clip context menu (also on the Menu key and Shift+F10), clip mute (M) and rename, latest-clip-on-top playback through visible spans, schema v6 (`Clip.name`, `Clip.muted`), one undo step per gesture, editing locked while recording.
-- [ ] **E2 — finishing touches:** fade handles, automatic crossfades, clip gain (engine side: layout v7, schema v8), copy/paste, marquee selection. The loop region moved to R3a. Needs its own ADR amendment first.
+- [ ] **E2 — finishing touches** ([ADR-0016](adr/0016-fades-crossfades-clip-gain.md)): fade handles, automatic crossfades, clip gain (engine side: layout v7, schema v8), copy/paste, marquee selection. The loop region moved to R3a.
+  - [x] **E2a — fades, crossfades, gain:** schema v8, layout v7 (gain and fades in the clip record), equal-power curve in `oxidaw-dsp`, `playbackSpans` with automatic crossfades, fade and gain handles.
+  - [ ] **E2b — clipboard and marquee:** copy, cut, paste at the playhead and "Paste here", marquee selection.
 
 ## M4 — Timeline editing, undo/redo, recording
 
@@ -221,6 +223,7 @@ Pulled ahead of R2 at the user's request: recorded takes need to be moved, trimm
 ## M6 — Offline export + parity test
 
 - `oxidaw-render` native CLI/library producing WAV/FLAC.
+- Port `playbackSpans` (visible spans plus automatic crossfades, [ADR-0016](adr/0016-fades-crossfades-clip-gain.md) §3) to Rust, tested against the TypeScript version on shared fixtures, so the render publishes the same clip records as the browser.
 - Export job flow: submit → Postgres-backed job queue → worker runs `oxidaw-render` → upload to object storage → status/download (sequence diagram in `docs/ARCHITECTURE.md` §9).
 - **Parity test:** same project rendered via the browser (WASM) and via `oxidaw-render` (native) must produce bit-identical (or documented-tolerance) PCM output — this is the payoff of ADR-0001's "one engine, two targets" principle and ADR-0005's shared-decoder decision; if it fails, that's a signal something in those ADRs' assumptions broke, not something to patch around silently.
 

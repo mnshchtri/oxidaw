@@ -14,7 +14,13 @@
 
 import { SvelteSet } from 'svelte/reactivity';
 import { importClip, recordTakes, type Take } from '../project/edits';
-import type { Asset, Project, Track, TrackInput } from '../project/model';
+import {
+  CLIP_LEVEL_DEFAULTS,
+  type Asset,
+  type Project,
+  type Track,
+  type TrackInput,
+} from '../project/model';
 import { sessionStore } from '../project/session-store.svelte';
 import { armedTracks, silencedTracks } from './armed.svelte';
 import { ArrangementSync, type ArrangementTarget, type SyncStatus } from './arrangement-sync';
@@ -209,6 +215,7 @@ class SessionAudio {
             ...(placed.name === undefined ? {} : { name: placed.name }),
             muted: false,
             lane,
+            ...CLIP_LEVEL_DEFAULTS,
           };
         });
         edits.push({
@@ -281,6 +288,7 @@ class SessionAudio {
           lengthFrames: audio.frames,
           muted: false,
           lane: 0,
+          ...CLIP_LEVEL_DEFAULTS,
         }),
       );
     } catch (error) {

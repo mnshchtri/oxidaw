@@ -7,8 +7,14 @@
   // On a take lane (ADR-0015 §4) the name strip moves the clip and the
   // body below it chooses a comp range instead; the parts that other
   // clips cover are dimmed.
+  //
+  // Fades and gain (ADR-0016 §4): a handle in each top corner sits at the
+  // end of its fade and drags its length; the one at the top centre drags
+  // the gain. Fades are shaded over the waveform, which is drawn scaled by
+  // the gain, and the name strip shows the gain when it isn't 0 dB.
+  import { clipGain } from '../audio/arrangement-sync';
   import { sessionAudio } from '../audio/session-audio.svelte';
-  import { validateName, type Asset, type Clip } from '../project/model';
+  import { CLIP_GAIN_RANGE_DB, validateName, type Asset, type Clip } from '../project/model';
   import type { ClipZone } from './clip-drag';
 
   let {
@@ -19,6 +25,7 @@
     selected,
     renaming = false,
     onLane = false,
+    adjustingGain = false,
     covered = [],
     onpress,
     onselect,
@@ -35,6 +42,8 @@
     renaming?: boolean;
     /** Drawn on a take lane: the body comps rather than moves. */
     onLane?: boolean;
+    /** Its gain handle is being dragged: the name strip shows the dB even at 0. */
+    adjustingGain?: boolean;
     /** The parts that don't play, in px from the clip's left edge. */
     covered?: { left: number; width: number }[];
     onpress: (event: PointerEvent, zone: ClipZone | 'comp') => void;
@@ -48,6 +57,9 @@
 
   /** Trim handle width at each end; a narrow clip keeps half of itself to grab. */
   const EDGE_PX = 6;
+  /** Fade and gain handle size; clips narrower than `MIN_HANDLES_PX` have none. */
+  const HANDLE_PX = 8;
+  const MIN_HANDLES_PX = 40;
 
   /** Frames per `[min, max]` pair in the peaks (`PEAK_FRAMES` in oxidaw-project's audio.rs). */
   const PEAK_FRAMES = 256;
@@ -68,7 +80,46 @@
   );
   let zone = $state<ClipZone | 'comp'>('move');
 
+  const handles = $derived(widthPx >= MIN_HANDLES_PX);
+  const fadeInPx = $derived(clip.fadeInFrames * pxPerFrame);
+  const fadeOutPx = $derived(clip.fadeOutFrames * pxPerFrame);
+  /** The handles sit at the fades' ends, kept clear of the trim edges. */
+  const fadeInLeft = $derived(
+    Math.min(Math.max(edgePx, fadeInPx - HANDLE_PX / 2), widthPx / 2 - HANDLE_PX),
+  );
+  const fadeOutLeft = $derived(
+    Math.max(
+      Math.min(widthPx - edgePx - HANDLE_PX, widthPx - fadeOutPx - HANDLE_PX / 2),
+      widthPx / 2,
+    ),
+  );
+  const gainText = $derived(clip.gainDb === 0 && !adjustingGain ? '' : formatGain(clip.gainDb));
+
+  function formatGain(db: number): string {
+    if (db <= CLIP_GAIN_RANGE_DB[0]) return '−∞ dB';
+    return `${db > 0 ? '+' : db < 0 ? '−' : ''}${Math.abs(db).toFixed(1)} dB`;
+  }
+
+  /** The shaded part of each fade: from the top down to the fade's curve. */
+  const fadePaths = $derived.by(() => {
+    const steps = 24;
+    const inPoints: string[] = [];
+    const outPoints: string[] = [];
+    for (let i = 0; i <= steps; i++) {
+      const level = Math.sin((Math.PI / 2) * (i / steps));
+      const y = (1 - level) * 100;
+      inPoints.push(`${(fadeInPx * i) / steps},${y}`);
+      outPoints.push(`${widthPx - (fadeOutPx * i) / steps},${y}`);
+    }
+    return {
+      in: fadeInPx > 0 ? `M0,0 ${inPoints.join(' ')} Z` : '',
+      out: fadeOutPx > 0 ? `M${widthPx},0 ${outPoints.join(' ')} Z` : '',
+    };
+  });
+
   function zoneAt(event: PointerEvent): ClipZone | 'comp' {
+    const handle = (event.target as Element).closest<HTMLElement>('[data-handle]');
+    if (handle) return handle.dataset.handle as ClipZone;
     const x = event.clientX - (event.currentTarget as HTMLElement).getBoundingClientRect().left;
     if (x < edgePx) return 'trim-start';
     if (x > widthPx - edgePx) return 'trim-end';
@@ -89,7 +140,8 @@
 
   $effect(() => {
     if (!canvas || !peaks) return;
-    drawWaveform(canvas, peaks, clip.offsetFrames, clip.lengthFrames, canvasWidth);
+    const gain = clipGain(clip.gainDb);
+    drawWaveform(canvas, peaks, clip.offsetFrames, clip.lengthFrames, canvasWidth, gain);
   });
 
   function drawWaveform(
@@ -98,6 +150,7 @@
     offset: number,
     length: number,
     columns: number,
+    gain: number,
   ): void {
     const ctx = target.getContext('2d');
     if (!ctx) return;
@@ -118,8 +171,8 @@
         min = Math.min(min, data[b * 2]);
         max = Math.max(max, data[b * 2 + 1]);
       }
-      const top = mid - Math.min(1, max) * mid;
-      const bottom = mid - Math.max(-1, min) * mid;
+      const top = mid - Math.min(1, max * gain) * mid;
+      const bottom = mid - Math.max(-1, min * gain) * mid;
       ctx.fillRect(x, top, 1, Math.max(1, bottom - top));
     }
   }
@@ -166,6 +219,9 @@
   data-lane={clip.lane}
   data-playing={onLane ? playing : undefined}
   data-asset-status={assetState?.status ?? 'loading'}
+  data-fade-in={clip.fadeInFrames}
+  data-fade-out={clip.fadeOutFrames}
+  data-gain-db={clip.gainDb}
 >
   {#if renaming}
     <!-- svelte-ignore a11y_autofocus -->
@@ -194,7 +250,39 @@
         >
       {/if}
       {label}
+      {#if gainText}
+        <span class="gain" class:adjusting={adjustingGain} data-testid="clip-gain">{gainText}</span>
+      {/if}
     </span>
+  {/if}
+  {#if fadePaths.in || fadePaths.out}
+    <svg class="fades" viewBox="0 0 {widthPx} 100" preserveAspectRatio="none" aria-hidden="true">
+      {#if fadePaths.in}<path d={fadePaths.in} />{/if}
+      {#if fadePaths.out}<path d={fadePaths.out} />{/if}
+    </svg>
+  {/if}
+  {#if handles && !renaming}
+    <span
+      class="handle fade"
+      style:left="{fadeInLeft}px"
+      title="Fade in: drag to set its length"
+      data-handle="fade-in"
+      data-testid="fade-in-handle"
+    ></span>
+    <span
+      class="handle gain-handle"
+      style:left="{widthPx / 2 - HANDLE_PX / 2}px"
+      title={`Clip gain ${formatGain(clip.gainDb)}: drag up or down (Shift for finer steps)`}
+      data-handle="gain"
+      data-testid="gain-handle"
+    ></span>
+    <span
+      class="handle fade"
+      style:left="{fadeOutLeft}px"
+      title="Fade out: drag to set its length"
+      data-handle="fade-out"
+      data-testid="fade-out-handle"
+    ></span>
   {/if}
   {#each covered as part (part.left)}
     <div class="covered" style:left="{part.left}px" style:width="{part.width}px"></div>
@@ -231,8 +319,14 @@
   }
 
   .clip[data-zone='trim-start'],
-  .clip[data-zone='trim-end'] {
+  .clip[data-zone='trim-end'],
+  .clip[data-zone='fade-in'],
+  .clip[data-zone='fade-out'] {
     cursor: ew-resize;
+  }
+
+  .clip[data-zone='gain'] {
+    cursor: ns-resize;
   }
 
   .clip:focus-visible {
@@ -270,6 +364,54 @@
     white-space: nowrap;
     text-overflow: ellipsis;
     background: color-mix(in srgb, var(--track-color) 60%, black);
+  }
+
+  .gain {
+    margin-left: 6px;
+    font-family: var(--dw-mono);
+    color: var(--dw-text-dim);
+  }
+
+  .gain.adjusting {
+    color: var(--dw-text);
+  }
+
+  /* Only on hover or selection, so a row of clips stays readable. */
+  .handle {
+    position: absolute;
+    top: 3px;
+    z-index: 1;
+    box-sizing: border-box;
+    width: 8px;
+    height: 8px;
+    visibility: hidden;
+    background: var(--dw-text);
+    border: 1px solid color-mix(in srgb, var(--track-color) 60%, black);
+    border-radius: 1px;
+  }
+
+  .gain-handle {
+    border-radius: 50%;
+  }
+
+  .clip:hover .handle,
+  .clip.selected .handle {
+    visibility: visible;
+  }
+
+  .fades {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+  }
+
+  .fades path {
+    fill: color-mix(in srgb, var(--dw-bg) 55%, transparent);
+    stroke: color-mix(in srgb, var(--dw-text) 70%, transparent);
+    stroke-width: 1;
+    vector-effect: non-scaling-stroke;
   }
 
   .covered {

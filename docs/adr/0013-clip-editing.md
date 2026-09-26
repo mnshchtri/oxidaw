@@ -103,7 +103,7 @@ This supersedes ADR-0012 §4's "overlapping clips sum": a new take now hides wha
 | Phase | Contents |
 |---|---|
 | **E1 — basic editing** | §1–§5: move (also across tracks), trim, split, duplicate, delete, multi-select, snap, context menu, clip mute and rename, latest-on-top playback, schema v6. |
-| **E2 — finishing touches** | Fade-in/out handles, automatic crossfades where clips overlap, clip gain, copy/paste, marquee selection, a loop region. Fades and gain have to be applied in the engine (sample-accurate, allocation-free, and matching M6's offline render), so E2 needs a layout v5 `ClipEntry` and schema v7. It will get its own amendment to this ADR before any code. |
+| **E2 — finishing touches** | Fade-in/out handles, automatic crossfades where clips overlap, clip gain, copy/paste, marquee selection, a loop region. Fades and gain have to be applied in the engine (sample-accurate, allocation-free, and matching M6's offline render), so E2 needs a layout v5 `ClipEntry` and schema v7. It will get its own amendment to this ADR before any code. Detailed instead in [ADR-0016](0016-fades-crossfades-clip-gain.md) (layout v7, schema v8); the loop region went to ADR-0015. |
 
 Each phase ends green and is reported before the next one starts. Tests:
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { visibleSpans, type StackedClip } from './visible-spans';
+import { playbackSpans, visibleSpans, type FadedClip, type StackedClip } from './visible-spans';
 
 const clip = (start: number, length: number, muted = false): StackedClip => ({
   start,
@@ -52,6 +52,100 @@ describe('visibleSpans', () => {
     expect(visibleSpans([clip(0, 100), clip(20, 40, true)])).toEqual([
       [{ start: 0, end: 100 }],
       [],
+    ]);
+  });
+});
+
+const faded = (start: number, length: number, fades: Partial<FadedClip> = {}): FadedClip => ({
+  start,
+  length,
+  muted: false,
+  fadeIn: 0,
+  fadeOut: 0,
+  ...fades,
+});
+
+describe('playbackSpans (ADR-0016 §3)', () => {
+  const AUTO = 10;
+
+  it('gives a clip against silence only its own fades', () => {
+    expect(playbackSpans([faded(0, 100, { fadeIn: 5, fadeOut: 7 })], AUTO)).toEqual([
+      [{ start: 0, end: 100, fadeIn: 5, fadeOut: 7 }],
+    ]);
+    expect(playbackSpans([faded(0, 100), faded(200, 50)], AUTO)).toEqual([
+      [{ start: 0, end: 100, fadeIn: 0, fadeOut: 0 }],
+      [{ start: 200, end: 250, fadeIn: 0, fadeOut: 0 }],
+    ]);
+  });
+
+  it('crossfades inside a clip laid over the middle of another', () => {
+    expect(playbackSpans([faded(0, 300), faded(100, 100)], AUTO)).toEqual([
+      [
+        { start: 0, end: 110, fadeIn: 0, fadeOut: 10 },
+        { start: 190, end: 300, fadeIn: 10, fadeOut: 0 },
+      ],
+      [{ start: 100, end: 200, fadeIn: 10, fadeOut: 10 }],
+    ]);
+  });
+
+  it('makes a fade over another clip a crossfade of that length', () => {
+    const [under, over] = playbackSpans([faded(0, 300), faded(100, 200, { fadeIn: 60 })], AUTO);
+    expect(under).toEqual([{ start: 0, end: 160, fadeIn: 0, fadeOut: 60 }]);
+    expect(over).toEqual([{ start: 100, end: 300, fadeIn: 60, fadeOut: 0 }]);
+  });
+
+  it('clamps a crossfade to half the upper span and to the audio under it', () => {
+    // Upper span of 12 frames: at most 6 each side.
+    expect(playbackSpans([faded(0, 100), faded(50, 12)], AUTO)[1]).toEqual([
+      { start: 50, end: 62, fadeIn: 6, fadeOut: 6 },
+    ]);
+    // The lower clip ends 4 frames into the upper one.
+    expect(playbackSpans([faded(0, 54), faded(50, 100)], AUTO)).toEqual([
+      [{ start: 0, end: 54, fadeIn: 0, fadeOut: 4 }],
+      [{ start: 50, end: 150, fadeIn: 4, fadeOut: 0 }],
+    ]);
+  });
+
+  it('crossfades each edge of a comp', () => {
+    // Three takes over 0..300; the middle of the first is comped to the top.
+    const takes = [faded(0, 300), faded(0, 300), faded(0, 300), faded(100, 100)];
+    const spans = playbackSpans(takes, AUTO);
+    expect(spans[0]).toEqual([]);
+    expect(spans[1]).toEqual([]);
+    expect(spans[2]).toEqual([
+      { start: 0, end: 110, fadeIn: 0, fadeOut: 10 },
+      { start: 190, end: 300, fadeIn: 10, fadeOut: 0 },
+    ]);
+    expect(spans[3]).toEqual([{ start: 100, end: 200, fadeIn: 10, fadeOut: 10 }]);
+  });
+
+  it('keeps a crossfade whole when the clip’s own fade doesn’t fit beside it', () => {
+    // The upper clip starts over silence with a long fade-in and ends
+    // over the lower one; the crossfade at its end wins.
+    const [, upper] = playbackSpans([faded(50, 100), faded(0, 60, { fadeIn: 55 })], AUTO);
+    expect(upper).toEqual([{ start: 0, end: 60, fadeIn: 50, fadeOut: 10 }]);
+  });
+
+  it('ignores a muted clip, and carries nothing on under a silent one', () => {
+    const muted = { ...faded(100, 100), muted: true };
+    expect(playbackSpans([faded(0, 300), muted], AUTO)[0]).toEqual([
+      { start: 0, end: 300, fadeIn: 0, fadeOut: 0 },
+    ]);
+    // The punch hole: the clip fades out into it and back in after it.
+    const hole = { ...faded(100, 100), silent: true };
+    expect(playbackSpans([faded(0, 300), hole], AUTO)[0]).toEqual([
+      { start: 0, end: 110, fadeIn: 0, fadeOut: 10 },
+      { start: 190, end: 300, fadeIn: 10, fadeOut: 0 },
+    ]);
+  });
+
+  it('cuts hard when there’s no room for a frame of crossfade', () => {
+    expect(playbackSpans([faded(0, 100), faded(50, 1)], AUTO)).toEqual([
+      [
+        { start: 0, end: 50, fadeIn: 0, fadeOut: 0 },
+        { start: 51, end: 100, fadeIn: 0, fadeOut: 0 },
+      ],
+      [{ start: 50, end: 51, fadeIn: 0, fadeOut: 0 }],
     ]);
   });
 });

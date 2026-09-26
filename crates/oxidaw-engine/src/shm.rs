@@ -38,7 +38,7 @@ pub const SHM_MAGIC: u32 = 0x5744_584F;
 /// reading this field back out of the header after `oxidaw_init` returns
 /// and refusing to start if it disagrees — see [`OXIDAW_ERR_LAYOUT_VERSION`]
 /// and `docs/dsp/wasm-abi.md`'s "Deviations from ADR-0001" section.
-pub const LAYOUT_VERSION: u32 = 6;
+pub const LAYOUT_VERSION: u32 = 7;
 /// Must stay a power of two — the SPSC index math (`index & (capacity-1)`)
 /// depends on it.
 pub const COMMAND_CAPACITY: u32 = 1024;
@@ -409,7 +409,7 @@ pub struct BufferEntry {
 
 /// One clip record in an arrangement table. Frames are at the project
 /// (= engine) sample rate.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ClipEntry {
     /// Index into the buffer table.
     pub buffer_id: u32,
@@ -421,6 +421,29 @@ pub struct ClipEntry {
     pub length_frames: u32,
     /// Frame within the buffer that plays at `start_frame`.
     pub source_offset_frames: u32,
+    /// Linear gain applied to every sample (v7, ADR-0016 §2).
+    pub gain: f32,
+    /// Frames from `start_frame` over which the clip fades in (v7).
+    pub fade_in_frames: u32,
+    /// Frames before the end over which the clip fades out (v7).
+    pub fade_out_frames: u32,
+}
+
+// Written by hand rather than derived: a derived `Default` would give
+// `gain: 0.0`, a record that plays silence.
+impl Default for ClipEntry {
+    fn default() -> Self {
+        Self {
+            buffer_id: 0,
+            track_slot: 0,
+            start_frame: 0,
+            length_frames: 0,
+            source_offset_frames: 0,
+            gain: 1.0,
+            fade_in_frames: 0,
+            fade_out_frames: 0,
+        }
+    }
 }
 
 /// One effect-table record: an instance in a chain.
@@ -1066,6 +1089,9 @@ impl ShmView {
             start_frame: self.load(off + 8),
             length_frames: self.load(off + 12),
             source_offset_frames: self.load(off + 16),
+            gain: f32::from_bits(self.load(off + 20)),
+            fade_in_frames: self.load(off + 24),
+            fade_out_frames: self.load(off + 28),
         })
     }
 
@@ -1107,6 +1133,9 @@ impl ShmView {
             self.store(off + 8, clip.start_frame);
             self.store(off + 12, clip.length_frames);
             self.store(off + 16, clip.source_offset_frames);
+            self.store(off + 20, clip.gain.to_bits());
+            self.store(off + 24, clip.fade_in_frames);
+            self.store(off + 28, clip.fade_out_frames);
         }
         self.store(base, count as u32);
     }
@@ -1487,7 +1516,7 @@ mod tests {
     #[test]
     fn layout_constants_match_architecture_doc_section_10() {
         assert_eq!(SHM_MAGIC, 0x5744_584F);
-        assert_eq!(LAYOUT_VERSION, 6);
+        assert_eq!(LAYOUT_VERSION, 7);
         assert_eq!(COMMAND_CAPACITY, 1024);
         assert_eq!(COMMAND_SLOT_SIZE, 16);
         assert_eq!(MAX_CHANNELS, 2);
@@ -1917,6 +1946,9 @@ mod tests {
             start_frame: 100,
             length_frames: 200,
             source_offset_frames: 50,
+            gain: 0.5,
+            fade_in_frames: 10,
+            fade_out_frames: 20,
         };
         view.write_arrangement(1, &[clip, clip]);
         assert_eq!(view.clip_count(0), 0);

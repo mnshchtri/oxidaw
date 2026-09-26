@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
+  CLIP_GAIN_RANGE_DB,
+  CLIP_LEVEL_DEFAULTS,
   createProject,
   createTrack,
   DEFAULT_PROJECT_OPTIONS,
@@ -86,10 +88,16 @@ function fakeEngine() {
       return Array.from(u32.subarray(w, w + 5));
     });
   };
+  /** Each record's `[gain, fadeInFrames, fadeOutFrames]` (v7). */
+  const levels = (t: number) =>
+    Array.from({ length: u32[arrangementTableOffset(t) / 4] }, (_, i) => {
+      const w = (arrangementTableOffset(t) + ARRANGEMENT_HEADER_SIZE + i * 32) / 4;
+      return [f32[w + 5], u32[w + 6], u32[w + 7]];
+    });
   /** The loop words of table `t`'s header, `[start, end]`. */
   const loop = (t: number) =>
     Array.from(u32.subarray(arrangementTableOffset(t) / 4 + 1, arrangementTableOffset(t) / 4 + 3));
-  return { target, log, table, u32, effects, effectParams, tempo, clicks, ring, loop };
+  return { target, log, table, levels, u32, effects, effectParams, tempo, clicks, ring, loop };
 }
 
 /** `frame` as a beat in the default project (120 BPM, 48 kHz): 24 000 frames per beat. */
@@ -106,6 +114,7 @@ function project(): Project {
     lengthFrames: 100,
     muted: false,
     lane: 0,
+    ...CLIP_LEVEL_DEFAULTS,
   });
   p.tracks[2].clips.push(clip('asset-b', 500));
   p.tracks[0].clips.push(clip('asset-a', 0));
@@ -144,10 +153,34 @@ describe('ArrangementSync', () => {
     p.tracks[2].clips[0].muted = true;
     const engine = fakeEngine();
     new ArrangementSync(bankWith(2)).sync(p, engine.target, 0, (id) => buffers[id]);
+    // The first carries on under the second for a crossfade, which the
+    // 10 ms default would make 480 frames, clamped to half the upper span.
     expect(engine.table(1)).toEqual([
-      [0, 0, 0, 40, 10],
+      [0, 0, 0, 90, 10],
       [0, 0, 40, 100, 10],
     ]);
+    expect(engine.levels(1)).toEqual([
+      [1, 0, 50],
+      [1, 50, 0],
+    ]);
+  });
+
+  it('publishes clip gain and fades, and republishes when they change', () => {
+    const p = project();
+    Object.assign(p.tracks[0].clips[0], { fadeInFrames: 20, fadeOutFrames: 30, gainDb: -6 });
+    const engine = fakeEngine();
+    const sync = new ArrangementSync(bankWith(2));
+    sync.sync(p, engine.target, 0, (id) => buffers[id]);
+    const [gain, fadeIn, fadeOut] = engine.levels(1)[0];
+    expect(gain).toBeCloseTo(0.501, 3);
+    expect([fadeIn, fadeOut]).toEqual([20, 30]);
+    expect(engine.levels(1)[1]).toEqual([1, 0, 0]);
+
+    // The bottom of the range is silence.
+    p.tracks[0].clips[0].gainDb = CLIP_GAIN_RANGE_DB[0];
+    sync.sync(p, engine.target, 1, (id) => buffers[id]);
+    expect(engine.log.at(-1)).toBe('swap 2');
+    expect(engine.levels(0)[0][0]).toBe(0);
   });
 
   it('waits for the ack before writing the other table', () => {
@@ -525,10 +558,16 @@ describe('ArrangementSync loop and punch (ADR-0015)', () => {
     const sync = new ArrangementSync(bankWith(2));
     const recording = new Set([p.tracks[0].id]);
     sync.sync(p, engine.target, 0, (id) => buffers[id], undefined, recording);
+    // The clip fades out into the hole and back in: 10 frames each side,
+    // half the hole.
     expect(engine.table(1)).toEqual([
-      [0, 0, 0, 40, 10],
-      [0, 0, 60, 40, 70],
+      [0, 0, 0, 50, 10],
+      [0, 0, 50, 50, 60],
       [1, 1, 500, 100, 10],
+    ]);
+    expect(engine.levels(1).slice(0, 2)).toEqual([
+      [1, 0, 10],
+      [1, 10, 0],
     ]);
     // Punch alone doesn't loop.
     expect(engine.loop(1)).toEqual([0, 0]);
