@@ -21,3 +21,4 @@ An ADR is immutable once accepted — if a decision changes later, write a new A
 | [0013](0013-clip-editing.md) | Clip editing: non-destructive edits, latest clip on top, one undo step per gesture, schema v6 | Accepted |
 | [0014](0014-recording-timing.md) | Recording timing: engine metronome from a published click grid, count-in without moving the playhead, loopback calibration | Accepted |
 | [0015](0015-punch-loop-takes.md) | Punch, loop recording and takes: one beat-anchored loop region, engine-side looping, continuous take files, comping on take lanes | Accepted |
+| [0016](0016-fades-crossfades-clip-gain.md) | Fades, crossfades and clip gain: per-record gain and fades in the engine, crossfades derived from the stack, in-app clipboard, marquee selection | Proposed |
