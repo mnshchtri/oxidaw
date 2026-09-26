@@ -1,12 +1,22 @@
 <script lang="ts">
   // The left-hand header of one timeline row: color, kind, name, mute,
-  // solo, volume, delete — and for audio tracks, import and a meter.
+  // solo, volume, delete — and for audio tracks, import, recording (arm,
+  // input, monitoring) and a meter, which shows the input while armed.
   // Deleting is undoable, so it doesn't ask first.
   import Icon from '../ui/Icon.svelte';
   import NameInput from '../ui/NameInput.svelte';
+  import { armedTracks } from '../audio/armed.svelte';
   import { engineStore } from '../audio/engine-store.svelte';
+  import { recording } from '../audio/recording.svelte';
   import { sessionAudio } from '../audio/session-audio.svelte';
-  import { TRACK_KINDS, VOLUME_RANGE_DB, type Project, type Track } from '../project/model';
+  import {
+    TRACK_INPUTS,
+    TRACK_KINDS,
+    VOLUME_RANGE_DB,
+    type Project,
+    type Track,
+    type TrackInput,
+  } from '../project/model';
   import { TempoMap } from '../project/tempo';
   import Meter from './Meter.svelte';
   import { deleteTrack, formatVolume, updateTrack } from './actions';
@@ -16,6 +26,7 @@
   let { track, project }: { track: Track; project: Project } = $props();
 
   let fileInput = $state<HTMLInputElement>();
+  const armed = $derived(armedTracks.has(track.id));
 
   function importPicked(input: HTMLInputElement): void {
     // Imported clips start at the playhead, on the nearest beat.
@@ -96,6 +107,19 @@
       onclick={() => updateTrack(track.id, 'soloed', !track.soloed)}
       data-testid="solo-button">S</button
     >
+    {#if track.kind === 'audio'}
+      <button
+        type="button"
+        class="toggle arm"
+        class:on={armed}
+        aria-pressed={armed}
+        aria-label={`Arm ${track.name} for recording`}
+        title={armed ? 'Armed: Record (R) records this track' : 'Arm for recording'}
+        disabled={recording.active}
+        onclick={() => void recording.toggleArm(track.id)}
+        data-testid="arm-button">●</button
+      >
+    {/if}
     <button
       type="button"
       class="toggle fx"
@@ -121,7 +145,36 @@
     />
   </div>
   {#if track.kind === 'audio'}
-    <Meter trackId={track.id} orientation="horizontal" label={`${track.name} level`} />
+    <div class="input-row">
+      <select
+        class="input-select"
+        value={track.input}
+        aria-label={`${track.name} input`}
+        title="Which input channels this track records"
+        disabled={recording.active && armed}
+        onchange={(e) => updateTrack(track.id, 'input', e.currentTarget.value as TrackInput)}
+        data-testid="track-input-select"
+      >
+        {#each Object.entries(TRACK_INPUTS) as [value, label] (value)}
+          <option {value}>{label}</option>
+        {/each}
+      </select>
+      <button
+        type="button"
+        class="toggle monitor"
+        class:on={track.monitor}
+        aria-pressed={track.monitor}
+        aria-label={`Monitor ${track.name}'s input`}
+        title="Hear the input through the track while armed (turn off if the interface monitors directly)"
+        onclick={() => updateTrack(track.id, 'monitor', !track.monitor)}
+        data-testid="monitor-button">I</button
+      >
+      {#if armed}
+        <Meter trackId="input" orientation="horizontal" label="Input level" />
+      {:else}
+        <Meter trackId={track.id} orientation="horizontal" label={`${track.name} level`} />
+      {/if}
+    </div>
   {/if}
 </div>
 
@@ -213,6 +266,33 @@
 
   .fx {
     width: 1.9rem;
+  }
+
+  .arm {
+    color: var(--dw-danger);
+  }
+
+  .arm.on {
+    background: var(--dw-danger);
+    border-color: var(--dw-danger);
+    color: #fff;
+  }
+
+  .monitor.on {
+    background: var(--dw-accent);
+    border-color: var(--dw-accent);
+    color: #000;
+  }
+
+  .input-row {
+    display: flex;
+    align-items: center;
+    gap: 0.35rem;
+  }
+
+  .input-select {
+    padding: 0 0.15rem;
+    font-size: 0.68rem;
   }
 
   .fx.active:not(.on) {

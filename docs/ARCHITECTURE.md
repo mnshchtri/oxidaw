@@ -163,6 +163,8 @@ sequenceDiagram
 
 ## 7. Sequence: Recording
 
+As implemented in R1 ([ADR-0012](adr/0012-audio-recording.md)). The engine doesn't know about tracks or takes: while capture is on it stamps every input chunk with its timeline frame and appends it to the capture ring (§10.9). The recorder Worker turns the ring into one WAV per armed track in OPFS, and the main thread turns those into clips.
+
 ```mermaid
 sequenceDiagram
     actor User
@@ -170,21 +172,33 @@ sequenceDiagram
     participant Mic as getUserMedia
     participant Ring as Command Ring (SAB)
     participant Engine as AudioWorklet
+    participant Cap as Capture ring (SAB)
+    participant Rec as Recorder Worker
+    participant OPFS
 
-    User->>UI: arm track, click Record
-    UI->>Mic: getUserMedia({audio: {echoCancellation:false,\nnoiseSuppression:false, autoGainControl:false}})
+    User->>UI: arm a track (click)
+    UI->>Mic: getUserMedia({audio: {deviceId, channelCount: 2,\nechoCancellation/noiseSuppression/autoGainControl: false}})
     Mic-->>UI: MediaStream
-    UI->>UI: create MediaStreamAudioSourceNode,\nconnect into the AudioWorklet graph
-    UI->>Ring: enqueue Command{ArmRecord, track_id}
-    UI->>Ring: enqueue Command{Play, sample_offset}
-    loop every block
-        Engine->>Engine: capture input samples into a\npreallocated ring buffer for this track
-        Engine->>Ring: write meter telemetry for input level
+    UI->>Engine: MediaStreamAudioSourceNode → engine node input\n(Firefox at another device rate: bridge context + SAB ring)
+    UI->>Ring: CMD_TRACK_MONITOR(slot, mode) if the track monitors
+    User->>UI: Record (R)
+    UI->>Rec: start {memory, shmPtr, takes}: open files, skip stale records
+    UI->>Ring: CMD_CAPTURE(1), CMD_TRANSPORT_PLAY
+    loop every render chunk
+        Engine->>Cap: record {timeline_frame, frames, 128 stereo f32}
+        Engine->>Engine: input meter (meters entry 65)
     end
-    User->>UI: click Stop
-    UI->>Ring: enqueue Command{Stop}
-    Engine-->>UI: (via a dedicated "recording flush" message,\nnot the realtime ring) captured buffer handle
-    UI->>UI: apply input-monitoring latency compensation,\ncreate a new Clip in oxidaw-project, push Command\nonto the undo stack
+    loop every 20 ms
+        Rec->>Cap: drain records, advance read_index
+        Rec->>OPFS: append each take's channels (SyncAccessHandle)
+    end
+    User->>UI: Stop (Space / R / Play)
+    UI->>Ring: CMD_CAPTURE(0), CMD_TRANSPORT_STOP
+    UI->>UI: wait until the engine ran 2 more blocks
+    UI->>Rec: stop
+    Rec->>OPFS: final drain, patch WAV headers
+    Rec-->>UI: per take: first frame, frames, dropout
+    UI->>UI: start − latency estimate → beat (tempo map),\ndecode like an import, add assets + clips as one undo step
 ```
 
 ## 8. Sequence: Adding an effect
@@ -251,13 +265,14 @@ sequenceDiagram
 
 ## 10. Shared-memory layout (ADR-0001 / ADR-0002)
 
-**Layout version 3 — normative. Frozen as of M3 phase 3a** ([ADR-0011](adr/0011-effects.md)); v3 is a strict extension of M2's v2, which extended M1's v1: the first `0x15580` bytes are byte-identical to v2 apart from one previously reserved header word (`0x003C`), and v3 appends regions (§10.8). This section is the single source of truth for the Rust↔TypeScript shared-memory contract. Rust defines it as `#[repr(C)]` structs with compile-time size/offset assertions; TypeScript mirrors it as a `LAYOUT` constant with a unit test asserting every offset below. Neither side may change a number here without changing this table and bumping `layout_version`.
+**Layout version 4 — normative. Frozen as of recording phase R1** ([ADR-0012](adr/0012-audio-recording.md)); v4 is a strict extension of M3's v3, which extended M2's v2, which extended M1's v1: the first `0x29680` bytes are byte-identical to v3 apart from two newly assigned command tags and the input meter in a previously unused meters entry, and v4 appends the capture block (§10.9). v3 itself kept the first `0x15580` bytes of v2 apart from one previously reserved header word (`0x003C`) and appended §10.8. This section is the single source of truth for the Rust↔TypeScript shared-memory contract. Rust defines it as `#[repr(C)]` structs with compile-time size/offset assertions; TypeScript mirrors it as a `LAYOUT` constant with a unit test asserting every offset below. Neither side may change a number here without changing this table and bumping `layout_version`.
 
 The `SharedArrayBuffer`-backed WASM linear memory holds three regions:
 
 - **Control block** — the command ring, the telemetry block, the meters, the buffer/arrangement tables and the effect/tempo tables, specified byte-for-byte in §10.1–§10.8 below.
 - **Audio sample memory** — decoded PCM buffers, one `memory.grow` each, written by the main thread at import/session-open and read-only from the audio thread thereafter — no locking needed. Located through the buffer table (§10.7).
 - **Effect memory** (v3) — per-instance delay/reverb buffers, grown the same way but written by the audio thread; located through the effect table (§10.8).
+- **Capture ring** (v4) — input records for recording, grown once when a session opens, written by the audio thread and consumed by the recorder Worker; located through the capture block (§10.9).
 
 ### 10.1 Shared memory creation and handoff
 
@@ -286,7 +301,7 @@ The control block is a statically reserved, 64-byte-aligned region inside the mo
 | Constant | Value |
 |---|---|
 | `OXIDAW_SHM_MAGIC` | `0x5744584F` (`"OXDW"`, little-endian) |
-| `OXIDAW_LAYOUT_VERSION` | `3` |
+| `OXIDAW_LAYOUT_VERSION` | `4` |
 | `OXIDAW_COMMAND_CAPACITY` | `1024` slots (power of two — required) |
 | `OXIDAW_COMMAND_SLOT_SIZE` | `16` bytes |
 | `OXIDAW_MAX_CHANNELS` | `2` (layout v1) |
@@ -297,7 +312,7 @@ The control block is a statically reserved, 64-byte-aligned region inside the mo
 | `OXIDAW_MAX_INSERTS` | `8` effects per chain — v3 |
 | `OXIDAW_MAX_EFFECT_PARAMS` | `16` parameters per effect — v3 |
 | `OXIDAW_MAX_TEMPO_SEGMENTS` | `1024` segments per tempo table — v3 |
-| `OXIDAW_SHM_BYTES` | `169600` (`0x29680`) |
+| `OXIDAW_SHM_BYTES` | `169792` (`0x29740`) |
 
 All multi-byte values are **little-endian** (wasm32 linear memory is LE). TypeScript should use typed-array views for the hot path — `Uint32Array` / `Float32Array` over the `SharedArrayBuffer` — and reserve `DataView` (with `littleEndian = true` passed explicitly) for tests. The base pointer is 64-byte aligned and every field is naturally 4-byte aligned, which is what the atomic accesses below require.
 
@@ -370,7 +385,9 @@ Tags:
 | `257` | `CMD_TRACK_PAN` | track slot | pan, clamped `[-1, 1]` |
 | `258` | `CMD_EFFECT_PARAM` | `instance_slot << 8 \| param_index` | plain value in the parameter's unit; the effect clamps and smooths it |
 | `259` | `CMD_EFFECT_ENABLED` | instance slot | `0` = bypass, anything else = enable (5 ms crossfade) |
-| `260`–`1023` | reserved — graph/effect commands | | |
+| `260` | `CMD_CAPTURE` | `0` | `1` = append input records to the capture ring, `0` = stop (v4) |
+| `261` | `CMD_TRACK_MONITOR` | track slot | `0` off, `1` input 1, `2` input 2, `3` both: mixed into the track before its inserts, even while stopped (v4) |
+| `262`–`1023` | reserved — graph/effect commands | | |
 
 `CMD_SET_GAIN` carries linear amplitude, not dB. The UI's slider is in dB and the UI converts (`10 ** (dB / 20)`) before writing, so the audio thread never evaluates a transcendental per command. The engine smooths both frequency and gain per-sample toward the target (principle §1.2) — the ring carries targets, not ramps. The engine must consume and ignore tags it does not recognise rather than stopping the drain, so a newer UI against an older engine degrades instead of deadlocking.
 
@@ -428,7 +445,7 @@ The playhead is split into two `u32` halves rather than an `f64` so that the who
 
 | Region | Offset | Size | Written by | Contents |
 |---|---|---|---|---|
-| meters | `0x4100` | `0x400` | audio thread | `(1 + MAX_TRACKS) × { peak_l f32, peak_r f32 }`; entry 0 = master, entry `1 + slot` = track. Relaxed stores, no seqlock (tearing between tracks is harmless); the engine applies the ballistics (hold, 20 dB/s fall). |
+| meters | `0x4100` | `0x400` | audio thread | `{ peak_l f32, peak_r f32 }` entries; entry 0 = master, entry `1 + slot` = track, entry `1 + MAX_TRACKS` (65) = the audio input, written every block (v4). Relaxed stores, no seqlock (tearing between tracks is harmless); the engine applies the ballistics (hold, 20 dB/s fall). |
 | buffer table | `0x4500` | `0x1000` | UI thread | `MAX_BUFFERS × 16 B { byte_offset u32, frames u32, channels u32, reserved }` — interleaved `f32` PCM in linear memory. |
 | arrangement A | `0x5500` | `0x8040` | UI thread | `0x40` header `{ clip_count u32 }` + `MAX_CLIPS × 32 B` clip records |
 | arrangement B | `0xD540` | `0x8040` | UI thread | same |
@@ -471,6 +488,25 @@ Tempo segments are sorted by `start_frame`. They are the project's tempo map (AD
 
 **Validation (audio thread).** An entry with an out-of-range slot, chain or position, or an unknown `type_id`, is skipped (that effect doesn't run); the engine never reads out of bounds. `oxidaw_init` zeroes these regions.
 
+### 10.9 Capture block — `0x29680`–`0x2973F` (v4)
+
+Three cache lines, one per writer. It has no header field (the header is full since v3); its offset is fixed.
+
+| Offset | Type | Written by | Field |
+|---|---|---|---|
+| `+0x00` | `u32` | audio thread | `write_index` — records written (free-running; stored with Release after the record) |
+| `+0x04` | `u32` | audio thread | `dropped` — records dropped because the ring was full |
+| `+0x08`–`+0x3F` | — | | reserved, zero |
+| `+0x40` | `u32` | recorder Worker | `read_index` — records consumed (free-running) |
+| `+0x44`–`+0x7F` | — | | reserved, zero |
+| `+0x80` | `u32` | UI thread | `ring_byte_offset` — the ring in linear memory, `0` = none |
+| `+0x84` | `u32` | UI thread | `ring_capacity` — in records |
+| `+0x88`–`+0xBF` | — | | reserved, zero |
+
+**Records** (`1040` B): a 16-byte header `{ timeline_frame u32, frames u32, reserved ×2 }`, then `128` interleaved stereo `f32` frames. One record per rendered chunk (a block split by a command gives two), so every record's `timeline_frame` is exact. `timeline_frame` is `0xFFFFFFFF` while the transport is stopped. A mono input is duplicated to both channels; no input records silence.
+
+**Protocol.** The UI thread grows the ring (~4 s) when the session opens and writes its placement into each new engine's block before the first `CMD_CAPTURE`. While capture is on, the engine appends a record if `(write_index − read_index) >>> 0 < ring_capacity`, else increments `dropped`; it never blocks. The Worker stores `read_index` after consuming, which frees the slots; it starts a take by skipping to `write_index`. `oxidaw_init` zeroes the block, and a missing or out-of-bounds ring means nothing is captured.
+
 ## 11. Cross-origin isolation requirement
 
 `oxidaw-server` serves the frontend with:
@@ -482,7 +518,7 @@ This unlocks `SharedArrayBuffer` (ADR-0002) and unthrottled `performance.now()`,
 
 ## 12. What's not decided yet
 
-- ~~Exact shared-memory struct layout (byte-level) — finalized at M1.~~ **Decided:** layout v1 froze at M1; v2 (audio sample memory, meters, arrangement tables — ADR-0009) is frozen in §10 above.
+- ~~Exact shared-memory struct layout (byte-level) — finalized at M1.~~ **Decided:** layout v1 froze at M1; v2 (audio sample memory, meters, arrangement tables — ADR-0009), v3 (effects and tempo tables — ADR-0011) and v4 (capture — ADR-0012) are frozen in §10 above.
 - Reverb algorithm choice (Freeverb vs. FDN) — to be decided and documented in `docs/dsp/reverb.md` at M3, per the brief's request to "pick and justify."
 - OIDC federation — explicitly deferred per [ADR-0006](adr/0006-backend-stack.md); revisit if a concrete identity-provider requirement appears.
 - M8 collaborative-undo design — explicitly deferred per [ADR-0007](adr/0007-project-model-undo-crdt-readiness.md); gets its own ADR if M8 is undertaken.

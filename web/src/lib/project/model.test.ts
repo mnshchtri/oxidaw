@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 // `?raw` imports the file as a string (Vite), so the test parses the same
 // bytes the Rust tests load.
-import fixtureJson from '../../../../crates/oxidaw-project/tests/fixtures/project-v4.json?raw';
+import fixtureJson from '../../../../crates/oxidaw-project/tests/fixtures/project-v5.json?raw';
+import fixtureV4Json from '../../../../crates/oxidaw-project/tests/fixtures/project-v4.json?raw';
 import fixtureV3Json from '../../../../crates/oxidaw-project/tests/fixtures/project-v3.json?raw';
 import fixtureV2Json from '../../../../crates/oxidaw-project/tests/fixtures/project-v2.json?raw';
 import fixtureV1Json from '../../../../crates/oxidaw-project/tests/fixtures/project-v1.json?raw';
@@ -22,7 +23,7 @@ function fixture(): Project {
   return JSON.parse(fixtureJson) as Project;
 }
 
-describe('schema v4 golden fixture (shared with crates/oxidaw-project)', () => {
+describe('schema v5 golden fixture (shared with crates/oxidaw-project)', () => {
   it('is valid', () => {
     expect(validateProject(fixture())).toBeNull();
   });
@@ -50,6 +51,11 @@ describe('schema v4 golden fixture (shared with crates/oxidaw-project)', () => {
     expect(p.tracks[0].effects[0].params.mid_gain).toBe(-4.5);
     expect(p.tracks[1].effects).toEqual([]);
     expect(p.masterEffects[0].params).toEqual({ high_gain: 1.5, output: -1 });
+    expect(p.tracks.map((t) => [t.input, t.monitor])).toEqual([
+      ['in2', true],
+      ['stereo', false],
+      ['in1', false],
+    ]);
   });
 });
 
@@ -83,6 +89,13 @@ describe('migrateProject', () => {
     expect(validateProject(p)).toBeNull();
   });
 
+  it('upgrades the v4 fixture to input 1, unmonitored', () => {
+    const p = migrateProject(JSON.parse(fixtureV4Json)) as Project;
+    expect(p.schemaVersion).toBe(SCHEMA_VERSION);
+    expect(p.tracks.every((t) => t.input === 'in1' && !t.monitor)).toBe(true);
+    expect(validateProject(p)).toBeNull();
+  });
+
   it('leaves a current document alone, apart from filling in missing effect params', () => {
     const p = fixture();
     expect(migrateProject(p)).toBe(p);
@@ -97,7 +110,10 @@ describe('migrateProject', () => {
 
 describe('validateProject', () => {
   const cases: [string, (p: Project) => void][] = [
-    ['newer schema', (p) => (p.schemaVersion = 5)],
+    ['newer schema', (p) => (p.schemaVersion = 6)],
+    ['unknown track input', (p) => ((p.tracks[0] as { input: string }).input = 'in3')],
+    ['inherited track input', (p) => ((p.tracks[0] as { input: string }).input = 'toString')],
+    ['non-boolean monitor', (p) => ((p.tracks[0] as { monitor: unknown }).monitor = 1)],
     ['empty name', (p) => (p.name = '   ')],
     ['tempo too low', (p) => (p.tempoMap[0].bpm = 19)],
     ['tempo NaN', (p) => (p.tempoMap[1].bpm = Number.NaN)],

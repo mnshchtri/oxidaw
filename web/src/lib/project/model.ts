@@ -1,5 +1,5 @@
-// Project document model, schema v4 — the TypeScript mirror of
-// crates/oxidaw-project/src/lib.rs (docs/adr/0008, 0009, 0010, 0011). The Rust crate
+// Project document model, schema v5 — the TypeScript mirror of
+// crates/oxidaw-project/src/lib.rs (docs/adr/0008–0012). The Rust crate
 // owns the format; this file must stay in step with it. model.test.ts loads
 // the same golden fixtures (crates/oxidaw-project/tests/fixtures/) the Rust
 // tests do, so a change on one side only fails CI.
@@ -8,7 +8,7 @@ import { fillDefaults, validateChain, type EffectInstance } from '../effects/cat
 
 export type { EffectInstance } from '../effects/catalog';
 
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 export const TEMPO_RANGE_BPM = [20, 999] as const;
 /** Maximum entries in each of `tempoMap` and `meterMap`. */
 export const MAX_MAP_ENTRIES = 1024;
@@ -18,6 +18,14 @@ export const MAX_NAME_CHARS = 100;
 export const TIME_SIGNATURE_DENOMINATORS = [1, 2, 4, 8, 16, 32] as const;
 
 export type TrackKind = 'audio' | 'instrument' | 'drumMachine';
+
+/** Which interface inputs an audio track records and monitors (ADR-0012 §5). */
+export type TrackInput = 'in1' | 'in2' | 'stereo';
+export const TRACK_INPUTS: Record<TrackInput, string> = {
+  in1: 'In 1',
+  in2: 'In 2',
+  stereo: 'In 1+2',
+};
 
 export interface TimeSignature {
   numerator: number;
@@ -51,6 +59,10 @@ export interface Track {
   clips: Clip[];
   /** Insert effects, pre-fader, in processing order (ADR-0011). */
   effects: EffectInstance[];
+  /** The input this track records (ADR-0012). */
+  input: TrackInput;
+  /** Whether the input is heard through this track, with its effects, while it's armed. */
+  monitor: boolean;
 }
 
 /** One imported audio file. Its original bytes live in OPFS (ADR-0009), not in the document. */
@@ -182,6 +194,8 @@ export function createTrack(project: Project, kind: TrackKind): Track {
     soloed: false,
     clips: [],
     effects: [],
+    input: 'in1',
+    monitor: false,
   };
 }
 
@@ -233,6 +247,14 @@ export function migrateProject(doc: unknown): unknown {
       schemaVersion: 4,
       masterEffects: [],
       tracks: p.tracks.map((t: object) => ({ ...t, effects: [] })),
+    };
+  }
+  if (p.schemaVersion === 4 && Array.isArray(p.tracks)) {
+    // v5 (ADR-0012): every track records input 1, unmonitored.
+    p = {
+      ...p,
+      schemaVersion: 5,
+      tracks: p.tracks.map((t: object) => ({ ...t, input: 'in1', monitor: false })),
     };
   }
   // A parameter added to an effect since the document was saved takes its
@@ -292,6 +314,8 @@ export function validateProject(p: Project): string | null {
     if (!/^#[0-9a-fA-F]{6}$/.test(t.color)) return `track ${t.id} color is not #rrggbb`;
     if (!inRange(t.volumeDb, VOLUME_RANGE_DB)) return `track ${t.id} volume out of range`;
     if (!inRange(t.pan, [-1, 1])) return `track ${t.id} pan out of range`;
+    if (!Object.hasOwn(TRACK_INPUTS, t.input)) return `track ${t.id} has unknown input ${t.input}`;
+    if (typeof t.monitor !== 'boolean') return `track ${t.id} monitor is not a boolean`;
     const chainError = validateChain(`track ${t.id}`, t.effects, seen);
     if (chainError) return chainError;
     if (t.kind !== 'audio' && t.clips.length > 0) return `track ${t.id} is not audio but has clips`;

@@ -1,9 +1,11 @@
 <script lang="ts">
-  // App root: the cross-origin isolation banner plus the current route —
-  // the project hub (`#/`) or a DAW session (`#/project/<id>`), per
-  // docs/adr/0008. Uses Svelte 5 runes per docs/adr/0003.
+  // App root: the current route — the project hub (`#/`) or a DAW session
+  // (`#/project/<id>`), per docs/adr/0008 — under a cross-origin isolation
+  // warning when the app runs degraded. Uses Svelte 5 runes per docs/adr/0003.
+
   import { currentIsolationStatus } from './lib/cross-origin-isolation';
   import ProjectHub from './lib/hub/ProjectHub.svelte';
+  import IsolationStatus from './lib/ui/IsolationStatus.svelte';
   import SessionView from './lib/session/SessionView.svelte';
   import { router } from './lib/router.svelte';
 
@@ -13,26 +15,10 @@
 </script>
 
 <div class="app-root">
-  <!--
-    The `crossOriginIsolated === …` label must print the *raw* browser flag,
-    never the combined verdict: in the flag-true/SharedArrayBuffer-missing case
-    the two disagree, and that is precisely the case this banner exists for.
-    Colour and `data-isolated` follow the combined verdict, which is what
-    decides whether the transport works.
-  -->
-  <p
-    class="isolation-status"
-    class:ok={isolation.usable}
-    class:degraded={!isolation.usable}
-    data-testid="isolation-status"
-    data-isolated={String(isolation.usable)}
-    data-cross-origin-isolated={String(isolation.crossOriginIsolated)}
-  >
-    <span aria-hidden="true">{isolation.usable ? '●' : '▲'}</span>
-    <span
-      >crossOriginIsolated === {String(isolation.crossOriginIsolated)} — {isolation.message}</span
-    >
-  </p>
+  <!-- Only when something is wrong; the Engine drawer always shows it. -->
+  {#if !isolation.usable}
+    <IsolationStatus {isolation} />
+  {/if}
 
   <div class="route">
     {#if router.route.name === 'session'}
@@ -57,26 +43,5 @@
     flex: 1;
     min-height: 0;
     overflow: auto;
-  }
-
-  .isolation-status {
-    display: flex;
-    align-items: baseline;
-    gap: 0.5rem;
-    margin: 0;
-    padding: 0.35rem 1rem;
-    font-size: 0.75rem;
-    border-bottom: 1px solid var(--dw-border);
-    flex: 0 0 auto;
-  }
-
-  .isolation-status.ok {
-    background: #122018;
-    color: #8fd6a0;
-  }
-
-  .isolation-status.degraded {
-    background: #241c14;
-    color: #e0b070;
   }
 </style>

@@ -89,7 +89,16 @@
   data-testid="clip"
   data-asset-status={assetState?.status ?? 'loading'}
 >
-  <span class="name">{asset?.name}</span>
+  <span class="name">
+    {#if sessionAudio.dropouts.has(clip.assetId)}
+      <span
+        class="dropout"
+        title="Audio was lost while recording this take; the gaps are silent"
+        data-testid="clip-dropout">⚠</span
+      >
+    {/if}
+    {asset?.name}
+  </span>
   {#if assetState?.status === 'error'}
     <span class="problem" title={assetState.message}>Audio unavailable</span>
   {:else}
@@ -125,6 +134,10 @@
     white-space: nowrap;
     text-overflow: ellipsis;
     background: color-mix(in srgb, var(--track-color) 60%, black);
+  }
+
+  .dropout {
+    color: var(--dw-warn);
   }
 
   canvas {

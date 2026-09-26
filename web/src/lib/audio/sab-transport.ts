@@ -2,10 +2,11 @@
 // default): SharedArrayBuffer command ring + seqlock telemetry, per §10.
 
 import { CommandRingProducer } from './command-ring';
+import { EngineInputPort } from './input-graph';
 import { OXIDAW_LAYOUT_VERSION, OXIDAW_SHM_MAGIC } from './layout';
 import { SharedEngineView } from './shared-engine';
 import { TelemetryReader, type TelemetrySnapshot } from './telemetry';
-import type { TransportChannel } from './transport';
+import type { MonitorMode, TransportChannel } from './transport';
 
 export class LayoutMismatchError extends Error {
   constructor(
@@ -49,6 +50,7 @@ export interface SabTransportDeps {
 export class SabTransport implements TransportChannel {
   readonly kind = 'shared-array-buffer' as const;
   readonly shared: SharedEngineView;
+  readonly input: EngineInputPort;
 
   private readonly producer: CommandRingProducer;
   private readonly telemetryReader: TelemetryReader;
@@ -62,6 +64,7 @@ export class SabTransport implements TransportChannel {
     this.shared = new SharedEngineView(deps.controlBlock, deps.byteOffset ?? 0);
     this.node = deps.node;
     this.audioContext = deps.audioContext;
+    this.input = new EngineInputPort(deps.audioContext, deps.node);
   }
 
   setFrequency(voiceId: number, hz: number): void {
@@ -102,6 +105,14 @@ export class SabTransport implements TransportChannel {
 
   setEffectEnabled(slot: number, enabled: boolean): boolean {
     return this.producer.setEffectEnabled(slot, enabled);
+  }
+
+  setCapture(on: boolean): boolean {
+    return this.producer.setCapture(on);
+  }
+
+  setTrackMonitor(slot: number, mode: MonitorMode): boolean {
+    return this.producer.setTrackMonitor(slot, mode);
   }
 
   getTelemetry(): TelemetrySnapshot {

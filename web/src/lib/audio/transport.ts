@@ -8,10 +8,14 @@
 // M2 (ADR-0009): seek, per-track gain/pan, and — on the shared-memory path
 // only — the arrangement tables and meters through `shared`.
 
+import type { InputPort } from './input-graph';
 import type { SharedEngineView } from './shared-engine';
 import type { TelemetrySnapshot } from './telemetry';
 
 export type TransportKind = 'shared-array-buffer' | 'message-port';
+
+/** What `CMD_TRACK_MONITOR` mixes into a track: 0 off, 1 input 1, 2 input 2, 3 both as a stereo pair. */
+export type MonitorMode = 0 | 1 | 2 | 3;
 
 export interface TransportChannel {
   readonly kind: TransportKind;
@@ -33,9 +37,15 @@ export interface TransportChannel {
   setEffectParam(slot: number, param: number, value: number): boolean;
   /** `CMD_EFFECT_ENABLED`; `false` if the command was dropped. */
   setEffectEnabled(slot: number, enabled: boolean): boolean;
+  /** `CMD_CAPTURE` (ADR-0012); `false` if the command was dropped. */
+  setCapture(on: boolean): boolean;
+  /** `CMD_TRACK_MONITOR`; `false` if the command was dropped. */
+  setTrackMonitor(slot: number, mode: MonitorMode): boolean;
 
   /** Buffer/arrangement tables and meters; `null` on the MessagePort fallback, which can't play clips. */
   readonly shared: SharedEngineView | null;
+  /** Where an audio input connects to the engine; `null` on the MessagePort fallback, which can't record. */
+  readonly input: InputPort | null;
 
   /** Latest telemetry snapshot. Cheap to call every rAF tick — never blocks (§10.6 / ADR-0002). */
   getTelemetry(): TelemetrySnapshot;

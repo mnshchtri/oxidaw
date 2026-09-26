@@ -29,8 +29,9 @@ npm run preview -- --port 4173   # serve that build on http://localhost:4173
 
 Both `npm run dev` and `npm run preview` are cross-origin isolated (see below),
 so the page behaves the same locally as it will in the real deployment. Open
-either URL and the banner under the transport bar shows the live
-`crossOriginIsolated` value; it should read `true`.
+either URL, open a project and the Engine drawer: its first line shows the
+live `crossOriginIsolated` value, which should read `true`. When it doesn't,
+the same line also shows above every page.
 
 ## Cross-origin isolation
 

@@ -85,6 +85,7 @@ export class MessagePortTransport implements TransportChannel {
   readonly kind = 'message-port' as const;
   /** No shared memory here, so no sample buffers or arrangement (ADR-0009 §2). */
   readonly shared = null;
+  readonly input = null;
 
   private readonly port: PortLike;
   private readonly node?: AudioWorkletNode;
@@ -195,6 +196,14 @@ export class MessagePortTransport implements TransportChannel {
     return true;
   }
   setEffectEnabled(): boolean {
+    return true;
+  }
+  // Recording needs shared memory for the capture ring (ADR-0012 §1), so
+  // there's no input to capture or monitor here.
+  setCapture(): boolean {
+    return true;
+  }
+  setTrackMonitor(): boolean {
     return true;
   }
 

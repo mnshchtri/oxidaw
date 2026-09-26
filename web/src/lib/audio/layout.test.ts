@@ -33,6 +33,14 @@ import {
   OXIDAW_MAX_TRACKS,
   TRACK_GAIN_RANGE_LINEAR,
   arrangementTableOffset,
+  CAPTURE_FIELD_OFFSET,
+  CAPTURE_OFFSET,
+  CAPTURE_RECORD_BYTES,
+  CAPTURE_RECORD_FRAMES,
+  CAPTURE_RECORD_HEADER_BYTES,
+  CAPTURE_SIZE,
+  CAPTURE_STOPPED,
+  INPUT_METER_INDEX,
   EFFECT_FIELD_OFFSET,
   EFFECT_HEADER_SIZE,
   EFFECT_RECORD_SIZE,
@@ -64,12 +72,12 @@ describe('§10.2 constants', () => {
   });
 
   it('matches the doc table exactly', () => {
-    expect(OXIDAW_LAYOUT_VERSION).toBe(3);
+    expect(OXIDAW_LAYOUT_VERSION).toBe(4);
     expect(OXIDAW_COMMAND_CAPACITY).toBe(1024);
     expect(OXIDAW_COMMAND_SLOT_SIZE).toBe(16);
     expect(OXIDAW_MAX_CHANNELS).toBe(2);
-    expect(OXIDAW_SHM_BYTES).toBe(169600);
-    expect(OXIDAW_SHM_BYTES).toBe(0x29680);
+    expect(OXIDAW_SHM_BYTES).toBe(169792);
+    expect(OXIDAW_SHM_BYTES).toBe(0x29740);
     expect(OXIDAW_MAX_TRACKS).toBe(64);
     expect(OXIDAW_MAX_BUFFERS).toBe(256);
     expect(OXIDAW_MAX_CLIPS).toBe(1024);
@@ -276,7 +284,38 @@ describe('v3 regions (ADR-0011)', () => {
     expect(effectTableOffset(1) + EFFECT_TABLE_SIZE).toBe(TEMPO_TABLE_OFFSET);
     expect(tempoTableOffset(0)).toBe(0x25600);
     expect(tempoTableOffset(1)).toBe(0x27640);
-    expect(tempoTableOffset(1) + TEMPO_TABLE_SIZE).toBe(OXIDAW_SHM_BYTES);
+    expect(tempoTableOffset(1) + TEMPO_TABLE_SIZE).toBe(CAPTURE_OFFSET);
+  });
+});
+
+describe('v4 capture block (ADR-0012 §3)', () => {
+  it('sits after the tempo tables and ends at OXIDAW_SHM_BYTES', () => {
+    expect(CAPTURE_OFFSET).toBe(0x29680);
+    expect(CAPTURE_SIZE).toBe(0xc0);
+    expect(CAPTURE_OFFSET + CAPTURE_SIZE).toBe(OXIDAW_SHM_BYTES);
+  });
+
+  it('gives each writer its own cache line', () => {
+    expect(CAPTURE_FIELD_OFFSET).toEqual({
+      WRITE_INDEX: 0x00,
+      DROPPED: 0x04,
+      READ_INDEX: 0x40,
+      RING_BYTE_OFFSET: 0x80,
+      RING_CAPACITY: 0x84,
+    });
+  });
+
+  it('records are a 16-byte header and 128 stereo f32 frames', () => {
+    expect(CAPTURE_RECORD_FRAMES).toBe(128);
+    expect(CAPTURE_RECORD_HEADER_BYTES).toBe(16);
+    expect(CAPTURE_RECORD_BYTES).toBe(1040);
+    expect(CAPTURE_STOPPED).toBe(0xffff_ffff);
+  });
+
+  it('commands 260 and 261, and the input meter is entry 65', () => {
+    expect(CommandTag.CAPTURE).toBe(260);
+    expect(CommandTag.TRACK_MONITOR).toBe(261);
+    expect(INPUT_METER_INDEX).toBe(65);
   });
 });
 

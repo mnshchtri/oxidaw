@@ -14,15 +14,22 @@
 //! Since layout v3 (`docs/adr/0011-effects.md`) each track runs its insert
 //! chain before its gain/pan, and the master bus runs the master chain
 //! before the output (see [`crate::effects`]).
+//!
+//! Since layout v4 (`docs/adr/0012-audio-recording.md`) the engine has an
+//! audio input: it's metered, mixed into the tracks that monitor it
+//! (before their inserts) and, while capture is on, copied chunk by chunk
+//! into the capture ring with the playhead of each chunk.
 
 use core::marker::PhantomData;
 
 use crate::effects::EffectPool;
 use crate::shm::{
-    self, BufferEntry, ClipEntry, Command, ShmView, Telemetry, CMD_ARRANGEMENT_SWAP,
+    self, BufferEntry, ClipEntry, Command, ShmView, Telemetry, CAPTURE_RECORD_BYTES,
+    CAPTURE_RECORD_HEADER_BYTES, CAPTURE_STOPPED, CMD_ARRANGEMENT_SWAP, CMD_CAPTURE,
     CMD_EFFECT_ENABLED, CMD_EFFECT_PARAM, CMD_SET_FREQUENCY, CMD_SET_GAIN, CMD_TRACK_GAIN,
-    CMD_TRACK_PAN, CMD_TRANSPORT_PLAY, CMD_TRANSPORT_SEEK, CMD_TRANSPORT_STOP,
-    COMMAND_RING_OVERFLOW_SEEN, ENGINE_READY, MAX_TRACKS, OUTPUT_CLIPPED, PLAYING, RENDER_QUANTUM,
+    CMD_TRACK_MONITOR, CMD_TRACK_PAN, CMD_TRANSPORT_PLAY, CMD_TRANSPORT_SEEK, CMD_TRANSPORT_STOP,
+    COMMAND_RING_OVERFLOW_SEEN, ENGINE_READY, INPUT_METER_INDEX, MAX_TRACKS, OUTPUT_CLIPPED,
+    PLAYING, RENDER_QUANTUM,
 };
 use oxidaw_dsp::effect::ProcessContext;
 use oxidaw_dsp::osc::SineOscillator;
@@ -151,6 +158,20 @@ impl<'a> SampleMemory<'a> {
         if len == 0 {
             return Some(&mut []);
         }
+        self.region_mut(byte_offset, len)
+    }
+
+    /// The capture record at `byte_offset` (v4), as `f32`s, or `None` if
+    /// it isn't fully inside writable memory. The header's `u32`s are
+    /// stored with `f32::from_bits`.
+    pub fn capture_record(&mut self, byte_offset: u32) -> Option<&mut [f32]> {
+        self.region_mut(
+            byte_offset,
+            (CAPTURE_RECORD_BYTES / size_of::<f32>()) as u32,
+        )
+    }
+
+    fn region_mut(&mut self, byte_offset: u32, len: u32) -> Option<&mut [f32]> {
         if !self.writable {
             return None;
         }
@@ -166,7 +187,8 @@ impl<'a> SampleMemory<'a> {
         let ptr = core::ptr::with_exposed_provenance_mut::<f32>(addr);
         // SAFETY: in range, non-null and aligned (checked above); the
         // constructor vouched that the memory is writable and that a
-        // published region belongs to its effect alone.
+        // published region (an effect's memory, the capture ring) belongs
+        // to the engine alone while it's published.
         Some(unsafe { core::slice::from_raw_parts_mut(ptr, len as usize) })
     }
 
@@ -213,6 +235,8 @@ struct TrackState {
     clips: (u32, u32),
     /// Whether any of those clips is stereo, which picks the pan law.
     stereo: bool,
+    /// Monitored input: 0 off, 1 input 1, 2 input 2, 3 both (v4).
+    monitor: u32,
 }
 
 impl TrackState {
@@ -224,6 +248,7 @@ impl TrackState {
             meter: [0.0; 2],
             clips: (0, 0),
             stereo: false,
+            monitor: 0,
         };
         let targets = track.channel_gains();
         for (smoother, target) in track.smoothers.iter_mut().zip(targets) {
@@ -263,6 +288,7 @@ struct BlockStats {
     sum_sq: [f32; NUM_CHANNELS],
     clipped: bool,
     track_peak: [[f32; NUM_CHANNELS]; TRACKS],
+    input_peak: [f32; NUM_CHANNELS],
 }
 
 /// The render engine: the arrangement's audio tracks plus the M1 test-tone
@@ -286,6 +312,9 @@ pub struct Engine {
     /// Last `CMD_ARRANGEMENT_SWAP` generation; its low bit picks the table.
     arrangement_generation: u32,
     master_meter: [f32; NUM_CHANNELS],
+    input_meter: [f32; NUM_CHANNELS],
+    /// Whether input chunks are written to the capture ring (v4).
+    capturing: bool,
     effects: EffectPool,
 }
 
@@ -325,6 +354,8 @@ impl Engine {
             active_tracks: 0,
             arrangement_generation: 0,
             master_meter: [0.0; NUM_CHANNELS],
+            input_meter: [0.0; NUM_CHANNELS],
+            capturing: false,
             effects: EffectPool::new(sample_rate),
         }
     }
@@ -352,6 +383,19 @@ impl Engine {
             }
             CMD_EFFECT_PARAM => self.effects.set_param(cmd.target_id, cmd.value),
             CMD_EFFECT_ENABLED => self.effects.set_enabled(cmd.target_id, cmd.value),
+            CMD_CAPTURE => self.capturing = cmd.value != 0.0,
+            CMD_TRACK_MONITOR => {
+                // `as u32` saturates (NaN becomes 0), so `matches!` sees
+                // only whole numbers; 3.5 counts as 3, which is harmless.
+                let monitor = cmd.value as u32;
+                let Some(track) = self.tracks.get_mut(cmd.target_id as usize) else {
+                    return;
+                };
+                if matches!(monitor, 0..=3) {
+                    track.monitor = monitor;
+                    self.active_tracks = self.active_tracks.max(cmd.target_id + 1);
+                }
+            }
             CMD_TRACK_GAIN | CMD_TRACK_PAN => {
                 // `get_mut` instead of indexing: an out-of-range slot from
                 // the other thread is ignored rather than a panic.
@@ -410,10 +454,12 @@ impl Engine {
     /// interleaved buffer sized `num_frames * NUM_CHANNELS`, per
     /// `docs/dsp/wasm-abi.md`), in chunks of at most one render quantum so
     /// the per-track scratch buffers can live on the stack.
+    #[allow(clippy::too_many_arguments)] // one call site; a struct would only rename them.
     fn render_range(
         &mut self,
         shm: ShmView,
         samples: SampleMemory<'_>,
+        input: &[f32],
         out: &mut [f32],
         from: u32,
         to: u32,
@@ -423,10 +469,60 @@ impl Engine {
         let to = to as usize;
         while start < to {
             let end = (start + CHUNK).min(to);
-            let chunk = &mut out[start * NUM_CHANNELS..end * NUM_CHANNELS];
-            self.render_chunk(shm, samples, chunk, stats);
+            let range = start * NUM_CHANNELS..end * NUM_CHANNELS;
+            // An empty input stays empty: silence, without a copy.
+            let input = input.get(range.clone()).unwrap_or(&[]);
+            self.render_chunk(shm, samples, input, &mut out[range], stats);
             start = end;
         }
+    }
+
+    /// Meters `input` and, while capture is on, writes it to the next
+    /// capture record with the chunk's playhead. `input` is this chunk's
+    /// interleaved input, or empty for silence.
+    fn capture_input(
+        &mut self,
+        shm: ShmView,
+        samples: &mut SampleMemory<'_>,
+        input: &[f32],
+        frames: usize,
+        stats: &mut BlockStats,
+    ) {
+        for frame in input.as_chunks::<NUM_CHANNELS>().0 {
+            for (peak, sample) in stats.input_peak.iter_mut().zip(frame) {
+                *peak = peak.max(sample.abs());
+            }
+        }
+        if !self.capturing {
+            return;
+        }
+        let Some(offset) = shm.next_capture_record() else {
+            return;
+        };
+        let Some(record) = samples.capture_record(offset) else {
+            return;
+        };
+        let timeline_frame = if self.playing {
+            // Truncated like every clip frame in the layout; a playhead
+            // past `u32::MAX` (a day at 48 kHz) isn't recordable.
+            (self.playhead as u32).min(CAPTURE_STOPPED - 1)
+        } else {
+            CAPTURE_STOPPED
+        };
+        // `split_at_mut` hands out two non-overlapping `&mut` halves of one
+        // slice, which the borrow checker can't prove from two indexings.
+        let (header, pcm) = record.split_at_mut(CAPTURE_RECORD_HEADER_BYTES / size_of::<f32>());
+        header[0] = f32::from_bits(timeline_frame);
+        header[1] = f32::from_bits(frames as u32);
+        header[2] = 0.0;
+        header[3] = 0.0;
+        let pcm = &mut pcm[..frames * NUM_CHANNELS];
+        if input.len() == pcm.len() {
+            pcm.copy_from_slice(input);
+        } else {
+            pcm.fill(0.0);
+        }
+        shm.commit_capture_record();
     }
 
     /// Renders one chunk (at most [`RENDER_QUANTUM`] frames) and advances
@@ -435,11 +531,13 @@ impl Engine {
         &mut self,
         shm: ShmView,
         samples: SampleMemory<'_>,
+        input: &[f32],
         out: &mut [f32],
         stats: &mut BlockStats,
     ) {
         let frames = out.len() / NUM_CHANNELS;
         let mut samples = samples;
+        self.capture_input(shm, &mut samples, input, frames, stats);
         let table = self.arrangement_generation;
         let ctx = ProcessContext {
             sample_rate: self.sample_rate,
@@ -471,7 +569,9 @@ impl Engine {
                     ramp[i] = smoother.advance();
                 }
             }
-            if !self.playing {
+            // A monitored track runs while stopped too, so the player
+            // hears the input (through the track's inserts) before Play.
+            if !self.playing && track.monitor == 0 {
                 continue;
             }
 
@@ -483,25 +583,31 @@ impl Engine {
             // law. Either way a track with no effects sounds exactly as it
             // did before inserts existed, except a mixed track panned off
             // centre, whose mono clips now follow the balance law.
-            let mono_gain = if track.stereo {
+            // Monitoring both inputs is a stereo source, so it picks the
+            // balance law like a stereo clip does.
+            let stereo = track.stereo || track.monitor == 3;
+            let mono_gain = if stereo {
                 core::f32::consts::FRAC_1_SQRT_2
             } else {
                 1.0
             };
             let mut bus = [0.0f32; CHUNK * NUM_CHANNELS];
             let bus = &mut bus[..out.len()];
-            for index in track.clips.0..track.clips.1 {
-                if let Some(clip) = shm.read_clip(table, index) {
-                    if clip.track_slot as usize == slot {
-                        mix_clip(bus, clip, shm, samples, self.playhead, mono_gain);
+            if self.playing {
+                for index in track.clips.0..track.clips.1 {
+                    if let Some(clip) = shm.read_clip(table, index) {
+                        if clip.track_slot as usize == slot {
+                            mix_clip(bus, clip, shm, samples, self.playhead, mono_gain);
+                        }
                     }
                 }
             }
+            mix_input(bus, input, track.monitor, mono_gain);
             self.effects
                 .process_chain(1 + slot, bus, &mut samples, &ctx);
 
             let [mono_l, mono_r, stereo_l, stereo_r] = &gains;
-            let (left, right) = if track.stereo {
+            let (left, right) = if stereo {
                 (stereo_l, stereo_r)
             } else {
                 (mono_l, mono_r)
@@ -567,7 +673,23 @@ impl Engine {
         out: &mut [f32],
         num_frames: u32,
     ) {
+        self.process_block_with_input(shm, samples, &[], out, num_frames);
+    }
+
+    /// [`Self::process_block`] with an audio input (v4): `input` is
+    /// `num_frames` interleaved stereo frames, like `out`, or empty for
+    /// silence. It's metered into meter entry [`INPUT_METER_INDEX`], mixed
+    /// into monitoring tracks, and captured while `CMD_CAPTURE` is on.
+    pub fn process_block_with_input(
+        &mut self,
+        shm: ShmView,
+        samples: SampleMemory<'_>,
+        input: &[f32],
+        out: &mut [f32],
+        num_frames: u32,
+    ) {
         debug_assert_eq!(out.len(), num_frames as usize * NUM_CHANNELS);
+        debug_assert!(input.is_empty() || input.len() == out.len());
 
         let mut cursor: u32 = 0;
         let mut stats = BlockStats {
@@ -575,6 +697,7 @@ impl Engine {
             sum_sq: [0.0; NUM_CHANNELS],
             clipped: false,
             track_peak: [[0.0; NUM_CHANNELS]; TRACKS],
+            input_peak: [0.0; NUM_CHANNELS],
         };
 
         // The closure below holds the only mutable borrow of `self`/`out`
@@ -584,13 +707,13 @@ impl Engine {
         let applied_command_count = shm.drain_commands(|cmd| {
             let apply_at = cmd.sample_offset.min(num_frames).max(cursor);
             if apply_at > cursor {
-                self.render_range(shm, samples, out, cursor, apply_at, &mut stats);
+                self.render_range(shm, samples, input, out, cursor, apply_at, &mut stats);
                 cursor = apply_at;
             }
             self.apply_command(shm, cmd);
         });
         if cursor < num_frames {
-            self.render_range(shm, samples, out, cursor, num_frames, &mut stats);
+            self.render_range(shm, samples, input, out, cursor, num_frames, &mut stats);
         }
 
         self.block_counter = self.block_counter.wrapping_add(1);
@@ -603,6 +726,10 @@ impl Engine {
             self.master_meter[ch] = stats.peak[ch].max(self.master_meter[ch] * fall);
         }
         shm.write_meter(0, self.master_meter);
+        for ch in 0..NUM_CHANNELS {
+            self.input_meter[ch] = stats.input_peak[ch].max(self.input_meter[ch] * fall);
+        }
+        shm.write_meter(INPUT_METER_INDEX, self.input_meter);
         for (slot, track) in self.tracks[..self.active_tracks as usize]
             .iter_mut()
             .enumerate()
@@ -678,6 +805,29 @@ impl Engine {
     #[must_use]
     pub fn sample_rate(&self) -> f32 {
         self.sample_rate
+    }
+}
+
+/// Adds the monitored part of `input` (this chunk's interleaved input, or
+/// empty) into `bus`: input 1 or 2 to both sides at `mono_gain` like a
+/// mono clip, both inputs as a stereo pair, nothing for `monitor == 0`.
+fn mix_input(bus: &mut [f32], input: &[f32], monitor: u32, mono_gain: f32) {
+    if monitor == 0 || input.len() != bus.len() {
+        return;
+    }
+    let frames = bus
+        .as_chunks_mut::<NUM_CHANNELS>()
+        .0
+        .iter_mut()
+        .zip(input.as_chunks::<NUM_CHANNELS>().0);
+    for (bus_frame, &[l, r]) in frames {
+        let (l, r) = match monitor {
+            1 => (l * mono_gain, l * mono_gain),
+            2 => (r * mono_gain, r * mono_gain),
+            _ => (l, r),
+        };
+        bus_frame[0] += l;
+        bus_frame[1] += r;
     }
 }
 
@@ -1556,5 +1706,176 @@ mod tests {
             view.seconds_per_beat_at(engine.arrangement_generation, 0),
             0.25
         );
+    }
+
+    // -- v4: input, monitoring, capture ------------------------------------
+
+    const RECORD_WORDS: usize = shm::CAPTURE_RECORD_BYTES / 4;
+    const HEADER_WORDS: usize = shm::CAPTURE_RECORD_HEADER_BYTES / 4;
+
+    /// Engine memory with a capture ring of `capacity` records after the
+    /// padding, published to the engine.
+    fn capture_memory(view: ShmView, capacity: u32) -> Vec<f32> {
+        view.set_capture_ring((PAD * 4) as u32, capacity);
+        vec![0.0; PAD + capacity as usize * RECORD_WORDS]
+    }
+
+    /// Record `index` of the ring set up by `capture_memory`:
+    /// `(timeline_frame, frames, interleaved pcm)`.
+    fn record(memory: &[f32], index: usize) -> (u32, u32, &[f32]) {
+        let r = &memory[PAD + index * RECORD_WORDS..PAD + (index + 1) * RECORD_WORDS];
+        let frames = r[1].to_bits();
+        (
+            r[0].to_bits(),
+            frames,
+            &r[HEADER_WORDS..HEADER_WORDS + frames as usize * NUM_CHANNELS],
+        )
+    }
+
+    fn render_input(
+        engine: &mut Engine,
+        view: ShmView,
+        memory: &mut [f32],
+        input: &[f32],
+    ) -> Vec<f32> {
+        let frames = (input.len() / NUM_CHANNELS) as u32;
+        let mut out = vec![0.0f32; input.len()];
+        engine.process_block_with_input(
+            view,
+            SampleMemory::from_mut_slice(memory),
+            input,
+            &mut out,
+            frames,
+        );
+        out
+    }
+
+    fn ramp(frames: usize, start: f32) -> Vec<f32> {
+        (0..frames * NUM_CHANNELS)
+            .map(|i| start + i as f32)
+            .collect()
+    }
+
+    #[test]
+    fn capture_records_carry_the_playhead_of_their_first_frame() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = capture_memory(view, 8);
+        view.push_command(cmd(CMD_TRANSPORT_SEEK, 1000, 0.0))
+            .unwrap();
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+        view.push_command(cmd(CMD_CAPTURE, 0, 1.0)).unwrap();
+
+        let first = ramp(128, 0.0);
+        let second = ramp(128, 1000.0);
+        render_input(&mut engine, view, &mut memory, &first);
+        render_input(&mut engine, view, &mut memory, &second);
+
+        assert_eq!(view.capture_indices(), (2, 0, 0));
+        assert_eq!(record(&memory, 0), (1000, 128, first.as_slice()));
+        assert_eq!(record(&memory, 1), (1128, 128, second.as_slice()));
+    }
+
+    #[test]
+    fn a_command_mid_block_splits_the_capture_and_stop_is_marked() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = capture_memory(view, 8);
+        view.push_command(cmd(CMD_CAPTURE, 0, 1.0)).unwrap();
+        // Stopped for 50 frames, then playing from frame 0.
+        view.push_command(Command {
+            sample_offset: 50,
+            ..cmd(CMD_TRANSPORT_PLAY, 0, 0.0)
+        })
+        .unwrap();
+        let input = ramp(128, 0.0);
+        render_input(&mut engine, view, &mut memory, &input);
+
+        assert_eq!(
+            record(&memory, 0),
+            (shm::CAPTURE_STOPPED, 50, &input[..100])
+        );
+        assert_eq!(record(&memory, 1), (0, 78, &input[100..]));
+    }
+
+    #[test]
+    fn capture_off_writes_nothing_and_a_full_ring_drops_and_counts() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = capture_memory(view, 2);
+        let input = ramp(128, 0.0);
+        render_input(&mut engine, view, &mut memory, &input);
+        assert_eq!(view.capture_indices(), (0, 0, 0));
+
+        view.push_command(cmd(CMD_CAPTURE, 0, 1.0)).unwrap();
+        for _ in 0..3 {
+            render_input(&mut engine, view, &mut memory, &input);
+        }
+        assert_eq!(view.capture_indices(), (2, 0, 1));
+
+        view.push_command(cmd(CMD_CAPTURE, 0, 0.0)).unwrap();
+        view.set_capture_read_index(2);
+        render_input(&mut engine, view, &mut memory, &input);
+        assert_eq!(view.capture_indices(), (2, 2, 1));
+    }
+
+    #[test]
+    fn a_ring_outside_memory_is_never_written() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = vec![0.0; PAD];
+        view.set_capture_ring((PAD * 4) as u32, 4); // no room for a record.
+        view.push_command(cmd(CMD_CAPTURE, 0, 1.0)).unwrap();
+        render_input(&mut engine, view, &mut memory, &ramp(128, 1.0));
+        assert!(memory.iter().all(|&x| x == 0.0));
+        assert_eq!(view.capture_indices().0, 0);
+    }
+
+    #[test]
+    fn a_monitoring_track_plays_its_input_while_stopped() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = vec![0.0; PAD];
+        // Input 1 at 0.5, input 2 at 0.25.
+        let input: Vec<f32> = [0.5, 0.25].repeat(128);
+
+        let out = render_input(&mut engine, view, &mut memory, &input);
+        assert!(out.iter().all(|&x| x == 0.0), "no monitoring, no sound");
+
+        view.push_command(cmd(CMD_TRACK_MONITOR, 3, 2.0)).unwrap();
+        let out = render_input(&mut engine, view, &mut memory, &input);
+        // Input 2, mono, constant-power centre.
+        let centre = core::f32::consts::FRAC_1_SQRT_2;
+        assert!(close(last_left(&out), 0.25 * centre));
+        assert!(close(out[out.len() - 1], 0.25 * centre));
+
+        // Both inputs: a stereo pair through the balance law, unchanged.
+        view.push_command(cmd(CMD_TRACK_MONITOR, 3, 3.0)).unwrap();
+        let out = render_input(&mut engine, view, &mut memory, &input);
+        assert!(close(last_left(&out), 0.5));
+        assert!(close(out[out.len() - 1], 0.25));
+
+        view.push_command(cmd(CMD_TRACK_MONITOR, 3, 7.0)).unwrap(); // ignored.
+        view.push_command(cmd(CMD_TRACK_MONITOR, 99, 1.0)).unwrap(); // ignored.
+        let out = render_input(&mut engine, view, &mut memory, &input);
+        assert!(close(last_left(&out), 0.5));
+
+        view.push_command(cmd(CMD_TRACK_MONITOR, 3, 0.0)).unwrap();
+        let out = render_input(&mut engine, view, &mut memory, &input);
+        assert!(out.iter().all(|&x| x == 0.0));
+    }
+
+    #[test]
+    fn the_input_is_metered_without_monitoring_or_capture() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = vec![0.0; PAD];
+        let input: Vec<f32> = [-0.5, 0.125].repeat(128);
+        render_input(&mut engine, view, &mut memory, &input);
+        assert_eq!(view.read_meter(INPUT_METER_INDEX), [0.5, 0.125]);
+        // No input is silence, and the meter falls.
+        render(&mut engine, view, &memory, 128);
+        let fallen = view.read_meter(INPUT_METER_INDEX);
+        assert!(fallen[0] < 0.5 && fallen[0] > 0.49);
     }
 }

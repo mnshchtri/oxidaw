@@ -6,6 +6,8 @@ import { defineConfig, devices } from '@playwright/test';
 // since headless Chrome otherwise blocks audio autoplay even from a
 // Playwright-synthesized click, and asserting on AudioContext/engine state
 // rather than on audible sound (headless has no real output device).
+// Recording (ADR-0012) uses Chrome's fake input device, a periodic beep,
+// with the permission prompt auto-accepted.
 export default defineConfig({
   testDir: './e2e',
   fullyParallel: true,
@@ -24,7 +26,11 @@ export default defineConfig({
       use: {
         ...devices['Desktop Chrome'],
         launchOptions: {
-          args: ['--autoplay-policy=no-user-gesture-required'],
+          args: [
+            '--autoplay-policy=no-user-gesture-required',
+            '--use-fake-device-for-media-stream',
+            '--use-fake-ui-for-media-stream',
+          ],
         },
       },
     },

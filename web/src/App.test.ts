@@ -119,4 +119,10 @@ describe('App shell', () => {
     expect(status.getAttribute('data-cross-origin-isolated')).toBe('true');
     expect(status.className).toContain('degraded');
   });
+
+  it('shows no isolation banner when the transport works', () => {
+    probe.status = describeIsolation({ crossOriginIsolated: true, SharedArrayBuffer });
+    const { queryByTestId } = render(App);
+    expect(queryByTestId('isolation-status')).toBeNull();
+  });
 });

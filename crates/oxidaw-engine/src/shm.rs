@@ -1,8 +1,9 @@
 //! The shared-memory control block: byte-exact implementation of
-//! `docs/ARCHITECTURE.md` §10 ("Shared-memory layout", layout v3 — a strict
+//! `docs/ARCHITECTURE.md` §10 ("Shared-memory layout", layout v4 — a strict
 //! extension of v2 (`docs/adr/0009-audio-tracks.md`), which extended the
 //! frozen v1; v3 adds the effect and tempo tables of
-//! `docs/adr/0011-effects.md`).
+//! `docs/adr/0011-effects.md`, v4 the capture block of
+//! `docs/adr/0012-audio-recording.md`).
 //!
 //! This module is the Rust side of a hand-maintained contract with the
 //! TypeScript main-thread code (ADR-0001/ADR-0002's documented cost: "any
@@ -35,7 +36,7 @@ pub const SHM_MAGIC: u32 = 0x5744_584F;
 /// reading this field back out of the header after `oxidaw_init` returns
 /// and refusing to start if it disagrees — see [`OXIDAW_ERR_LAYOUT_VERSION`]
 /// and `docs/dsp/wasm-abi.md`'s "Deviations from ADR-0001" section.
-pub const LAYOUT_VERSION: u32 = 3;
+pub const LAYOUT_VERSION: u32 = 4;
 /// Must stay a power of two — the SPSC index math (`index & (capacity-1)`)
 /// depends on it.
 pub const COMMAND_CAPACITY: u32 = 1024;
@@ -58,8 +59,8 @@ pub const MAX_INSERTS: u32 = 8;
 pub const MAX_EFFECT_PARAMS: usize = 16;
 /// Segments per tempo table (v3).
 pub const MAX_TEMPO_SEGMENTS: u32 = 1024;
-/// Total size of the control block. `0x29680`.
-pub const SHM_BYTES: usize = 169_600;
+/// Total size of the control block. `0x29740`.
+pub const SHM_BYTES: usize = 169_792;
 /// The engine renders in fixed 128-frame quanta (Web Audio's native
 /// render quantum), independent of whatever block size a native host might
 /// choose to call `process_block` with — see [`crate::Engine::process_block`].
@@ -77,6 +78,7 @@ const _: () = assert!(
         + 2 * ARRANGEMENT_TABLE_LEN
         + 2 * EFFECT_TABLE_LEN
         + 2 * TEMPO_TABLE_LEN
+        + CAPTURE_LEN
         == SHM_BYTES
 );
 
@@ -163,6 +165,12 @@ pub const CMD_EFFECT_PARAM: u32 = 258;
 /// Bypasses (`value == 0`) or enables (anything else) effect instance
 /// `target_id` (v3), with a 5 ms crossfade.
 pub const CMD_EFFECT_ENABLED: u32 = 259;
+/// Starts (`value != 0`) or stops (`value == 0`) writing input blocks to
+/// the capture ring (v4). See [`CAPTURE_OFFSET`].
+pub const CMD_CAPTURE: u32 = 260;
+/// Sets which input track slot `target_id` monitors (v4): `value` 0 off,
+/// 1 input 1, 2 input 2, 3 both as stereo. Anything else is ignored.
+pub const CMD_TRACK_MONITOR: u32 = 261;
 
 /// One command slot's payload, decoded from its 16 bytes. `target_id`
 /// addresses parameters/voices numerically (never by name/string — see
@@ -245,12 +253,15 @@ pub struct Telemetry {
 // v2 regions — meters, buffer table, arrangement tables (ADR-0009)
 // ---------------------------------------------------------------------
 
-/// Byte offset of the meters: `(1 + MAX_TRACKS)` `{peak_l, peak_r}` f32
-/// pairs, entry 0 the master bus, entry `1 + slot` each track. Written
-/// with Relaxed atomics, no seqlock — a meter tolerates tearing.
+/// Byte offset of the meters: `{peak_l, peak_r}` f32 pairs, entry 0 the
+/// master bus, entry `1 + slot` each track and (v4) entry
+/// [`INPUT_METER_INDEX`] the audio input. Written with Relaxed atomics, no
+/// seqlock — a meter tolerates tearing.
 pub const METERS_OFFSET: usize = 0x4100;
 const METERS_LEN: usize = 0x0400;
 const METER_ENTRY_SIZE: usize = 8;
+/// Meter entry of the audio input, after the tracks' (v4).
+pub const INPUT_METER_INDEX: usize = 1 + MAX_TRACKS as usize;
 
 /// Byte offset of the sample-buffer table: `MAX_BUFFERS` 16-byte
 /// `{byte_offset, frames, channels, reserved}` entries, written by the
@@ -266,7 +277,7 @@ const ARRANGEMENT_TABLE_LEN: usize = 0x8040;
 const ARRANGEMENT_HEADER_LEN: usize = 0x40;
 const CLIP_SIZE: usize = 32;
 
-const _: () = assert!(METERS_LEN >= (1 + MAX_TRACKS as usize) * METER_ENTRY_SIZE);
+const _: () = assert!(METERS_LEN >= (INPUT_METER_INDEX + 1) * METER_ENTRY_SIZE);
 const _: () = assert!(BUFFER_TABLE_LEN == MAX_BUFFERS as usize * BUFFER_ENTRY_SIZE);
 const _: () =
     assert!(ARRANGEMENT_TABLE_LEN == ARRANGEMENT_HEADER_LEN + MAX_CLIPS as usize * CLIP_SIZE);
@@ -302,6 +313,45 @@ const _: () = assert!(EFFECT_RECORD_SIZE >= 32 + MAX_EFFECT_PARAMS * 4);
 const _: () = assert!(TEMPO_TABLE_OFFSET == EFFECT_TABLE_OFFSET + 2 * EFFECT_TABLE_LEN);
 const _: () =
     assert!(TEMPO_TABLE_LEN == TEMPO_HEADER_LEN + MAX_TEMPO_SEGMENTS as usize * TEMPO_SEGMENT_SIZE);
+
+// ---------------------------------------------------------------------
+// v4 region — the capture block (ADR-0012)
+// ---------------------------------------------------------------------
+
+/// Byte offset of the capture block, right after the tempo tables. Three
+/// cache lines, one per writer:
+/// - `+0x00` engine: `write_index u32`, `dropped u32`;
+/// - `+0x40` recorder Worker: `read_index u32`;
+/// - `+0x80` main thread: `ring_byte_offset u32`, `ring_capacity u32`.
+///
+/// The ring itself lives in grown linear memory at `ring_byte_offset`:
+/// `ring_capacity` records of [`CAPTURE_RECORD_BYTES`], one per rendered
+/// chunk while capture is on. Indices are free-running, like the command
+/// ring's; the ring is full when `write_index - read_index ==
+/// ring_capacity`, and then the chunk is dropped and counted.
+pub const CAPTURE_OFFSET: usize = 0x29680;
+const CAPTURE_LEN: usize = 0xC0;
+const OFF_CAPTURE_WRITE_INDEX: usize = CAPTURE_OFFSET;
+const OFF_CAPTURE_DROPPED: usize = CAPTURE_OFFSET + 0x04;
+const OFF_CAPTURE_READ_INDEX: usize = CAPTURE_OFFSET + 0x40;
+const OFF_CAPTURE_RING_OFFSET: usize = CAPTURE_OFFSET + 0x80;
+const OFF_CAPTURE_RING_CAPACITY: usize = CAPTURE_OFFSET + 0x84;
+
+/// Frames per capture record: one render quantum. A chunk split by a
+/// command's sample offset fills fewer.
+pub const CAPTURE_RECORD_FRAMES: usize = RENDER_QUANTUM as usize;
+/// Bytes of a record's header: `timeline_frame u32`, `frames u32`, two
+/// reserved words.
+pub const CAPTURE_RECORD_HEADER_BYTES: usize = 16;
+/// Bytes per capture record: the header, then
+/// [`CAPTURE_RECORD_FRAMES`] interleaved stereo `f32` frames.
+pub const CAPTURE_RECORD_BYTES: usize =
+    CAPTURE_RECORD_HEADER_BYTES + CAPTURE_RECORD_FRAMES * MAX_CHANNELS as usize * 4;
+/// `timeline_frame` of a record captured while the transport was stopped.
+pub const CAPTURE_STOPPED: u32 = 0xFFFF_FFFF;
+
+const _: () = assert!(CAPTURE_OFFSET == TEMPO_TABLE_OFFSET + 2 * TEMPO_TABLE_LEN);
+const _: () = assert!(CAPTURE_RECORD_BYTES == 1040);
 
 /// One buffer-table entry: interleaved f32 PCM at `byte_offset` in the
 /// engine's linear memory (see [`crate::engine::SampleMemory`]).
@@ -845,10 +895,10 @@ impl ShmView {
             .store(value, Ordering::Relaxed);
     }
 
-    /// Writes meter entry `index` (0 = master, `1 + slot` = track).
-    /// Out-of-range indices are ignored.
+    /// Writes meter entry `index` (0 = master, `1 + slot` = track,
+    /// [`INPUT_METER_INDEX`] = input). Out-of-range indices are ignored.
     pub fn write_meter(self, index: usize, peak: [f32; 2]) {
-        if index > MAX_TRACKS as usize {
+        if index > INPUT_METER_INDEX {
             return;
         }
         let off = METERS_OFFSET + index * METER_ENTRY_SIZE;
@@ -859,7 +909,7 @@ impl ShmView {
     /// Reads meter entry `index`; `[0, 0]` when out of range.
     #[must_use]
     pub fn read_meter(self, index: usize) -> [f32; 2] {
-        if index > MAX_TRACKS as usize {
+        if index > INPUT_METER_INDEX {
             return [0.0; 2];
         }
         let off = METERS_OFFSET + index * METER_ENTRY_SIZE;
@@ -1035,6 +1085,70 @@ impl ShmView {
         self.store(base, count as u32);
     }
 
+    // -- v4: capture block -----------------------------------------------
+
+    /// Byte offset (in sample memory) of the capture record the engine
+    /// should fill next, or `None` if no ring is set up or it's full. A
+    /// full ring counts a drop: the engine never waits for the Worker.
+    ///
+    /// The offset is computed with checked arithmetic, but the region is
+    /// only trusted after [`crate::engine::SampleMemory`] bounds-checks it.
+    #[must_use]
+    pub fn next_capture_record(self) -> Option<u32> {
+        let ring_offset = self.load(OFF_CAPTURE_RING_OFFSET);
+        let capacity = self.load(OFF_CAPTURE_RING_CAPACITY);
+        if capacity == 0 {
+            return None;
+        }
+        let w = self.load(OFF_CAPTURE_WRITE_INDEX);
+        // Acquire: pairs with the Worker's Release store of `read_index`,
+        // so the Worker has finished reading a record before we reuse it.
+        let r = self
+            .atomic_u32_at_pub(OFF_CAPTURE_READ_INDEX)
+            .load(Ordering::Acquire);
+        if w.wrapping_sub(r) >= capacity {
+            self.atomic_u32_at_pub(OFF_CAPTURE_DROPPED)
+                .fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+        let record = (w % capacity).checked_mul(CAPTURE_RECORD_BYTES as u32)?;
+        ring_offset.checked_add(record)
+    }
+
+    /// Publishes the record [`Self::next_capture_record`] returned.
+    /// Release: the record's plain writes are visible to a Worker that
+    /// Acquire-loads (in JS, `Atomics.load`s) the new index.
+    pub fn commit_capture_record(self) {
+        let write = self.atomic_u32_at_pub(OFF_CAPTURE_WRITE_INDEX);
+        let w = write.load(Ordering::Relaxed);
+        // No `Atomics.notify`: the Worker waits with a ~20 ms timeout, so
+        // waking it early would only add work on the audio thread.
+        write.store(w.wrapping_add(1), Ordering::Release);
+    }
+
+    /// `(write_index, read_index, dropped)`, for tests and diagnostics.
+    #[must_use]
+    pub fn capture_indices(self) -> (u32, u32, u32) {
+        (
+            self.load(OFF_CAPTURE_WRITE_INDEX),
+            self.load(OFF_CAPTURE_READ_INDEX),
+            self.load(OFF_CAPTURE_DROPPED),
+        )
+    }
+
+    /// Sets the ring's location, as the main thread does. Only while
+    /// capture is off.
+    pub fn set_capture_ring(self, byte_offset: u32, capacity: u32) {
+        self.store(OFF_CAPTURE_RING_OFFSET, byte_offset);
+        self.store(OFF_CAPTURE_RING_CAPACITY, capacity);
+    }
+
+    /// Marks records up to `read_index` as consumed, as the Worker does.
+    pub fn set_capture_read_index(self, read_index: u32) {
+        self.atomic_u32_at_pub(OFF_CAPTURE_READ_INDEX)
+            .store(read_index, Ordering::Release);
+    }
+
     /// Seconds per beat at `frame` in tempo table `table & 1`: the last
     /// segment starting at or before `frame`, found by binary search (at
     /// most 10 probes). [`DEFAULT_SECONDS_PER_BEAT`] for an empty table,
@@ -1138,11 +1252,11 @@ mod tests {
     #[test]
     fn layout_constants_match_architecture_doc_section_10() {
         assert_eq!(SHM_MAGIC, 0x5744_584F);
-        assert_eq!(LAYOUT_VERSION, 3);
+        assert_eq!(LAYOUT_VERSION, 4);
         assert_eq!(COMMAND_CAPACITY, 1024);
         assert_eq!(COMMAND_SLOT_SIZE, 16);
         assert_eq!(MAX_CHANNELS, 2);
-        assert_eq!(SHM_BYTES, 0x29680);
+        assert_eq!(SHM_BYTES, 0x29740);
         assert_eq!(MAX_EFFECTS, 256);
         assert_eq!(MAX_INSERTS, 8);
         assert_eq!(MAX_EFFECT_PARAMS, 16);
@@ -1197,7 +1311,13 @@ mod tests {
         assert_eq!(EFFECT_TABLE_OFFSET + EFFECT_TABLE_LEN, 0x1D5C0);
         assert_eq!(TEMPO_TABLE_OFFSET, 0x25600);
         assert_eq!(TEMPO_TABLE_OFFSET + TEMPO_TABLE_LEN, 0x27640);
-        assert_eq!(TEMPO_TABLE_OFFSET + 2 * TEMPO_TABLE_LEN, SHM_BYTES);
+        assert_eq!(TEMPO_TABLE_OFFSET + 2 * TEMPO_TABLE_LEN, CAPTURE_OFFSET);
+        assert_eq!(CAPTURE_OFFSET, 0x29680);
+        assert_eq!(OFF_CAPTURE_READ_INDEX, 0x296C0);
+        assert_eq!(OFF_CAPTURE_RING_OFFSET, 0x29700);
+        assert_eq!(OFF_CAPTURE_RING_CAPACITY, 0x29704);
+        assert_eq!(CAPTURE_OFFSET + CAPTURE_LEN, SHM_BYTES);
+        assert_eq!(INPUT_METER_INDEX, 65);
     }
 
     #[test]
@@ -1433,6 +1553,48 @@ mod tests {
     }
 
     #[test]
+    fn capture_ring_hands_out_records_until_full_then_counts_drops() {
+        let mut region = new_region();
+        let view = unsafe { view_of(&mut region) };
+        view.init(48_000);
+        assert_eq!(view.next_capture_record(), None); // no ring yet.
+
+        view.set_capture_ring(0x10_000, 3);
+        let record = CAPTURE_RECORD_BYTES as u32;
+        for i in 0..3 {
+            assert_eq!(view.next_capture_record(), Some(0x10_000 + i * record));
+            view.commit_capture_record();
+        }
+        assert_eq!(view.next_capture_record(), None);
+        assert_eq!(view.capture_indices(), (3, 0, 1));
+
+        // The Worker consumes two; the write index wraps to slot 0.
+        view.set_capture_read_index(2);
+        assert_eq!(view.next_capture_record(), Some(0x10_000));
+        view.commit_capture_record();
+        assert_eq!(view.next_capture_record(), Some(0x10_000 + record));
+    }
+
+    #[test]
+    fn capture_indices_survive_u32_wraparound() {
+        let mut region = new_region();
+        let view = unsafe { view_of(&mut region) };
+        view.init(48_000);
+        view.set_capture_ring(0, 4);
+        view.store(OFF_CAPTURE_WRITE_INDEX, u32::MAX);
+        view.set_capture_read_index(u32::MAX - 4);
+        // write - read == 4 == capacity: full, even across the wrap.
+        assert_eq!(view.next_capture_record(), None);
+        view.set_capture_read_index(u32::MAX);
+        assert_eq!(
+            view.next_capture_record(),
+            Some((u32::MAX % 4) * CAPTURE_RECORD_BYTES as u32)
+        );
+        view.commit_capture_record();
+        assert_eq!(view.capture_indices().0, 0);
+    }
+
+    #[test]
     fn meters_round_trip_and_ignore_out_of_range() {
         let mut region = new_region();
         let view = unsafe { view_of(&mut region) };
@@ -1440,14 +1602,18 @@ mod tests {
 
         view.write_meter(0, [0.5, 0.25]);
         view.write_meter(MAX_TRACKS as usize, [1.0, 0.75]);
-        view.write_meter(MAX_TRACKS as usize + 1, [9.0, 9.0]); // ignored.
+        view.write_meter(INPUT_METER_INDEX, [0.125, 0.0625]);
+        view.write_meter(INPUT_METER_INDEX + 1, [9.0, 9.0]); // ignored.
         assert_eq!(view.read_meter(0), [0.5, 0.25]);
         assert_eq!(view.read_meter(MAX_TRACKS as usize), [1.0, 0.75]);
-        assert_eq!(view.read_meter(MAX_TRACKS as usize + 1), [0.0, 0.0]);
+        assert_eq!(view.read_meter(INPUT_METER_INDEX), [0.125, 0.0625]);
+        assert_eq!(view.read_meter(INPUT_METER_INDEX + 1), [0.0, 0.0]);
         // The last meter ends before the buffer table starts.
-        assert!(
-            METERS_OFFSET + (MAX_TRACKS as usize + 1) * METER_ENTRY_SIZE <= BUFFER_TABLE_OFFSET
-        );
+        const {
+            assert!(
+                METERS_OFFSET + (INPUT_METER_INDEX + 1) * METER_ENTRY_SIZE <= BUFFER_TABLE_OFFSET
+            )
+        };
     }
 
     #[test]

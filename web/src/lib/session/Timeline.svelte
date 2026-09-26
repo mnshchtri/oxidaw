@@ -274,7 +274,7 @@
     --header-width: 15rem;
     --ruler-height: 28px;
     --tempo-lane-height: 36px;
-    --row-height: 76px;
+    --row-height: 84px;
 
     position: relative;
     overflow: auto;
