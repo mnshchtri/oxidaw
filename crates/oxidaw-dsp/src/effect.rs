@@ -96,7 +96,10 @@ impl ParamDescriptor {
         if value.is_nan() {
             return self.default;
         }
-        let value = value.clamp(self.min, self.max);
+        // `max`/`min` rather than `f32::clamp`: `clamp` asserts `min <= max`
+        // and, when the bounds aren't constants, keeps that panic's message
+        // and float formatting in the wasm, with the build machine's paths.
+        let value = value.max(self.min).min(self.max);
         match self.scale {
             Scale::Choice(_) => libm::roundf(value),
             Scale::Linear | Scale::Log => value,

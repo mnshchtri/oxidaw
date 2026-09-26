@@ -60,7 +60,9 @@ impl Coefficients {
         {
             return Self::IDENTITY;
         }
-        let f0 = f64::from(freq).clamp(1.0, 0.49 * rate);
+        // `max`/`min` for the runtime upper bound, as in
+        // `ParamDescriptor::clamp` (no `clamp` assertion in the wasm).
+        let f0 = f64::from(freq).max(1.0).min(0.49 * rate);
         let q = f64::from(q).clamp(0.05, 50.0);
         let gain_db = f64::from(gain_db).clamp(-48.0, 48.0);
 
