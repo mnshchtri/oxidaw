@@ -14,6 +14,9 @@ import {
   changeClipsGain,
   clampClipGain,
   compRange,
+  copyClips,
+  cutClips,
+  pasteClips,
   importClip,
   moveToNewLane,
   removeClipFades,
@@ -466,6 +469,94 @@ describe('clip edits', () => {
     expect(renameClip(project, id, long.name)).toBeNull();
     roundTrip(project, setClipsMuted(project, [id], true), () => {
       expect(project.tracks[0].clips[0].muted).toBe(true);
+    });
+  });
+
+  describe('copy, cut and paste (ADR-0016 §5)', () => {
+    /** The setup clip on `a` (beats 4..8) and a copy of it on `b` at beat 6. */
+    function two() {
+      const state = setup();
+      const other: Clip = {
+        ...state.project.tracks[0].clips[0],
+        id: 'c0000000-0000-4000-8000-000000000177',
+        startBeat: 6,
+        gainDb: -6,
+      };
+      state.project.tracks[1].clips.push(other);
+      return { ...state, other: other.id };
+    }
+    const placement = (project: ReturnType<typeof createProject>) =>
+      project.tracks.map((t) => t.clips.map((c) => [c.startBeat, c.lane, c.gainDb]));
+
+    it('copyClips keeps each clip’s track and start after the earliest', () => {
+      const { project, a, b, id, other } = two();
+      const copied = copyClips(project, [other, id]);
+      expect(copied.map((c) => [c.trackId, c.beat, c.clip.id])).toEqual([
+        [a, 0, id],
+        [b, 2, other],
+      ]);
+      expect(copyClips(project, [])).toEqual([]);
+    });
+
+    it('pasteClips puts copies on their own tracks, on the lowest free lane, on top', () => {
+      const { project, id, other, timing } = two();
+      const copied = copyClips(project, [id, other]);
+      const result = pasteClips(project, copied, 10, null, timing);
+      expect(result.skipped).toBe(0);
+      expect(result.edit!.label).toBe('Paste clips');
+      roundTrip(project, result.edit, () => {
+        expect(placement(project)).toEqual([
+          [
+            [4, 0, 0],
+            [10, 0, 0],
+          ],
+          [
+            [6, 0, -6],
+            [12, 0, -6],
+          ],
+        ]);
+        expect(project.tracks[0].clips[1].id).toBe(result.newIds[0]);
+        expect(result.newIds).not.toContain(id);
+      });
+      // Over the originals: the copies go to lane 1.
+      roundTrip(project, pasteClips(project, copied, 5, null, timing).edit, () => {
+        expect(placement(project).map((t) => t[1])).toEqual([
+          [5, 1, 0],
+          [7, 1, -6],
+        ]);
+      });
+    });
+
+    it('pasting onto a track maps the copied tracks down from it and skips the overflow', () => {
+      const { project, b, id, other, timing } = two();
+      const copied = copyClips(project, [id, other]);
+      const result = pasteClips(project, copied, 0, b, timing);
+      expect(result.skipped).toBe(1);
+      roundTrip(project, result.edit, () => {
+        expect(placement(project)[1]).toEqual([
+          [6, 0, -6],
+          [0, 0, 0],
+        ]);
+      });
+      // A copied track that's gone loses its clips.
+      removeTrack(project, project.tracks[0].id).apply(project);
+      const back = pasteClips(project, copied, 0, null, timing);
+      expect(back.skipped).toBe(1);
+      expect(back.newIds).toHaveLength(1);
+      expect(pasteClips(project, copied.slice(0, 1), 0, null, timing)).toMatchObject({
+        edit: null,
+        skipped: 1,
+      });
+    });
+
+    it('cutClips deletes the clips as one “Cut clips” step', () => {
+      const { project, id, other } = two();
+      const edit = cutClips(project, [id, other]);
+      expect(edit!.label).toBe('Cut clips');
+      roundTrip(project, edit, () => {
+        expect(project.tracks.flatMap((t) => t.clips)).toEqual([]);
+      });
+      expect(cutClips(project, ['nope'])).toBeNull();
     });
   });
 

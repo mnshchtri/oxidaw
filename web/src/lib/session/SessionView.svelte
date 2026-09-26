@@ -18,13 +18,17 @@
   import Timeline from './Timeline.svelte';
   import { TempoMap } from '../project/tempo';
   import {
+    copySelection,
+    cutSelection,
     deleteSelection,
     duplicateSelection,
+    pasteClipboard,
     splitSelection,
     toggleLoop,
     toggleMuteSelection,
     togglePunch,
   } from './actions';
+  import { clipboard } from './clipboard.svelte';
   import { selection } from './selection.svelte';
   import { snap } from './snap.svelte';
   import { playheadSeconds } from './timecode';
@@ -51,6 +55,7 @@
 
   $effect(() => {
     if (readyProjectId === null) return;
+    clipboard.openProject(readyProjectId);
     // `untrack`: open() reads the whole project; without it every edit
     // would re-run this effect and reopen the audio.
     untrack(() => {
@@ -131,6 +136,13 @@
       // Always prevented: Ctrl+D would otherwise bookmark the page.
       event.preventDefault();
       if (!event.repeat) duplicateSelection();
+    } else if (mod && (key === 'c' || key === 'x')) {
+      // Nothing selected: the browser's own copy and cut still work.
+      if (!event.repeat && (key === 'c' ? copySelection() : cutSelection())) {
+        event.preventDefault();
+      }
+    } else if (mod && key === 'v') {
+      if (!event.repeat && pasteClipboard()) event.preventDefault();
     } else if (!mod && !event.altKey && !event.repeat && ['s', 'm', 'g', 'l', 'p'].includes(key)) {
       event.preventDefault();
       if (key === 's') splitSelection();
@@ -178,6 +190,14 @@
       <p class="notice error" role="alert" data-testid="recording-error">
         {recording.error}
         <button type="button" onclick={() => (recording.error = null)}>Dismiss</button>
+      </p>
+    {/if}
+    {#if clipboard.skipped > 0}
+      <p class="notice" role="status" data-testid="paste-skipped">
+        {clipboard.skipped === 1
+          ? '1 copied clip had no track to go to and wasn’t pasted.'
+          : `${clipboard.skipped} copied clips had no track to go to and weren’t pasted.`}
+        <button type="button" onclick={() => (clipboard.skipped = 0)}>Dismiss</button>
       </p>
     {/if}
     {#if sessionAudio.syncStatus.tracksWithoutSlot > 0 || sessionAudio.syncStatus.clipsDropped > 0}
