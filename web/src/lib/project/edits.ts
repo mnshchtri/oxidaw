@@ -2,6 +2,7 @@
 // history.svelte.ts). Each edit is granular and addresses tracks by id, per
 // ADR-0007, so it can later be re-targeted to CRDT operations (M8).
 
+import { freeLane, type LaneSpan } from '../audio/take-window';
 import { visibleSpans } from '../audio/visible-spans';
 import { effectType } from '../effects/catalog';
 import type { Edit } from './history.svelte';
@@ -484,6 +485,95 @@ export function resetClipsGain(project: Project, clipIds: readonly string[]): Ed
       for (const clip of clips) if (ids.has(clip.id)) clip.gainDb = 0;
     }
   });
+}
+
+// Copy, cut and paste (ADR-0016 §5). The clipboard itself lives in the
+// session (clipboard.svelte.ts); these build what it holds and the edits.
+
+/** A copied clip: its track, and its start in beats after the earliest copied clip's. */
+export interface CopiedClip {
+  trackId: string;
+  beat: number;
+  clip: Clip;
+}
+
+/** Copies of the clips, in track order and each track's stacking order. */
+export function copyClips(project: Project, clipIds: readonly string[]): CopiedClip[] {
+  const ids = new Set(clipIds);
+  const found = project.tracks.flatMap((t) =>
+    t.clips.filter((c) => ids.has(c.id)).map((c) => ({ trackId: t.id, clip: copy(c) })),
+  );
+  const first = Math.min(...found.map((f) => f.clip.startBeat));
+  return found.map((f) => ({ ...f, beat: f.clip.startBeat - first }));
+}
+
+/** Deletes clips for a cut: `removeClips` with its own label. */
+export function cutClips(project: Project, clipIds: readonly string[]): Edit | null {
+  const edit = removeClips(project, clipIds);
+  const count = clipIds.filter((id) => findClip(project, id)).length;
+  return edit && { ...edit, label: `Cut ${plural(count, 'clip')}` };
+}
+
+/**
+ * Pastes copied clips with the earliest at `beat`. With `ontoTrackId`
+ * null each goes back to its own track; otherwise the first copied track
+ * goes onto that track and the others follow onto the audio tracks below
+ * it, in order. The copies get new ids, go on top of their tracks, each on
+ * the lowest lane with room. Clips with nowhere to go (their track is gone,
+ * or there are too few tracks below) are skipped and counted.
+ */
+export function pasteClips(
+  project: Project,
+  copied: readonly CopiedClip[],
+  beat: number,
+  ontoTrackId: string | null,
+  timing: ClipTiming,
+): { edit: Edit | null; newIds: string[]; skipped: number } {
+  const audio = project.tracks.filter((t) => t.kind === 'audio');
+  const destination = new Map<string, string | undefined>();
+  if (ontoTrackId === null) {
+    for (const { trackId } of copied)
+      destination.set(trackId, audio.find((t) => t.id === trackId)?.id);
+  } else {
+    const from = audio.findIndex((t) => t.id === ontoTrackId);
+    const sources = [...new Set(copied.map((c) => c.trackId))];
+    sources.forEach((source, i) =>
+      destination.set(source, from < 0 ? undefined : audio[from + i]?.id),
+    );
+  }
+  const assets = new Set(project.assets.map((a) => a.id));
+  const lanes = new Map<string, LaneSpan[]>();
+  const lanesOf = (trackId: string) => {
+    if (!lanes.has(trackId)) {
+      const clips = audio.find((t) => t.id === trackId)!.clips;
+      lanes.set(
+        trackId,
+        clips.map((c) => {
+          const start = timing.beatToFrame(c.startBeat);
+          return { lane: c.lane, start, end: start + c.lengthFrames };
+        }),
+      );
+    }
+    return lanes.get(trackId)!;
+  };
+  const placed: { trackId: string; clip: Clip }[] = [];
+  for (const { trackId, beat: after, clip } of copied) {
+    const onto = destination.get(trackId);
+    if (!onto || !assets.has(clip.assetId)) continue;
+    const startBeat = Math.max(0, beat + after);
+    const start = timing.beatToFrame(startBeat);
+    const taken = lanesOf(onto);
+    const lane = freeLane(taken, start, start + clip.lengthFrames);
+    taken.push({ lane, start, end: start + clip.lengthFrames });
+    placed.push({
+      trackId: onto,
+      clip: { ...copy(clip), id: crypto.randomUUID(), startBeat, lane },
+    });
+  }
+  const edit = clipEdit(project, `Paste ${plural(placed.length, 'clip')}`, (lists) => {
+    for (const { trackId, clip } of placed) lists.get(trackId)!.push(clip);
+  });
+  return { edit, newIds: placed.map((p) => p.clip.id), skipped: copied.length - placed.length };
 }
 
 // Take lanes and comping (ADR-0015 §4). A clip's lane is only where it's

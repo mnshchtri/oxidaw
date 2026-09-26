@@ -218,6 +218,14 @@ Each phase ends green and is reported before the next starts.
 - **§4, the gain tooltip:** there is no separate tooltip. While the gain handle is dragged, the name strip of every clip being changed shows the live value, even at 0 dB. The value was going to be shown there anyway, and a floating tooltip would cover the waveform being adjusted.
 - **§4, where the fade handles sit:** a handle starts in its top corner, just inside the trim edge, and then sits at the end of its fade. That way it's grabbed where the fade ends, as in Logic and Ableton. A fade handle never crosses the clip's middle, so the two can't overlap.
 - **§4, visibility:** the handles show only while the pointer is over a clip or the clip is selected, and clips narrower than 40 px have none. Otherwise a row of short clips would be all handles, and a narrow clip's handles would cover its trim edges.
+- **§8, the gain test:** "bit-exact against `gain × sample`" can't hold through the track's volume and pan stage, which isn't bit-exact itself. The engine test compares within float tolerance. The check that gain 1 with no fades changes nothing is covered by the existing `mix_clip` tests, which kept their exact expectations.
+
+## Amendments during E2b (2026-09-26)
+
+- **§5, undo labels:** "Cut clip(s)" and "Paste clip(s)", without the count. That matches the existing "Delete clips" and "Duplicate clips".
+- **§5, the clip menu:** it also has Copy and Cut, with their shortcuts shown, so the clipboard can be found without knowing the keys. "Paste here" is on the menu of empty space in a track row or take lane, as specified.
+- **§5, what's skipped:** a copied clip is also skipped if its asset is no longer in the project. That can't happen today, since assets are never removed, but paste doesn't rely on it.
+- **§5, "Paste here" mapping:** the copied tracks fill consecutive audio tracks from the one clicked. Gaps between the copied tracks aren't kept.
 
 ## Links
 

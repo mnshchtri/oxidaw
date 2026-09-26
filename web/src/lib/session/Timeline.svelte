@@ -44,11 +44,14 @@
     bringTakeToTop,
     clipTiming,
     compLane,
+    copySelection,
+    cutSelection,
     deleteSelection,
     duplicateSelection,
     isAudible,
     loopSelection,
     moveSelectionToNewLane,
+    pasteClipboard,
     removeFadesOfSelection,
     removeUnusedTakesOfSelection,
     renameClipTo,
@@ -58,7 +61,9 @@
   } from './actions';
   import { dragEdit, type ClipDrag, type ClipZone } from './clip-drag';
   import { expandedTracks } from './expanded.svelte';
-  import { selection } from './selection.svelte';
+  import { clipboard } from './clipboard.svelte';
+  import { boxBetween, marqueeSelection, touching, type Box } from './marquee';
+  import { selection, type Selected } from './selection.svelte';
   import { snap } from './snap.svelte';
   import { TRACK_KIND_ICONS } from './track-kind-icons';
 
@@ -108,7 +113,21 @@
   let comp = $state.raw<CompDrag | null>(null);
   /** Set from a drag's release until its click has passed, so the lane doesn't clear the selection. */
   let suppressClick = false;
-  let menu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  let menu = $state<{ x: number; y: number; items: MenuItem[]; label?: string } | null>(null);
+
+  /** A marquee being dragged on a track's own row (ADR-0016 §6). */
+  interface MarqueeDrag {
+    x: number;
+    y: number;
+    /** Shift, Ctrl or Cmd at the press: add to the selection. */
+    additive: boolean;
+    /** The selection before the press, which Escape restores. */
+    before: Selected | null;
+    started: boolean;
+    cancelled: boolean;
+    rect: Box | null;
+  }
+  let marquee = $state.raw<MarqueeDrag | null>(null);
   let renamingId = $state<string | null>(null);
   let timelineEl = $state<HTMLDivElement>();
 
@@ -484,6 +503,93 @@
     if (!suppressClick) selection.current = null;
   }
 
+  // ── Marquee selection (ADR-0016 §6) ─────────────────────────────────
+
+  function onMarqueePress(event: PointerEvent): void {
+    if (event.button !== 0 || (event.target as Element).closest('[data-testid="clip"]')) return;
+    event.preventDefault(); // no text selection while dragging
+    menu = null;
+    marquee = {
+      x: event.clientX,
+      y: event.clientY,
+      additive: event.shiftKey || event.ctrlKey || event.metaKey,
+      before: selection.current,
+      started: false,
+      cancelled: false,
+      rect: null,
+    };
+    addEventListener('pointermove', onMarqueeMove);
+    addEventListener('pointerup', onMarqueeEnd);
+    addEventListener('pointercancel', stopMarquee);
+    addEventListener('keydown', onMarqueeKey, true);
+  }
+
+  function onMarqueeMove(event: PointerEvent): void {
+    if (!marquee || marquee.cancelled) return;
+    const from = { x: marquee.x, y: marquee.y };
+    const to = { x: event.clientX, y: event.clientY };
+    if (!marquee.started && Math.hypot(to.x - from.x, to.y - from.y) < DRAG_THRESHOLD_PX) return;
+    const rect = boxBetween(from, to);
+    const clips = [...(timelineEl?.querySelectorAll<HTMLElement>('[data-testid="clip"]') ?? [])];
+    const hits = touching(
+      clips.map((el) => ({ id: el.dataset.clipId!, box: el.getBoundingClientRect() })),
+      rect,
+    );
+    const before = marquee.before?.kind === 'clips' ? marquee.before.ids : [];
+    selection.selectClips(marqueeSelection(before, hits, marquee.additive));
+    marquee = { ...marquee, started: true, rect };
+  }
+
+  function onMarqueeEnd(): void {
+    const ended = marquee;
+    stopMarquee();
+    if (ended?.started) {
+      // The click that follows the release must not clear the selection.
+      suppressClick = true;
+      setTimeout(() => (suppressClick = false));
+    }
+  }
+
+  /** Escape puts the selection back; the release that follows then does nothing. */
+  function onMarqueeKey(event: KeyboardEvent): void {
+    if (event.key !== 'Escape' || !marquee) return;
+    event.stopPropagation();
+    event.preventDefault();
+    selection.current = marquee.before;
+    marquee = { ...marquee, cancelled: true, started: true, rect: null };
+  }
+
+  function stopMarquee(): void {
+    marquee = null;
+    removeEventListener('pointermove', onMarqueeMove);
+    removeEventListener('pointerup', onMarqueeEnd);
+    removeEventListener('pointercancel', stopMarquee);
+    removeEventListener('keydown', onMarqueeKey, true);
+  }
+
+  $effect(() => stopMarquee); // on unmount
+
+  /** Right-click on empty space in an audio track's row or take lane: "Paste here" (ADR-0016 §5). */
+  function onLaneMenu(event: MouseEvent, track: Track): void {
+    if (track.kind !== 'audio' || (event.target as Element).closest('[data-testid="clip"]')) return;
+    event.preventDefault();
+    const lane = event.currentTarget as HTMLElement;
+    let beat = tempo.frameToBeat(frameAt(lane, event.clientX), project.sampleRate);
+    if (snap.enabled && !event.altKey) beat = tempo.snapBeat(beat);
+    menu = {
+      x: event.clientX,
+      y: event.clientY,
+      label: 'Track',
+      items: [
+        {
+          label: 'Paste here',
+          disabled: recording.active || clipboard.get(project.id).length === 0,
+          run: () => pasteClipboard(beat, track.id),
+        },
+      ],
+    };
+  }
+
   /** Double-clicking empty space on an audio track's row shows or hides its take lanes. */
   function onLaneDoubleClick(event: MouseEvent, track: Track): void {
     if (track.kind !== 'audio' || (event.target as Element).closest('[data-testid="clip"]')) return;
@@ -529,6 +635,8 @@
           disabled: locked,
           run: () => splitSelection(),
         },
+        { label: 'Copy', shortcut: 'Ctrl+C', disabled: locked, run: copySelection },
+        { label: 'Cut', shortcut: 'Ctrl+X', disabled: locked, run: cutSelection },
         { label: 'Duplicate', shortcut: 'Ctrl+D', disabled: locked, run: duplicateSelection },
         { label: 'Loop selection', disabled: locked, run: loopSelection },
         { label: 'Move to new lane', disabled: locked, run: moveSelectionToNewLane },
@@ -676,6 +784,8 @@
         style:--track-color={track.color}
         onclick={onLaneClick}
         ondblclick={(e) => onLaneDoubleClick(e, track)}
+        onpointerdown={onMarqueePress}
+        oncontextmenu={(e) => onLaneMenu(e, track)}
         ondragover={(e) => onDragOver(e, track)}
         ondragleave={() => (dropTarget = null)}
         ondrop={(e) => onDrop(e, track)}
@@ -720,6 +830,7 @@
                 onCompPress(e, track.id, lane, null);
               }
             }}
+            oncontextmenu={(e) => onLaneMenu(e, track)}
             data-testid="take-lane"
             data-lane-track={track.id}
             data-lane={lane}
@@ -773,9 +884,19 @@
       x={menu.x}
       y={menu.y}
       items={menu.items}
-      label="Clip"
+      label={menu.label ?? 'Clip'}
       onclose={() => (menu = null)}
     />
+  {/if}
+  {#if marquee?.rect}
+    <div
+      class="marquee"
+      style:left="{marquee.rect.left}px"
+      style:top="{marquee.rect.top}px"
+      style:width="{marquee.rect.right - marquee.rect.left}px"
+      style:height="{marquee.rect.bottom - marquee.rect.top}px"
+      data-testid="marquee"
+    ></div>
   {/if}
 
   {#if project.tracks.length === 0}
@@ -1009,6 +1130,15 @@
 
   .take-lane.silenced {
     opacity: 0.5;
+  }
+
+  /* In client px, like the pointer it follows. */
+  .marquee {
+    position: fixed;
+    z-index: 10;
+    background: color-mix(in srgb, var(--dw-accent) 15%, transparent);
+    border: 1px solid var(--dw-accent);
+    pointer-events: none;
   }
 
   .comp-range {

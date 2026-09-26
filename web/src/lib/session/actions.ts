@@ -30,6 +30,9 @@ import {
   removeUnusedTakes,
   removeClipFades,
   resetClipsGain,
+  copyClips,
+  cutClips,
+  pasteClips,
 } from '../project/edits';
 import { createEffect, MAX_CHAIN_EFFECTS, type EffectType } from '../effects/catalog';
 import {
@@ -47,6 +50,7 @@ import type { Edit } from '../project/history.svelte';
 import { sessionStore } from '../project/session-store.svelte';
 import { engineStore } from '../audio/engine-store.svelte';
 import { recording } from '../audio/recording.svelte';
+import { clipboard } from './clipboard.svelte';
 import { selection } from './selection.svelte';
 
 // Effects: `trackId` null means the master chain.
@@ -202,6 +206,48 @@ export function deleteSelection(): boolean {
       sessionStore.apply(removeMeterChange(project, selected.bar));
       return true;
   }
+}
+
+// Copy, cut and paste (ADR-0016 §5). Disabled while recording, like the
+// other clip edits.
+
+/** Copies the selected clips to the clipboard. Returns whether there were any. */
+export function copySelection(): boolean {
+  const project = editableProject();
+  if (!project) return false;
+  const copied = copyClips(project, selectedClips(project));
+  if (copied.length === 0) return false;
+  clipboard.set(project.id, copied);
+  return true;
+}
+
+/** Copies the selected clips, then deletes them in one undo step. */
+export function cutSelection(): boolean {
+  const project = editableProject();
+  if (!project || !copySelection()) return false;
+  const cut = applyClipEdit(cutClips(project, selectedClips(project)));
+  if (cut) selection.current = null;
+  return cut;
+}
+
+/**
+ * Pastes the clipboard with its earliest clip at `beat` (the playhead's by
+ * default), onto the copied clips' own tracks or, with `ontoTrackId`, from
+ * that track down. The pasted clips become the selection.
+ */
+export function pasteClipboard(beat?: number, ontoTrackId: string | null = null): boolean {
+  const project = editableProject();
+  if (!project) return false;
+  const copied = clipboard.get(project.id);
+  if (copied.length === 0) return false;
+  const timing = clipTiming(project);
+  const at = beat ?? timing.frameToBeat(engineStore.telemetry.playheadFrames);
+  const result = pasteClips(project, copied, at, ontoTrackId, timing);
+  clipboard.skipped = result.skipped;
+  if (!result.edit) return false;
+  sessionStore.apply(result.edit);
+  selection.selectClips(result.newIds);
+  return true;
 }
 
 // Fades and gain (ADR-0016 §4). The handles drag through clip-drag.ts.
