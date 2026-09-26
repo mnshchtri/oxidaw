@@ -19,7 +19,9 @@ import {
   chainOf,
   moveEffect,
   removeEffect,
+  replaceChain,
   setEffectEnabled,
+  setEffectSettings,
   setEffectParam,
   type EditableTrackField,
   setLoop,
@@ -35,6 +37,7 @@ import {
   pasteClips,
 } from '../project/edits';
 import { createEffect, MAX_CHAIN_EFFECTS, type EffectType } from '../effects/catalog';
+import { chainFromPreset, completePreset, type Preset } from '../effects/presets';
 import {
   createTrack,
   MAX_MAP_ENTRIES,
@@ -84,6 +87,23 @@ export function updateEffectParam(id: string, param: string, value: number): voi
 export function toggleEffect(id: string, enabled: boolean): void {
   const project = sessionStore.project;
   if (project) sessionStore.apply(setEffectEnabled(project, id, enabled));
+}
+
+/** Replaces a chain with `preset`'s effects, as one undo step. */
+export function applyChainPreset(trackId: string | null, preset: Preset): void {
+  const project = sessionStore.project;
+  if (!project) return;
+  sessionStore.apply(
+    replaceChain(project, trackId, chainFromPreset(preset), `Apply preset "${preset.name}"`),
+  );
+}
+
+/** Loads a single-effect preset into an existing slot of the same type. */
+export function applySlotPreset(id: string, preset: Preset): void {
+  const project = sessionStore.project;
+  const [effect] = completePreset(preset).effects;
+  if (!project || !effect) return;
+  sessionStore.apply(setEffectSettings(project, id, effect, `Apply preset "${preset.name}"`));
 }
 
 export function addTrackOfKind(kind: TrackKind): void {

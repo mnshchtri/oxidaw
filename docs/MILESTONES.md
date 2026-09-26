@@ -8,7 +8,7 @@ Status legend: ✅ done · 🔄 in progress · ⬜ not started
 | M1 — Hello audio (WASM sine wave in AudioWorklet, SAB command queue, latency report) | ✅ (Firefox/Safari latency numbers pending) |
 | S — Project hub + DAW sessions ([ADR-0008](adr/0008-project-sessions-local-persistence.md)), phase 1 | 🔄 |
 | M2 — Engine core: transport, tempo, tracks, mixer, metering | ✅ ([ADR-0009](adr/0009-audio-tracks.md), [ADR-0010](adr/0010-tempo-map.md)) |
-| M3 — DSP effects + preset system + effects rack UI | 🔄 phases 3a–3c done ([ADR-0011](adr/0011-effects.md)); 3d next |
+| M3 — DSP effects + preset system + effects rack UI | ✅ phases 3a–3d done ([ADR-0011](adr/0011-effects.md)) |
 | R — Recording from an audio interface, pulled ahead of M3 3b ([ADR-0012](adr/0012-audio-recording.md)) | ✅ R1 (record), R2 (calibration, metronome), R3a (loop, punch) and R3b (loop recording, takes) done |
 | E — Clip editing, pulled ahead of R2 ([ADR-0013](adr/0013-clip-editing.md)) | ✅ E1 (basic editing) and E2 (fades, crossfades, clip gain, clipboard, marquee) done |
 | M4 — Timeline editing, undo/redo, recording | ⬜ (most of it moved to R and E) |
@@ -185,7 +185,7 @@ Delivered in four phases ([ADR-0011](adr/0011-effects.md) §8):
 - [x] **3a — framework + EQ:** `Effect` trait, descriptors, generated `effect-catalog.json`; static effect pool and chains (pre-fader track inserts, master chain); layout v3 (effect and tempo tables, `CMD_EFFECT_PARAM`/`CMD_EFFECT_ENABLED`, ARCHITECTURE §10.8); effect memory arena; schema v4 (`Track.effects`, `Project.masterEffects`); `EffectSync`; rack with generated panels, drag/Move buttons/Alt+↑↓ reorder, bypass, undo; `eq3`, `parametric_eq`; [`docs/dsp/biquad.md`](dsp/biquad.md).
 - [x] **3b — dynamics:** `compressor` (soft knee, peak/RMS detector, makeup, mix), `limiter` (1.5 ms lookahead brickwall, the first effect with arena memory), `gate` (hold, hysteresis, range); the `envelope` primitive; [`docs/dsp/dynamics.md`](dsp/dynamics.md).
 - [x] **3c — time and modulation:** `delay` (tempo sync, glide, ping-pong, cut filters on the echoes), `chorus` (also the flanger), `reverb` (predelay, allpass diffuser, 8-line Householder FDN, damping); the `delay_line`, `lfo` and `fdn` primitives; [`docs/dsp/reverb.md`](dsp/reverb.md).
-- [ ] **3d — distortion + presets:** `distortion` (4× oversampling), preset format, factory and user presets.
+- [x] **3d — distortion + presets:** `distortion` (drive, Soft/Hard/Tube/Fold shapes, tone, output, mix) at 4× through two polyphase IIR half-band stages (the `oversample` primitive); preset format v1 validated in Rust and on the web; factory presets "Vocal Warmth", "Punchy Drums", "Lo-Fi" and "Big Room Reverb"; user presets in IndexedDB (save the chain or one slot, rename, delete); chain presets from the rack's Presets popover, slot presets from each panel, each one undo step; the engine static no longer stored in the wasm file (294 KB → 80 KB); [`docs/dsp/distortion.md`](dsp/distortion.md).
 
 ## R — Recording ([ADR-0012](adr/0012-audio-recording.md))
 

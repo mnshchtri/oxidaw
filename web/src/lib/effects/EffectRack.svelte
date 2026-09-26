@@ -3,7 +3,8 @@
   // order. Each slot has bypass, expand, Move up/down and remove; the
   // expanded slot shows its generated panel. Slots reorder by drag and
   // drop, by the Move buttons, or with Alt+↑/↓ on a slot's name button —
-  // drag and drop alone isn't accessible.
+  // drag and drop alone isn't accessible. Presets: the header's menu for
+  // the chain, each panel's row for its slot.
   import { tick } from 'svelte';
   import type { Project } from '../project/model';
   import {
@@ -16,6 +17,8 @@
   import Icon from '../ui/Icon.svelte';
   import { EFFECT_TYPES, effectType, MAX_CHAIN_EFFECTS } from './catalog';
   import ParamControl from './ParamControl.svelte';
+  import PresetMenu from './PresetMenu.svelte';
+  import SlotPresets from './SlotPresets.svelte';
   import { rack } from './rack.svelte';
 
   let { project }: { project: Project } = $props();
@@ -70,6 +73,7 @@
   <section class="rack" aria-label={`${title} effects`} data-testid="effect-rack">
     <header>
       <h2>Effects — {title}</h2>
+      <PresetMenu {trackId} {chain} />
       <div class="add">
         <button
           type="button"
@@ -194,6 +198,7 @@
           </div>
           {#if expanded[effect.id] && type}
             <div class="panel" data-testid="effect-panel">
+              <SlotPresets instance={effect} {name} />
               {#each type.params as param (param.id)}
                 <ParamControl
                   {param}

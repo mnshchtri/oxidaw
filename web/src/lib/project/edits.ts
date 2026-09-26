@@ -986,3 +986,44 @@ export function setEffectEnabled(project: Project, id: string, enabled: boolean)
     revert: (p) => set(p, before),
   };
 }
+
+/** Replaces a whole chain, e.g. with a preset's, as one undo step. */
+export function replaceChain(
+  project: Project,
+  trackId: string | null,
+  chain: readonly EffectInstance[],
+  label: string,
+): Edit {
+  const before = copy(chainOf(project, trackId));
+  const after = copy(chain) as EffectInstance[];
+  const set = (p: Project, effects: EffectInstance[]) => {
+    chainOf(p, trackId).splice(0, Infinity, ...copy(effects));
+  };
+  return {
+    label,
+    apply: (p) => set(p, after),
+    revert: (p) => set(p, before),
+  };
+}
+
+/** Sets an effect's bypass and all its parameters at once (a slot preset); the id stays. */
+export function setEffectSettings(
+  project: Project,
+  id: string,
+  settings: { enabled: boolean; params: Record<string, number> },
+  label: string,
+): Edit {
+  const { chain, index } = locateEffect(project, id);
+  const before = { enabled: chain[index].enabled, params: copy(chain[index].params) };
+  const after = { enabled: settings.enabled, params: copy(settings.params) };
+  const set = (p: Project, v: typeof before) => {
+    const found = locateEffect(p, id);
+    found.chain[found.index].enabled = v.enabled;
+    found.chain[found.index].params = copy(v.params);
+  };
+  return {
+    label,
+    apply: (p) => set(p, after),
+    revert: (p) => set(p, before),
+  };
+}

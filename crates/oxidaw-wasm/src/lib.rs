@@ -22,6 +22,7 @@
 #![warn(missing_docs)]
 
 use core::cell::UnsafeCell;
+use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use oxidaw_engine::engine::SampleMemory;
@@ -118,11 +119,17 @@ static AUDIO_IN: AudioBuffer = AudioBuffer(UnsafeCell::new([0.0; AUDIO_BUFFER_LE
 static AUDIO_OUT: AudioBuffer = AudioBuffer(UnsafeCell::new([0.0; AUDIO_BUFFER_LEN]));
 
 /// Holds the single `Engine` instance once `oxidaw_init` has run.
-/// `Option` (not a lazily-`Default`-constructed `Engine`) because
+/// Uninitialized (not a lazily-`Default`-constructed `Engine`) because
 /// `Engine::new` needs a real `sample_rate`, which we don't have until
 /// `oxidaw_init` is called — there is deliberately no "engine with a
-/// fake sample rate" state.
-struct EngineCell(UnsafeCell<Option<Engine>>);
+/// fake sample rate" state. [`READY`] says whether it has been written.
+///
+/// `MaybeUninit` rather than `Option`: `Option<Engine>`'s `None` is
+/// encoded in a niche inside `Engine` (a spare enum tag), so the static's
+/// initial value isn't all zeros, and the linker then stores the whole
+/// ~200 KB `Engine` image in the wasm data segment. An uninitialized
+/// static needs no bytes in the file.
+struct EngineCell(UnsafeCell<MaybeUninit<Engine>>);
 
 // SAFETY: `oxidaw_init` is documented (per ADR-0001 step 3) to be called
 // exactly once, synchronously, before the worklet's `process()` (hence
@@ -134,7 +141,7 @@ struct EngineCell(UnsafeCell<Option<Engine>>);
 // by itself.
 unsafe impl Sync for EngineCell {}
 
-static ENGINE: EngineCell = EngineCell(UnsafeCell::new(None));
+static ENGINE: EngineCell = EngineCell(UnsafeCell::new(MaybeUninit::uninit()));
 
 /// Set by `oxidaw_init` on success, checked by `oxidaw_process`. `Acquire`/
 /// `Release` (not `Relaxed`) because this is the one place this crate
@@ -244,7 +251,10 @@ pub unsafe extern "C" fn oxidaw_init(
     // exclusive in practice even though `EngineCell` offers no
     // compile-time proof of that.
     unsafe {
-        *ENGINE.0.get() = Some(Engine::new(sample_rate));
+        // `write` doesn't drop the old contents: a second `oxidaw_init`
+        // (a contract violation) leaks the first engine rather than
+        // dropping uninitialized memory.
+        (*ENGINE.0.get()).write(Engine::new(sample_rate));
     }
 
     // `Release`: publishes both the `ShmView::init` writes above (plain
@@ -314,16 +324,13 @@ pub unsafe extern "C" fn oxidaw_process(ptr_in: *const f32, ptr_out: *mut f32, n
     };
 
     // SAFETY: `READY == true` (checked above with `Acquire`) is exactly
-    // the happens-before-established guarantee that `ENGINE` now holds
-    // `Some(_)` and it is safe to form a unique `&mut Engine` here — no
+    // the happens-before-established guarantee that `ENGINE` has been
+    // written and it is safe to form a unique `&mut Engine` here — no
     // other code ever takes `&mut` through this cell concurrently
     // (single audio thread, one call to `oxidaw_process` completes
     // before the next begins, per ADR-0001's synchronous `process()`
     // model).
-    let engine = unsafe { &mut *ENGINE.0.get() };
-    let Some(engine) = engine.as_mut() else {
-        return; // Unreachable in practice once READY is true, but no unwrap() in the RT path.
-    };
+    let engine = unsafe { (*ENGINE.0.get()).assume_init_mut() };
 
     // SAFETY: `CONTROL_BLOCK` is `SHM_BYTES`-sized and `SHM_ALIGN`-aligned
     // by construction (`#[repr(align(64))]` above), so this always

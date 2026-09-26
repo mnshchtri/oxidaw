@@ -36,6 +36,7 @@ describe('effect catalog', () => {
       ['delay', 6],
       ['chorus', 7],
       ['reverb', 8],
+      ['distortion', 9],
     ]);
     expect(effectType('parametric_eq')!.params[0].options).toContain('Bell');
     expect(memoryLength(effectType('eq3')!, 48_000)).toBe(0);

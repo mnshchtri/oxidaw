@@ -237,5 +237,19 @@ Each phase ends green (fmt, clippy, tests, e2e) and is reported before the next 
 - **Mix is a dry/wet crossfade** for all three (`out = in + mix·(wet − in)`), like the compressor's.
 - **The reverb's arena memory is one 1 s line** holding predelay, diffusers and FDN lines together. `MemorySpec` describes equal lines, and these have eighteen different lengths.
 
+## Amendments during 3d (2026-09-26)
+
+- **Distortion parameters:** drive (0–48 dB), shape (Soft `tanh`, Hard clip, Tube biased `tanh`, Fold `sin`), tone (a lowpass from 500 Hz to 20 kHz, off at the top), output (−24 to +12 dB) and mix. A 10 Hz DC blocker after downsampling removes the Tube shape's offset. `docs/dsp/distortion.md` has the numbers.
+- **Hard clipping aliases at −52 dB**, where the other shapes are below −95 dB. A clip's harmonics fall as `1/n`, and 4× oversampling can't reach the ones past 96 kHz. A band-limited clipper (ADAA) is a follow-up; the test holds it to −45 dB and to 20 dB better than the naive clip.
+- **The oversampler's round trip adds about 4.4 samples of group delay** at 48 kHz (0.09 ms). It isn't reported as latency.
+- **Preset validation includes the name rules** of project and track names: not blank, at most 100 characters. Rust and the web check the same things.
+- **Factory presets are copied into `web/src/lib/effects/presets/`** because the web Docker build only sees `web/`. A Rust test fails if the copies drift; `UPDATE_PRESETS=1` rewrites them, as the catalog does.
+- **Every factory preset writes out all of its parameters**, so changing a default later doesn't change what a preset sounds like.
+- **User presets are a second IndexedDB object store,** `presets`, in the `oxidaw` database, whose version goes to 2 (ADR-0008). The upgrade creates whichever stores are missing, so existing projects are untouched.
+- **Loading a preset into a slot keeps the slot's id** and replaces its enabled state and parameters, as one undo step. The chain's other effects are untouched.
+- **The chain preset control is a popover, not a `role="menu"`,** because it holds text fields (save and rename).
+- **The engine static is `MaybeUninit<Engine>`, not `Option<Engine>`.** `None` was encoded in a niche inside `Engine`, so the linker stored the whole engine image in the wasm file. With the distortion's larger slot that reached 294 KB. Now the file is 80 KB (`docs/dsp/wasm-abi.md`).
+- **The oversampler's coefficients are constants passed in, not stored per instance.** This keeps the distortion (584 bytes) within clippy's `large_enum_variant` margin of the other effects, and so every pool slot small.
+
 ## Links
 [ADR-0001](0001-audio-runtime-wasm-audioworklet.md), [ADR-0002](0002-main-thread-audio-thread-communication.md), [ADR-0007](0007-project-model-undo-crdt-readiness.md), [ADR-0009](0009-audio-tracks.md), [ADR-0010](0010-tempo-map.md), `docs/MILESTONES.md` (M3), `docs/ARCHITECTURE.md` §1, §4, §8, §10, §12.
