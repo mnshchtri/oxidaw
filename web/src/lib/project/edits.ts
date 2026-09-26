@@ -2,6 +2,7 @@
 // history.svelte.ts). Each edit is granular and addresses tracks by id, per
 // ADR-0007, so it can later be re-targeted to CRDT operations (M8).
 
+import { visibleSpans } from '../audio/visible-spans';
 import { effectType } from '../effects/catalog';
 import type { Edit } from './history.svelte';
 import type {
@@ -76,32 +77,33 @@ export function importClip(asset: Asset, trackId: string, clip: Clip): Edit {
   };
 }
 
-/** One recorded take: its new asset and the clip that places it. */
+/** One recorded take: its new asset and the clips that place it, one per loop pass. */
 export interface Take {
   asset: Asset;
   trackId: string;
-  clip: Clip;
+  clips: Clip[];
 }
 
 /**
- * Adds the takes of one recording — a clip and an asset per armed track —
- * in one undo step (ADR-0012 §4). Like an import, undo leaves the files in
+ * Adds the takes of one recording — an asset per armed track, with a clip
+ * per loop pass (ADR-0015 §3) — in one undo step (ADR-0012 §4). Like an import, undo leaves the files in
  * OPFS until the next session open cleans them up.
  */
 export function recordTakes(takes: Take[]): Edit {
   return {
     label: takes.length === 1 ? `Record ${takes[0].asset.name}` : `Record ${takes.length} takes`,
     apply: (p) => {
-      for (const { asset, trackId, clip } of takes) {
+      for (const { asset, trackId, clips } of takes) {
         p.assets.push({ ...asset });
-        trackById(p, trackId).clips.push({ ...clip });
+        trackById(p, trackId).clips.push(...clips.map((c) => ({ ...c })));
       }
     },
     revert: (p) => {
       const assets = new Set(takes.map((t) => t.asset.id));
-      for (const { trackId, clip } of takes) {
+      for (const { trackId, clips } of takes) {
+        const ids = new Set(clips.map((c) => c.id));
         const track = trackById(p, trackId);
-        track.clips = track.clips.filter((c) => c.id !== clip.id);
+        track.clips = track.clips.filter((c) => !ids.has(c.id));
       }
       p.assets = p.assets.filter((a) => !assets.has(a.id));
     },
@@ -182,14 +184,16 @@ function plural(n: number, one: string): string {
 
 /**
  * Moves clips by `deltaBeats` and `trackDelta` audio tracks (0 stays on
- * the same track). Both are clamped so that no clip starts before beat 0
- * or leaves the audio tracks; the clips keep their spacing.
+ * the same track), and `laneDelta` take lanes (ADR-0015 §4). All are
+ * clamped so that no clip starts before beat 0, leaves the audio tracks or
+ * goes below lane 0; the clips keep their spacing.
  */
 export function moveClips(
   project: Project,
   clipIds: readonly string[],
   deltaBeats: number,
   trackDelta: number,
+  laneDelta = 0,
 ): Edit | null {
   const audio = project.tracks.filter((t) => t.kind === 'audio').map((t) => t.id);
   const found = clipIds.flatMap((id) => {
@@ -204,6 +208,7 @@ export function moveClips(
     Math.max(trackDelta, -Math.min(...rows)),
     audio.length - 1 - Math.max(...rows),
   );
+  const lanes = Math.max(laneDelta, -Math.min(...found.map((f) => f.clip.lane)));
   const moved = new Set(found.map((f) => f.clip.id));
   return clipEdit(project, `Move ${plural(found.length, 'clip')}`, (lists) => {
     // Take them all out first, then add them in their current stacking
@@ -218,7 +223,7 @@ export function moveClips(
     }
     for (const [trackId, clip] of taken) {
       const to = audio[audio.indexOf(trackId) + tracks];
-      lists.get(to)!.push({ ...clip, startBeat: clip.startBeat + beats });
+      lists.get(to)!.push({ ...clip, startBeat: clip.startBeat + beats, lane: clip.lane + lanes });
     }
   });
 }
@@ -396,6 +401,120 @@ export function setClipsMuted(
       for (const clip of clips) if (ids.has(clip.id)) clip.muted = muted;
     }
   });
+}
+
+// Take lanes and comping (ADR-0015 §4). A clip's lane is only where it's
+// drawn; what plays is still the stacking order, so comping is E1's split
+// and reorder.
+
+/** Brings the clips to the top of their tracks' stacks, keeping their order. */
+export function bringToTop(project: Project, clipIds: readonly string[]): Edit | null {
+  const ids = new Set(clipIds);
+  return clipEdit(project, 'Bring take to top', (lists) => {
+    for (const [trackId, clips] of lists) {
+      lists.set(trackId, [
+        ...clips.filter((c) => !ids.has(c.id)),
+        ...clips.filter((c) => ids.has(c.id)),
+      ]);
+    }
+  });
+}
+
+/**
+ * Comps `[startBeat, endBeat)` from one lane of a track: each of the
+ * lane's clips there is split at the range's edges, and the pieces inside
+ * go to the top, so they're what plays. An edge closer than
+ * `MIN_CLIP_FRAMES` to a clip's own edge isn't cut.
+ */
+export function compRange(
+  project: Project,
+  trackId: string,
+  lane: number,
+  startBeat: number,
+  endBeat: number,
+  timing: ClipTiming,
+): Edit | null {
+  const from = timing.beatToFrame(startBeat);
+  const to = timing.beatToFrame(endBeat);
+  if (to - from < MIN_CLIP_FRAMES) return null;
+  return clipEdit(project, 'Comp take', (lists) => {
+    const kept: Clip[] = [];
+    const top: Clip[] = [];
+    for (const clip of lists.get(trackId) ?? []) {
+      const start = timing.beatToFrame(clip.startBeat);
+      const end = start + clip.lengthFrames;
+      if (clip.lane !== lane || end <= from || start >= to) {
+        kept.push(clip);
+        continue;
+      }
+      let middle = clip;
+      if (from - start >= MIN_CLIP_FRAMES) {
+        kept.push({ ...clip, lengthFrames: from - start });
+        middle = {
+          ...clip,
+          id: crypto.randomUUID(),
+          startBeat,
+          offsetFrames: clip.offsetFrames + (from - start),
+          lengthFrames: end - from,
+        };
+      }
+      if (end - to >= MIN_CLIP_FRAMES) {
+        const cut = to - timing.beatToFrame(middle.startBeat);
+        kept.push({
+          ...clip,
+          id: crypto.randomUUID(),
+          startBeat: endBeat,
+          offsetFrames: middle.offsetFrames + cut,
+          lengthFrames: middle.lengthFrames - cut,
+        });
+        middle = { ...middle, lengthFrames: cut };
+      }
+      top.push(middle);
+    }
+    lists.set(trackId, [...kept, ...top]);
+  });
+}
+
+/** Moves each track's selected clips to a lane of their own, below its others. */
+export function moveToNewLane(project: Project, clipIds: readonly string[]): Edit | null {
+  const ids = new Set(clipIds);
+  return clipEdit(project, 'Move to new lane', (lists) => {
+    for (const clips of lists.values()) {
+      if (!clips.some((c) => ids.has(c.id))) continue;
+      const lane = Math.max(...clips.map((c) => c.lane)) + 1;
+      for (const clip of clips) if (ids.has(clip.id)) clip.lane = lane;
+    }
+  });
+}
+
+/**
+ * Deletes the clips on these tracks that can't be heard because others
+ * cover them entirely. Muted clips are left alone: muting was a choice.
+ */
+export function removeUnusedTakes(
+  project: Project,
+  trackIds: readonly string[],
+  timing: ClipTiming,
+): Edit | null {
+  let removed = 0;
+  const edit = clipEdit(project, 'Remove unused takes', (lists) => {
+    for (const trackId of trackIds) {
+      const clips = lists.get(trackId);
+      if (!clips) continue;
+      const spans = visibleSpans(
+        clips.map((c) => ({
+          start: timing.beatToFrame(c.startBeat),
+          length: c.lengthFrames,
+          muted: c.muted,
+        })),
+      );
+      const kept = clips.filter((c, i) => c.muted || spans[i].length > 0);
+      removed += clips.length - kept.length;
+      lists.set(trackId, kept);
+    }
+  });
+  if (edit) edit.label = `Remove ${removed} unused ${plural(removed, 'take')}`;
+  return edit;
 }
 
 /** Fields a track edit may change. `id` and `kind` are fixed for a track's lifetime; clips and effects have their own edits. */

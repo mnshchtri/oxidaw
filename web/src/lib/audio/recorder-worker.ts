@@ -57,8 +57,8 @@ function post(response: RecorderResponse): void {
 }
 
 function drain(r: Recording): void {
-  r.reader.drain((timelineFrame, pcm, frames) => {
-    for (const take of r.takes) take.recorder.push(timelineFrame, pcm, frames);
+  r.reader.drain((timelineFrame, pcm, frames, pass) => {
+    for (const take of r.takes) take.recorder.push(timelineFrame, pcm, frames, pass);
   });
   // A record dropped while the ring was full shows up as a gap in the
   // timeline, which marks the dropout; this catches one at a take's edge.
@@ -148,6 +148,7 @@ async function stop(): Promise<TakeResult[]> {
       channels: recorder.channels === 'stereo' ? 2 : 1,
       sizeBytes,
       dropout: recorder.dropout,
+      passes: recorder.passes,
     });
   }
   // A take that never saw the transport play has nothing in it.

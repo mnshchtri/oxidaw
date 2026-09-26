@@ -16,7 +16,7 @@ import { SvelteSet } from 'svelte/reactivity';
 import { importClip, recordTakes, type Take } from '../project/edits';
 import type { Asset, Project, Track, TrackInput } from '../project/model';
 import { sessionStore } from '../project/session-store.svelte';
-import { armedTracks, punchedTracks } from './armed.svelte';
+import { armedTracks, silencedTracks } from './armed.svelte';
 import { ArrangementSync, type ArrangementTarget, type SyncStatus } from './arrangement-sync';
 import { audioInput } from './audio-input.svelte';
 import { allocateCaptureRing, type CaptureRingPlacement } from './capture-ring';
@@ -28,7 +28,7 @@ import { engineStore } from './engine-store.svelte';
 import { metronome } from './metronome.svelte';
 import { opfsAvailable } from './opfs';
 import { SampleBank } from './sample-bank';
-import { takeClip } from './take-window';
+import { freeLane, type TakeClip } from './take-window';
 import { TempoMap } from '../project/tempo';
 import { METER_FLOATS } from './shared-engine';
 import type { MonitorMode, TransportChannel } from './transport';
@@ -38,21 +38,18 @@ export type AssetState =
 
 const MONITOR_MODES: Record<TrackInput, MonitorMode> = { in1: 1, in2: 2, stereo: 3 };
 
-/** A finished take, placed on the timeline: what `addRecordedTakes` turns into a clip. */
+/** A finished take, placed on the timeline: what `addRecordedTakes` turns into clips. */
 export interface RecordedTake {
   assetId: string;
   trackId: string;
   name: string;
   channels: 1 | 2;
   sizeBytes: number;
-  /** Timeline frame of the first sample after latency compensation; may be negative. */
-  startFrame: number;
   /**
-   * A punch take's clip plays only this part of the timeline, `end`
-   * exclusive (ADR-0015 §3); the whole take stays in the file. The caller
-   * makes sure the take overlaps it.
+   * Windows onto the file (`take-window.ts`): one, or one per loop pass
+   * with its name (ADR-0015 §3), in the order they stack, the last on top.
    */
-  window?: { startFrame: number; endFrame: number };
+  clips: (TakeClip & { name?: string })[];
   dropout: boolean;
 }
 
@@ -191,8 +188,29 @@ class SessionAudio {
         const audio = await client.load(project.id, take.assetId, 'wav', project.sampleRate);
         if (this.project !== project) return;
         this.accept(take.assetId, audio);
-        const placed = takeClip(take.startFrame, audio.frames, take.window);
         if (take.dropout) this.dropouts.add(take.assetId);
+        // Each clip goes to the lowest lane with room (ADR-0015 §4),
+        // counting the ones placed before it.
+        const track = project.tracks.find((t) => t.id === take.trackId);
+        const lanes = (track?.clips ?? []).map((c) => {
+          const start = map.beatToFrame(c.startBeat, project.sampleRate);
+          return { lane: c.lane, start, end: start + c.lengthFrames };
+        });
+        const clips = take.clips.map((placed) => {
+          const end = placed.startFrame + placed.lengthFrames;
+          const lane = freeLane(lanes, placed.startFrame, end);
+          lanes.push({ lane, start: placed.startFrame, end });
+          return {
+            id: crypto.randomUUID(),
+            assetId: take.assetId,
+            startBeat: map.frameToBeat(placed.startFrame, project.sampleRate),
+            offsetFrames: placed.offsetFrames,
+            lengthFrames: Math.min(placed.lengthFrames, audio.frames - placed.offsetFrames),
+            ...(placed.name === undefined ? {} : { name: placed.name }),
+            muted: false,
+            lane,
+          };
+        });
         edits.push({
           trackId: take.trackId,
           asset: {
@@ -205,15 +223,7 @@ class SessionAudio {
             channels: audio.channels,
             frames: audio.frames,
           },
-          clip: {
-            id: crypto.randomUUID(),
-            assetId: take.assetId,
-            startBeat: map.frameToBeat(placed.startFrame, project.sampleRate),
-            offsetFrames: placed.offsetFrames,
-            lengthFrames: placed.lengthFrames,
-            muted: false,
-            lane: 0,
-          },
+          clips,
         });
       } catch (error) {
         if (this.project !== project) return;
@@ -329,7 +339,7 @@ class SessionAudio {
       engineStore.telemetry.arrangementGeneration,
       (assetId) => this.bufferIds.get(assetId),
       monitorOf,
-      punchedTracks,
+      silencedTracks,
     );
     if (
       status.tracksWithoutSlot !== this.syncStatus.tracksWithoutSlot ||

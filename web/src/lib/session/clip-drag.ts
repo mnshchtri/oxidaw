@@ -24,6 +24,8 @@ export interface DragPosition {
   dx: number;
   /** The audio-track row under the pointer. */
   row: number;
+  /** Take lanes to move by (ADR-0015 §4); 0 unless the pointer is over a take lane. */
+  laneDelta?: number;
   pxPerFrame: number;
   /** Rounds a beat to the grid; `null` when snapping is off (or bypassed with Alt). */
   snapBeat: ((beat: number) => number) | null;
@@ -45,7 +47,13 @@ export function dragEdit(
   const beat = at.snapBeat ? at.snapBeat(unsnapped) : unsnapped;
   switch (drag.zone) {
     case 'move':
-      return moveClips(project, drag.ids, beat - anchor.startBeat, at.row - drag.fromRow);
+      return moveClips(
+        project,
+        drag.ids,
+        beat - anchor.startBeat,
+        at.row - drag.fromRow,
+        at.laneDelta ?? 0,
+      );
     case 'trim-start':
       return trimClipStart(project, drag.anchorId, beat, timing);
     case 'trim-end':

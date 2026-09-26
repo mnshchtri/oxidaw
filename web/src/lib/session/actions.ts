@@ -24,6 +24,10 @@ import {
   type EditableTrackField,
   setLoop,
   type LoopChange,
+  bringToTop,
+  compRange,
+  moveToNewLane,
+  removeUnusedTakes,
 } from '../project/edits';
 import { createEffect, MAX_CHAIN_EFFECTS, type EffectType } from '../effects/catalog';
 import {
@@ -198,8 +202,61 @@ export function deleteSelection(): boolean {
   }
 }
 
-// The loop region (ADR-0015 §1). Locked while recording: a punch take's
-// window is fixed when it starts, and loop recording is R3b.
+// Take lanes (ADR-0015 §4).
+
+/** Comps `[startBeat, endBeat)` from a lane of a track; the comped pieces are selected. */
+export function compLane(
+  trackId: string,
+  lane: number,
+  startBeat: number,
+  endBeat: number,
+): boolean {
+  const project = editableProject();
+  if (!project) return false;
+  const [from, to] = [Math.min(startBeat, endBeat), Math.max(startBeat, endBeat)];
+  return applyClipEdit(compRange(project, trackId, lane, from, to, clipTiming(project)));
+}
+
+/** Brings a take to the top: the clip and the other pieces of its pass on the same lane. */
+export function bringTakeToTop(clipId: string): boolean {
+  const project = editableProject();
+  if (!project) return false;
+  for (const track of project.tracks) {
+    const clip = track.clips.find((c) => c.id === clipId);
+    if (!clip) continue;
+    const pieces = track.clips.filter((c) => c.lane === clip.lane && c.assetId === clip.assetId);
+    return applyClipEdit(
+      bringToTop(
+        project,
+        pieces.map((c) => c.id),
+      ),
+    );
+  }
+  return false;
+}
+
+export function moveSelectionToNewLane(): boolean {
+  const project = editableProject();
+  return !!project && applyClipEdit(moveToNewLane(project, selectedClips(project)));
+}
+
+/** Removes the covered clips on the tracks that hold the selection. */
+export function removeUnusedTakesOfSelection(): boolean {
+  const project = editableProject();
+  if (!project) return false;
+  const ids = new Set(selectedClips(project));
+  const tracks = project.tracks.filter((t) => t.clips.some((c) => ids.has(c.id)));
+  return applyClipEdit(
+    removeUnusedTakes(
+      project,
+      tracks.map((t) => t.id),
+      clipTiming(project),
+    ),
+  );
+}
+
+// The loop region (ADR-0015 §1). Locked while recording: the recording's
+// region is fixed when it starts.
 
 /** Why the loop region and its switches can't change now, or `null`. */
 export function loopLockedReason(project: Project): string | null {

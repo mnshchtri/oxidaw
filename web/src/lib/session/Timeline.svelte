@@ -11,12 +11,18 @@
   // Clip editing (ADR-0013): a clip drag is previewed by drawing the clips
   // from a copy of the project with the drag's edit applied; the real
   // project, the engine and the history change once, on release.
+  //
+  // Take lanes (ADR-0015 §4): an expanded audio track shows a row per lane
+  // under it. Dragging across a lane comps that range (previewed the same
+  // way), clicking a take there brings it to the top, and dragging a clip
+  // by its name onto another lane moves it there.
   import ContextMenu, { type MenuItem } from '../ui/ContextMenu.svelte';
   import Icon from '../ui/Icon.svelte';
   import { recording } from '../audio/recording.svelte';
   import type { Edit } from '../project/history.svelte';
   import { engineStore } from '../audio/engine-store.svelte';
   import { sessionAudio } from '../audio/session-audio.svelte';
+  import { visibleSpans, type Span } from '../audio/visible-spans';
   import {
     MAX_MAP_ENTRIES,
     TRACK_KINDS,
@@ -25,7 +31,7 @@
     type TrackKind,
   } from '../project/model';
   import { TempoMap } from '../project/tempo';
-  import { splitClips } from '../project/edits';
+  import { compRange, splitClips } from '../project/edits';
   import AddTrackMenu from './AddTrackMenu.svelte';
   import Clip from './Clip.svelte';
   import LoopStrip from './LoopStrip.svelte';
@@ -35,16 +41,21 @@
     addTempoAt,
     addTrackOfKind,
     applyClipEdit,
+    bringTakeToTop,
     clipTiming,
+    compLane,
     deleteSelection,
     duplicateSelection,
     isAudible,
     loopSelection,
+    moveSelectionToNewLane,
+    removeUnusedTakesOfSelection,
     renameClipTo,
     splitSelection,
     toggleMuteSelection,
   } from './actions';
   import { dragEdit, type ClipDrag, type ClipZone } from './clip-drag';
+  import { expandedTracks } from './expanded.svelte';
   import { selection } from './selection.svelte';
   import { snap } from './snap.svelte';
   import { TRACK_KIND_ICONS } from './track-kind-icons';
@@ -68,11 +79,31 @@
     /** Plain click on a clip that was already selected: select just it, unless it turns into a drag. */
     selectOnClick: boolean;
     row: number;
+    /** The anchor's take lane when the drag started, and how far it's moved. */
+    fromLane: number;
+    laneDelta: number;
+    edit: Edit | null;
+  }
+
+  /** A comp range being dragged across a take lane. */
+  interface CompDrag {
+    trackId: string;
+    lane: number;
+    laneEl: HTMLElement;
+    x: number;
+    /** The beat under the press, unsnapped. */
+    beat: number;
+    /** The take pressed, which a click without a drag brings to the top. */
+    clipId: string | null;
+    started: boolean;
+    cancelled: boolean;
+    range: { startBeat: number; endBeat: number } | null;
     edit: Edit | null;
   }
 
   // `.raw`: replaced whole on every move, and it holds an Edit (functions).
   let drag = $state.raw<ActiveDrag | null>(null);
+  let comp = $state.raw<CompDrag | null>(null);
   /** Set from a drag's release until its click has passed, so the lane doesn't clear the selection. */
   let suppressClick = false;
   let menu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
@@ -83,9 +114,10 @@
   const audioTrackIds = $derived(project.tracks.filter((t) => t.kind === 'audio').map((t) => t.id));
   // What the lanes draw: the project, or during a drag, a copy with the drag's edit applied.
   const view = $derived.by(() => {
-    if (!drag?.edit) return project;
+    const edit = drag?.edit ?? comp?.edit;
+    if (!edit) return project;
     const copy = JSON.parse(JSON.stringify(project)) as Project;
-    drag.edit.apply(copy);
+    edit.apply(copy);
     return copy;
   });
   const clipsByTrack = $derived(new Map(view.tracks.map((t) => [t.id, t.clips])));
@@ -98,6 +130,46 @@
       ),
     ),
   );
+  /** The parts of each clip on an expanded track that don't play, in px from its left edge. */
+  const coveredById = $derived(
+    new Map(
+      view.tracks
+        .filter((t) => expandedTracks.has(t.id))
+        .flatMap((track) => {
+          const starts = track.clips.map((c) => startFrames.get(c.id) ?? 0);
+          const spans = visibleSpans(
+            track.clips.map((c, i) => ({
+              start: starts[i],
+              length: c.lengthFrames,
+              muted: c.muted,
+            })),
+          );
+          return track.clips.map(
+            (clip, i) => [clip.id, gaps(spans[i], starts[i], clip.lengthFrames)] as const,
+          );
+        }),
+    ),
+  );
+
+  /** The parts of `[start, start + length)` outside `spans`, in px from `start`. */
+  function gaps(spans: readonly Span[], start: number, length: number) {
+    const parts: { left: number; width: number }[] = [];
+    let at = start;
+    for (const span of [...spans, { start: start + length, end: 0 }]) {
+      if (span.start > at) {
+        parts.push({ left: (at - start) * pxPerFrame, width: (span.start - at) * pxPerFrame });
+      }
+      at = span.end;
+    }
+    return parts;
+  }
+
+  /** An expanded track's lanes: one past the highest in use, so there's always lane 0. */
+  function lanesOf(clips: readonly { lane: number }[]): number[] {
+    const count = Math.max(0, ...clips.map((c) => c.lane)) + 1;
+    return Array.from({ length: count }, (_, i) => i);
+  }
+
   const lastClipEndSec = $derived(
     Math.max(
       0,
@@ -203,6 +275,7 @@
     else if (!wasSelected || zone !== 'move') selection.selectClips([clipId]);
     if (recording.active || !selection.hasClip(clipId)) return;
     const row = audioTrackIds.indexOf(trackId);
+    const anchor = project.tracks.flatMap((t) => t.clips).find((c) => c.id === clipId);
     drag = {
       zone,
       anchorId: clipId,
@@ -214,6 +287,8 @@
       cancelled: false,
       selectOnClick: wasSelected && !additive && zone === 'move',
       row,
+      fromLane: anchor?.lane ?? 0,
+      laneDelta: 0,
       edit: null,
     };
     addEventListener('pointermove', onDragMove);
@@ -234,20 +309,42 @@
     return null;
   }
 
+  /** The take lane that spans `clientY`, or `null` over anything else. */
+  function takeLaneAt(clientY: number): { row: number; lane: number } | null {
+    for (const lane of timelineEl?.querySelectorAll<HTMLElement>('[data-lane-track]') ?? []) {
+      const { top, bottom } = lane.getBoundingClientRect();
+      if (clientY >= top && clientY < bottom) {
+        return {
+          row: audioTrackIds.indexOf(lane.dataset.laneTrack!),
+          lane: Number(lane.dataset.lane),
+        };
+      }
+    }
+    return null;
+  }
+
   function onDragMove(event: PointerEvent): void {
     if (!drag || drag.cancelled) return;
     const dx = event.clientX - drag.x;
     const dy = event.clientY - drag.y;
     if (!drag.started && Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
-    const row = drag.zone === 'move' ? (rowAt(event.clientY) ?? drag.row) : drag.fromRow;
+    let { row, laneDelta } = drag;
+    if (drag.zone === 'move') {
+      // Over a take lane, the clip moves to that lane (of that track);
+      // over a track's own row, it keeps its lane.
+      const overLane = takeLaneAt(event.clientY);
+      const overRow = rowAt(event.clientY);
+      if (overLane) [row, laneDelta] = [overLane.row, overLane.lane - drag.fromLane];
+      else if (overRow !== null) [row, laneDelta] = [overRow, 0];
+    }
     const snapping = snap.enabled && !event.altKey;
     const edit = dragEdit(
       project,
       drag,
-      { dx, row, pxPerFrame, snapBeat: snapping ? (b) => tempo.snapBeat(b) : null },
+      { dx, row, laneDelta, pxPerFrame, snapBeat: snapping ? (b) => tempo.snapBeat(b) : null },
       clipTiming(project),
     );
-    drag = { ...drag, started: true, row, edit };
+    drag = { ...drag, started: true, row, laneDelta, edit };
   }
 
   function onDragEnd(): void {
@@ -286,8 +383,95 @@
 
   $effect(() => stopDragging); // on unmount
 
+  // ── Comping ─────────────────────────────────────────────────────────
+
+  function beatAt(element: HTMLElement, clientX: number): number {
+    return tempo.frameToBeat(frameAt(element, clientX), project.sampleRate);
+  }
+
+  function onCompPress(event: PointerEvent, trackId: string, lane: number, clipId: string | null) {
+    if (event.button !== 0 || recording.active) return;
+    menu = null;
+    const laneEl = (event.currentTarget as HTMLElement).closest<HTMLElement>('.take-lane')!;
+    comp = {
+      trackId,
+      lane,
+      laneEl,
+      x: event.clientX,
+      beat: beatAt(laneEl, event.clientX),
+      clipId,
+      started: false,
+      cancelled: false,
+      range: null,
+      edit: null,
+    };
+    addEventListener('pointermove', onCompMove);
+    addEventListener('pointerup', onCompEnd);
+    addEventListener('pointercancel', stopComping);
+    addEventListener('keydown', onCompKey, true);
+  }
+
+  function onCompMove(event: PointerEvent): void {
+    if (!comp || comp.cancelled) return;
+    if (!comp.started && Math.abs(event.clientX - comp.x) < DRAG_THRESHOLD_PX) return;
+    const snapping = snap.enabled && !event.altKey;
+    const [a, b] = [comp.beat, beatAt(comp.laneEl, event.clientX)].map((beat) =>
+      snapping ? tempo.snapBeat(beat) : beat,
+    );
+    const range = { startBeat: Math.min(a, b), endBeat: Math.max(a, b) };
+    const timing = clipTiming(project);
+    const edit = compRange(
+      project,
+      comp.trackId,
+      comp.lane,
+      range.startBeat,
+      range.endBeat,
+      timing,
+    );
+    comp = { ...comp, started: true, range, edit };
+  }
+
+  function onCompEnd(): void {
+    const ended = comp;
+    stopComping();
+    if (!ended) return;
+    if (ended.started) {
+      if (!ended.cancelled && ended.range) {
+        compLane(ended.trackId, ended.lane, ended.range.startBeat, ended.range.endBeat);
+      }
+      suppressClick = true;
+      setTimeout(() => (suppressClick = false));
+    } else if (ended.clipId) {
+      bringTakeToTop(ended.clipId);
+      selection.selectClips([ended.clipId]);
+    }
+  }
+
+  function onCompKey(event: KeyboardEvent): void {
+    if (event.key !== 'Escape' || !comp) return;
+    event.stopPropagation();
+    event.preventDefault();
+    comp = { ...comp, cancelled: true, started: true, range: null, edit: null };
+  }
+
+  function stopComping(): void {
+    comp = null;
+    removeEventListener('pointermove', onCompMove);
+    removeEventListener('pointerup', onCompEnd);
+    removeEventListener('pointercancel', stopComping);
+    removeEventListener('keydown', onCompKey, true);
+  }
+
+  $effect(() => stopComping); // on unmount
+
   function onLaneClick(): void {
     if (!suppressClick) selection.current = null;
+  }
+
+  /** Double-clicking empty space on an audio track's row shows or hides its take lanes. */
+  function onLaneDoubleClick(event: MouseEvent, track: Track): void {
+    if (track.kind !== 'audio' || (event.target as Element).closest('[data-testid="clip"]')) return;
+    expandedTracks.toggle(track.id);
   }
 
   function onClipSelect(clipId: string, additive: boolean): void {
@@ -333,6 +517,13 @@
         },
         { label: 'Duplicate', shortcut: 'Ctrl+D', disabled: locked, run: duplicateSelection },
         { label: 'Loop selection', disabled: locked, run: loopSelection },
+        { label: 'Move to new lane', disabled: locked, run: moveSelectionToNewLane },
+        {
+          label: 'Remove unused takes',
+          disabled: locked,
+          danger: true,
+          run: removeUnusedTakesOfSelection,
+        },
         {
           label: muted ? 'Unmute' : 'Mute',
           shortcut: 'M',
@@ -460,6 +651,7 @@
         class:drop-target={dropTarget === track.id}
         style:--track-color={track.color}
         onclick={onLaneClick}
+        ondblclick={(e) => onLaneDoubleClick(e, track)}
         ondragover={(e) => onDragOver(e, track)}
         ondragleave={() => (dropTarget = null)}
         ondrop={(e) => onDrop(e, track)}
@@ -475,13 +667,67 @@
             {pxPerFrame}
             selected={selection.hasClip(clip.id)}
             renaming={renamingId === clip.id}
-            onpress={(event, zone) => onClipPress(event, clip.id, track.id, zone)}
+            onpress={(event, zone) => {
+              // Only a take lane's clips comp.
+              if (zone !== 'comp') onClipPress(event, clip.id, track.id, zone);
+            }}
             onselect={(additive) => onClipSelect(clip.id, additive)}
             onmenu={(event) => onClipMenu(event, clip.id)}
             onrename={(name) => onClipRename(clip.id, name)}
           />
         {/each}
       </div>
+      {#if track.kind === 'audio' && expandedTracks.has(track.id)}
+        {@const clips = clipsByTrack.get(track.id) ?? []}
+        {#each lanesOf(clips) as lane (lane)}
+          <div class="take-header" style:--track-color={track.color} data-testid="take-header">
+            Lane {lane + 1}
+          </div>
+          <!-- Dragging comps; the keyboard edits clips on the track's own row. -->
+          <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+          <div
+            class="take-lane"
+            class:silenced={!isAudible(track, project.tracks)}
+            style:--track-color={track.color}
+            onclick={onLaneClick}
+            onpointerdown={(e) => {
+              if (!(e.target as Element).closest('[data-testid="clip"]')) {
+                onCompPress(e, track.id, lane, null);
+              }
+            }}
+            data-testid="take-lane"
+            data-lane-track={track.id}
+            data-lane={lane}
+          >
+            {@render gridLines()}
+            {#each clips.filter((c) => c.lane === lane) as clip (clip.id)}
+              <Clip
+                {clip}
+                asset={assetsById.get(clip.assetId)}
+                startFrame={startFrames.get(clip.id) ?? 0}
+                {pxPerFrame}
+                selected={selection.hasClip(clip.id)}
+                onLane
+                covered={coveredById.get(clip.id)}
+                onpress={(event, zone) =>
+                  zone === 'comp'
+                    ? onCompPress(event, track.id, lane, clip.id)
+                    : onClipPress(event, clip.id, track.id, zone)}
+                onselect={(additive) => onClipSelect(clip.id, additive)}
+                onmenu={(event) => onClipMenu(event, clip.id)}
+                onrename={() => {}}
+              />
+            {/each}
+            {#if comp?.range && comp.trackId === track.id && comp.lane === lane}
+              <div
+                class="comp-range"
+                style:left="{pxAtBeat(comp.range.startBeat)}px"
+                style:width="{pxAtBeat(comp.range.endBeat) - pxAtBeat(comp.range.startBeat)}px"
+              ></div>
+            {/if}
+          </div>
+        {/each}
+      {/if}
     {/each}
 
     {#if project.loop}
@@ -534,6 +780,7 @@
     --ruler-height: 28px;
     --tempo-lane-height: 36px;
     --row-height: 84px;
+    --take-height: 56px;
 
     position: relative;
     overflow: auto;
@@ -544,7 +791,7 @@
     position: relative;
     display: grid;
     grid-template-columns: var(--header-width) var(--lane-width);
-    grid-auto-rows: var(--row-height);
+    grid-auto-rows: auto;
     grid-template-rows: var(--loop-height) var(--ruler-height) var(--tempo-lane-height);
     width: max-content;
   }
@@ -687,6 +934,12 @@
     cursor: grabbing !important;
   }
 
+  .header-cell,
+  .lane {
+    box-sizing: border-box;
+    height: var(--row-height);
+  }
+
   .lane {
     position: relative;
     border-bottom: 1px solid var(--dw-border-soft);
@@ -701,6 +954,45 @@
   .lane.silenced {
     background-color: var(--dw-bg);
     opacity: 0.5;
+  }
+
+  .take-header {
+    position: sticky;
+    left: 0;
+    z-index: 3;
+    box-sizing: border-box;
+    height: var(--take-height);
+    padding: 0 0.6rem 0 1.6rem;
+    border-left: 4px solid color-mix(in srgb, var(--track-color) 50%, transparent);
+    border-right: 1px solid var(--dw-border);
+    border-bottom: 1px solid var(--dw-border-soft);
+    background: var(--dw-panel);
+    font-size: 0.7rem;
+    line-height: var(--take-height);
+    color: var(--dw-text-dim);
+  }
+
+  .take-lane {
+    position: relative;
+    box-sizing: border-box;
+    height: var(--take-height);
+    border-bottom: 1px solid var(--dw-border-soft);
+    background-color: color-mix(in srgb, var(--track-color) 2%, var(--dw-bg));
+    cursor: text;
+  }
+
+  .take-lane.silenced {
+    opacity: 0.5;
+  }
+
+  .comp-range {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    z-index: 1;
+    background: color-mix(in srgb, var(--dw-accent) 22%, transparent);
+    border-inline: 1px solid var(--dw-accent);
+    pointer-events: none;
   }
 
   /* The loop region across the lanes, below the ruler rows. */

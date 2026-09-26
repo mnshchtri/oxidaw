@@ -83,10 +83,12 @@ export class CaptureRingReader {
   /**
    * Hands every pending record to `onRecord` — its timeline frame
    * (`CAPTURE_STOPPED` when the transport was stopped), its interleaved
-   * stereo samples (a view into the ring, valid only during the call) and
-   * its frame count — then frees them. Returns how many there were.
+   * stereo samples (a view into the ring, valid only during the call), its
+   * frame count and its loop pass — then frees them. Returns how many there were.
    */
-  drain(onRecord: (timelineFrame: number, pcm: Float32Array, frames: number) => void): number {
+  drain(
+    onRecord: (timelineFrame: number, pcm: Float32Array, frames: number, pass: number) => void,
+  ): number {
     const write = this.writeIndex;
     let read = this.readIndex;
     const pending = (write - read) >>> 0;
@@ -97,7 +99,8 @@ export class CaptureRingReader {
       // read past the record.
       const frames = Math.min(this.records.getUint32(at + 4, true), CAPTURE_RECORD_FRAMES);
       const start = (at + CAPTURE_RECORD_HEADER_BYTES) / 4;
-      onRecord(timelineFrame, this.pcm.subarray(start, start + frames * 2), frames);
+      const pass = this.records.getUint32(at + 8, true);
+      onRecord(timelineFrame, this.pcm.subarray(start, start + frames * 2), frames, pass);
     }
     Atomics.store(this.index, CAPTURE_FIELD_OFFSET.READ_INDEX / 4, read | 0);
     return pending;

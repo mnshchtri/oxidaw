@@ -9,7 +9,7 @@ Status legend: ✅ done · 🔄 in progress · ⬜ not started
 | S — Project hub + DAW sessions ([ADR-0008](adr/0008-project-sessions-local-persistence.md)), phase 1 | 🔄 |
 | M2 — Engine core: transport, tempo, tracks, mixer, metering | ✅ ([ADR-0009](adr/0009-audio-tracks.md), [ADR-0010](adr/0010-tempo-map.md)) |
 | M3 — DSP effects + preset system + effects rack UI | 🔄 phase 3a done ([ADR-0011](adr/0011-effects.md)); 3b–3d after R |
-| R — Recording from an audio interface, pulled ahead of M3 3b ([ADR-0012](adr/0012-audio-recording.md)) | 🔄 R1 (record), R2 (calibration, metronome) and R3a (loop, punch) done; R3b (loop recording, takes) next |
+| R — Recording from an audio interface, pulled ahead of M3 3b ([ADR-0012](adr/0012-audio-recording.md)) | ✅ R1 (record), R2 (calibration, metronome), R3a (loop, punch) and R3b (loop recording, takes) done |
 | E — Clip editing, pulled ahead of R2 ([ADR-0013](adr/0013-clip-editing.md)) | 🔄 E1 (basic editing) done; E2 (fades, crossfades, clip gain) later |
 | M4 — Timeline editing, undo/redo, recording | ⬜ (most of it moved to R and E) |
 | M5 — Backend: auth, project save/load, uploads, presets | ⬜ |
@@ -194,7 +194,7 @@ Pulled ahead of M3 3b–3d at the user's request (record a guitar through a Focu
 - [x] **R1 — record:** input device picker and permission (voice processing off, unplug handling), engine input path (Firefox rate bridge), input meter, layout v4 capture block and ring (ARCHITECTURE §10.9), `CMD_CAPTURE`/`CMD_TRACK_MONITOR`, recorder Worker writing float WAV takes to OPFS, schema v5 (`Track.input`, `Track.monitor`), arm/input/monitor in the track header, Record (R), Input drawer with the latency estimate and manual offset, takes as one undo step, dropout marking. Firefox and Safari checked by hand only.
 - [x] **R2 — timing:** layout v5 click grid tables (ARCHITECTURE §10.10), `CMD_METRONOME`/`CMD_METRONOME_GAIN`, click on the tempo and meter grid after the master chain, one-bar count-in holding the playhead (`COUNTING_IN`), Click and Count-in toggles and click volume remembered per browser, loopback latency measurement and check per input device and rate, stored round trip replacing the estimate. The real loopback is checked by hand.
 - [x] **R3a — loop and punch** ([ADR-0015](adr/0015-punch-loop-takes.md)): schema v7 (`Project.loop`, `loopEnabled`, `punchEnabled`, `Clip.lane`), layout v6 (loop words in the arrangement header, capture record `pass`; ARCHITECTURE §10.7, §10.9), sample-accurate engine wrap, loop strip above the ruler (draw, move, resize, snap, click toggles Loop), Loop (L) and Punch (P) toggles, "Loop selection", punch recording with a bar of pre-roll, auto-stop a bar after out and the clip cut to `[in, out]`, armed tracks silent inside the region while recording.
-- [ ] **R3b — loop recording and takes:** a clip per pass, take lanes, comping.
+- [x] **R3b — loop recording and takes** ([ADR-0015](adr/0015-punch-loop-takes.md) §3–§4): the recorder Worker reports each loop pass (`TakeResult.passes`), loop recording with a clip per pass ("take n.p", compensated, cut to the region, a short last pass dropped) on the lowest free lane, expandable tracks with a row per take lane (covered parts dimmed), comping by dragging a range, click to bring a take to the top, dragging clips between lanes, "Move to new lane" and "Remove unused takes".
 
 ## E — Clip editing ([ADR-0013](adr/0013-clip-editing.md))
 

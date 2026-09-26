@@ -1,9 +1,9 @@
 import { test, expect, type Page } from '@playwright/test';
 import { createProject } from './helpers';
 
-// Loop and punch (docs/adr/0015, R3a): draw a loop region above the ruler,
-// hear playback wrap inside it, and punch-record a take that's cut to the
-// region and stops by itself. At the default 120 BPM in 4/4 the timeline
+// Loop and punch (docs/adr/0015): draw a loop region above the ruler, hear
+// playback wrap inside it, punch-record a take that's cut to the region and
+// stops by itself, and loop-record takes onto lanes and comp them. At the default 120 BPM in 4/4 the timeline
 // draws a beat as 30 px and a bar as 120 px.
 
 test.use({ permissions: ['microphone'] });
@@ -17,6 +17,16 @@ async function drawLoop(page: Page, from: number, to: number): Promise<void> {
   await page.mouse.move(strip.x + from * BEAT_PX + 2, y);
   await page.mouse.down();
   await page.mouse.move(strip.x + to * BEAT_PX - 2, y, { steps: 5 });
+  await page.mouse.up();
+}
+
+/** Drags across a take lane's clip body from beat `from` to beat `to`, comping that range. */
+async function compRange(page: Page, lane: number, from: number, to: number): Promise<void> {
+  const box = (await page.locator(`[data-testid="take-lane"][data-lane="${lane}"]`).boundingBox())!;
+  const y = box.y + box.height * 0.75; // below the clip's name strip
+  await page.mouse.move(box.x + from * BEAT_PX + 2, y);
+  await page.mouse.down();
+  await page.mouse.move(box.x + to * BEAT_PX + 2, y, { steps: 5 });
   await page.mouse.up();
 }
 
@@ -85,11 +95,8 @@ test('a punch take plays a bar of pre-roll, is cut to the region and stops by it
   const record = page.getByTestId('record-button');
   await expect(record).toBeEnabled();
 
-  // Bar 3 (beats 8..12). Loop on blocks recording until R3b.
+  // Bar 3 (beats 8..12), Loop off.
   await drawLoop(page, 8, 12);
-  await page.keyboard.press('l');
-  await expect(record).toBeDisabled();
-  await page.keyboard.press('l');
   await page.keyboard.press('p');
   await expect(page.getByTestId('punch-toggle')).toHaveAttribute('aria-pressed', 'true');
   await expect(record).toBeEnabled();
@@ -111,4 +118,67 @@ test('a punch take plays a bar of pre-roll, is cut to the region and stops by it
   const box = (await clip.boundingBox())!;
   expect(box.x - lane.x).toBeCloseTo(8 * BEAT_PX, 0);
   expect(box.width - 2).toBeCloseTo(4 * BEAT_PX, 0);
+});
+
+test('loop recording makes a take per pass on its own lane, and comping picks what plays', async ({
+  page,
+}) => {
+  await createProject(page, 'Loop takes');
+  await page.getByTestId('empty-add-audio').click();
+  await page.getByTestId('arm-button').click();
+  const record = page.getByTestId('record-button');
+  await expect(record).toBeEnabled();
+
+  // Bar 1 (2 s), Loop on: record three passes and stop early in the fourth,
+  // which is shorter than a bar and dropped.
+  await drawLoop(page, 0, 4);
+  await page.keyboard.press('l');
+  await expect(record).toBeEnabled();
+  await record.click();
+  await expect(record).toHaveAttribute('data-state', 'recording');
+  await expect(page.getByTestId('loop-toggle')).toBeDisabled();
+  await page.waitForTimeout(6_700);
+  await record.click();
+  await expect(record).toHaveAttribute('data-state', 'idle');
+
+  const clips = page.getByTestId('track-lane').getByTestId('clip');
+  await expect(clips).toHaveCount(3);
+  await expect(page.getByTestId('recording-error')).toHaveCount(0);
+  const names = await clips.evaluateAll((els) => els.map((el) => el.getAttribute('aria-label')));
+  expect(names).toEqual(['Clip take 1.1', 'Clip take 1.2', 'Clip take 1.3']);
+
+  // Expanded: a lane per pass, and only the last pass plays.
+  await page.getByTestId('expand-button').click();
+  await expect(page.getByTestId('take-lane')).toHaveCount(3);
+  const lane = (n: number) =>
+    page.locator(`[data-testid="take-lane"][data-lane="${n}"] [data-testid="clip"]`);
+  await expect(lane(0)).toHaveAttribute('data-playing', 'none');
+  await expect(lane(1)).toHaveAttribute('data-playing', 'none');
+  await expect(lane(2)).toHaveAttribute('data-playing', 'all');
+
+  // Comp beat 2..3 from pass 1: it's split there and its middle plays.
+  await compRange(page, 0, 1, 2);
+  await expect(lane(0)).toHaveCount(3);
+  await expect(lane(0).and(page.locator('[data-playing="all"]'))).toHaveCount(1);
+  await expect(lane(2)).toHaveAttribute('data-playing', 'part');
+
+  // One undo step puts it back.
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(lane(0)).toHaveCount(1);
+  await expect(lane(0)).toHaveAttribute('data-playing', 'none');
+  await expect(lane(2)).toHaveAttribute('data-playing', 'all');
+
+  // Clicking a take brings it to the top.
+  const take2 = (await lane(1).boundingBox())!;
+  await page.mouse.click(take2.x + take2.width / 2, take2.y + take2.height * 0.75);
+  await expect(lane(1)).toHaveAttribute('data-playing', 'all');
+  await expect(lane(2)).toHaveAttribute('data-playing', 'none');
+
+  // Covered takes can go; undo brings them back.
+  await lane(1).click({ button: 'right' });
+  await page.getByRole('menuitem', { name: 'Remove unused takes' }).click();
+  await expect(page.getByTestId('take-lane')).toHaveCount(2); // lanes 0 and 1
+  await expect(clips).toHaveCount(1);
+  await page.keyboard.press('ControlOrMeta+z');
+  await expect(clips).toHaveCount(3);
 });
