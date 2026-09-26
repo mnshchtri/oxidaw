@@ -11,10 +11,14 @@ import {
   addTempoPoint,
   addTrack,
   bringToTop,
+  changeClipsGain,
+  clampClipGain,
   compRange,
   importClip,
   moveToNewLane,
+  removeClipFades,
   removeUnusedTakes,
+  resetClipsGain,
   duplicateClips,
   MIN_CLIP_FRAMES,
   moveClips,
@@ -22,6 +26,7 @@ import {
   recordTakes,
   removeClips,
   renameClip,
+  setClipFade,
   setClipsMuted,
   setLoop,
   splitClips,
@@ -35,6 +40,7 @@ import {
   setTrackField,
 } from './edits';
 import {
+  CLIP_LEVEL_DEFAULTS,
   createProject,
   createTrack,
   DEFAULT_PROJECT_OPTIONS,
@@ -63,6 +69,7 @@ const clip: Clip = {
   lengthFrames: 48000,
   muted: false,
   lane: 0,
+  ...CLIP_LEVEL_DEFAULTS,
 };
 
 function projectWithTracks(n: number) {
@@ -462,6 +469,97 @@ describe('clip edits', () => {
     });
   });
 
+  describe('fades and gain (ADR-0016 §1)', () => {
+    /** The setup clip (96 000 frames) with fades of 10 000 in and 20 000 out. */
+    function faded() {
+      const state = setup();
+      Object.assign(state.project.tracks[0].clips[0], {
+        fadeInFrames: 10_000,
+        fadeOutFrames: 20_000,
+      });
+      return state;
+    }
+    const levels = (project: ReturnType<typeof createProject>) =>
+      project.tracks[0].clips.map((c) => [c.fadeInFrames, c.fadeOutFrames, c.gainDb]);
+
+    it('setClipFade sets one fade, rounded and clamped so both fit', () => {
+      const { project, id } = faded();
+      roundTrip(project, setClipFade(project, id, 'in', 4_800.4), () => {
+        expect(levels(project)).toEqual([[4_800, 20_000, 0]]);
+      });
+      roundTrip(project, setClipFade(project, id, 'in', 1e9), () => {
+        expect(levels(project)).toEqual([[76_000, 20_000, 0]]);
+      });
+      roundTrip(project, setClipFade(project, id, 'out', -5), () => {
+        expect(levels(project)).toEqual([[10_000, 0, 0]]);
+      });
+      expect(setClipFade(project, id, 'in', 10_000)).toBeNull(); // no change
+      expect(setClipFade(project, 'nope', 'in', 1)).toBeNull();
+    });
+
+    it('removeClipFades clears both fades in one step', () => {
+      const { project, id } = faded();
+      roundTrip(project, removeClipFades(project, [id]), () => {
+        expect(levels(project)).toEqual([[0, 0, 0]]);
+      });
+      removeClipFades(project, [id])!.apply(project);
+      expect(removeClipFades(project, [id])).toBeNull();
+    });
+
+    it('changeClipsGain moves each clip by the same dB, clamped per clip', () => {
+      const { project, a, id } = setup();
+      const other: Clip = {
+        ...clip,
+        id: 'c0000000-0000-4000-8000-000000000199',
+        assetId: long.id,
+        gainDb: 10,
+      };
+      project.tracks.find((t) => t.id === a)!.clips.push(other);
+      roundTrip(project, changeClipsGain(project, [id, other.id], 4.004), () => {
+        expect(project.tracks[0].clips.map((c) => c.gainDb)).toEqual([4, 12]);
+      });
+      roundTrip(project, changeClipsGain(project, [id], -100), () => {
+        expect(project.tracks[0].clips[0].gainDb).toBe(-60);
+      });
+      expect(clampClipGain(-1e9)).toBe(-60);
+      expect(clampClipGain(0.126)).toBe(0.13);
+      roundTrip(project, resetClipsGain(project, [other.id]), () => {
+        expect(project.tracks[0].clips.map((c) => c.gainDb)).toEqual([0, 0]);
+      });
+      expect(resetClipsGain(project, [id])).toBeNull(); // already 0 dB
+    });
+
+    it('a trim shortens the fades to fit, the fade-out first', () => {
+      const { project, id, timing } = faded();
+      // Beat 4 → 5 leaves 72 000 frames: both fades still fit.
+      roundTrip(project, trimClipStart(project, id, 5, timing), () => {
+        expect(levels(project)).toEqual([[10_000, 20_000, 0]]);
+      });
+      roundTrip(project, trimClipEnd(project, id, 4.5, timing), () => {
+        // 12 000 frames: the fade-in keeps 10 000, the fade-out gets the rest.
+        expect(levels(project)).toEqual([[10_000, 2_000, 0]]);
+      });
+    });
+
+    it('a split keeps the fade-in on the left piece and the fade-out on the right', () => {
+      const { project, id, timing } = faded();
+      project.tracks[0].clips[0].gainDb = -3;
+      roundTrip(project, splitClips(project, [id], 6, timing)!.edit, () => {
+        expect(levels(project)).toEqual([
+          [10_000, 0, -3],
+          [0, 20_000, -3],
+        ]);
+      });
+      // Cut inside the fade-in: the left piece's fade shrinks to fit it.
+      roundTrip(project, splitClips(project, [id], 4.25, timing)!.edit, () => {
+        expect(levels(project)).toEqual([
+          [6_000, 0, -3],
+          [0, 20_000, -3],
+        ]);
+      });
+    });
+  });
+
   describe('take lanes', () => {
     const ID = (n: number) => `c0000000-0000-4000-8000-0000000001${String(n).padStart(2, '0')}`;
 
@@ -520,6 +618,19 @@ describe('clip edits', () => {
       // A range covering the whole take moves it up uncut.
       roundTrip(project, compRange(project, project.tracks[0].id, 1, 0, 20, timing), () => {
         expect(project.tracks[0].clips.map((c) => c.id)).toEqual([ID(0), ID(2), ID(1)]);
+      });
+    });
+
+    it('compRange keeps only the fades at the take’s own edges', () => {
+      const { project, timing } = passes();
+      Object.assign(project.tracks[0].clips[0], { fadeInFrames: 1_000, fadeOutFrames: 2_000 });
+      roundTrip(project, compRange(project, project.tracks[0].id, 0, 5, 6, timing), () => {
+        const pieces = project.tracks[0].clips.filter((c) => c.lane === 0);
+        expect(pieces.map((c) => [c.startBeat, c.fadeInFrames, c.fadeOutFrames])).toEqual([
+          [4, 1_000, 0],
+          [6, 0, 2_000],
+          [5, 0, 0],
+        ]);
       });
     });
 

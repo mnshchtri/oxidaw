@@ -1,4 +1,4 @@
-//! Versioned project document format (schema v7): the JSON a project is
+//! Versioned project document format (schema v8): the JSON a project is
 //! saved as, in the browser today (IndexedDB) and on the server from M5.
 //!
 //! Per `docs/adr/0008-project-sessions-local-persistence.md`, the *live*
@@ -6,8 +6,8 @@
 //! (`web/src/lib/project/`). This crate owns the *document format*: the
 //! serde types, validation, and migrations, so that native code
 //! (`oxidaw-render` at M6, `oxidaw-server` at M5) reads exactly what the
-//! browser writes. `tests/fixtures/project-v7.json` is the golden document
-//! both sides test against; `project-v1.json` to `project-v6.json` are kept
+//! browser writes. `tests/fixtures/project-v8.json` is the golden document
+//! both sides test against; `project-v1.json` to `project-v7.json` are kept
 //! to test migration.
 //!
 //! ADR-0007's CRDT-readiness rules still apply: every addressable entity
@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// The schema version this crate writes, and the newest it can read.
-pub const SCHEMA_VERSION: u32 = 7;
+pub const SCHEMA_VERSION: u32 = 8;
 
 /// Inclusive tempo range accepted by validation, in beats per minute.
 pub const TEMPO_RANGE_BPM: (f64, f64) = (20.0, 999.0);
@@ -38,6 +38,10 @@ pub const MAX_MAP_ENTRIES: usize = 1024;
 /// Inclusive track volume range, in dB. The bottom of the range is treated
 /// as silence (−∞ dB) by the engine rather than as literally −60 dB.
 pub const VOLUME_RANGE_DB: (f32, f32) = (-60.0, 6.0);
+
+/// Inclusive clip gain range, in dB (ADR-0016 §1). As with track volume,
+/// the bottom of the range means silence.
+pub const CLIP_GAIN_RANGE_DB: (f32, f32) = (-60.0, 12.0);
 
 /// Maximum project/track name length, in characters (not bytes).
 pub const MAX_NAME_CHARS: usize = 100;
@@ -141,6 +145,13 @@ pub struct Clip {
     /// The take lane the clip is drawn in when its track is expanded
     /// (ADR-0015 §4). Display only: the latest clip on top still plays.
     pub lane: u32,
+    /// Frames the clip fades in over from its start (ADR-0016 §1).
+    pub fade_in_frames: u64,
+    /// Frames the clip fades out over before its end;
+    /// `fade_in_frames + fade_out_frames` must not pass `length_frames`.
+    pub fade_out_frames: u64,
+    /// Clip gain in dB, within [`CLIP_GAIN_RANGE_DB`].
+    pub gain_db: f32,
 }
 
 /// A tempo that holds from `beat` until the next point.
@@ -276,6 +287,9 @@ pub fn load(json: &str) -> Result<Project, ProjectError> {
     if version <= 6 {
         value = migrate_v6_to_v7(value)?;
     }
+    if version <= 7 {
+        value = migrate_v7_to_v8(value)?;
+    }
     let mut project: Project = serde_json::from_value(value)?;
     effects::fill_defaults(&mut project.master_effects);
     for track in &mut project.tracks {
@@ -283,6 +297,34 @@ pub fn load(json: &str) -> Result<Project, ProjectError> {
     }
     project.validate()?;
     Ok(project)
+}
+
+/// v8 adds clip fades and gain (ADR-0016): no fades, 0 dB, so every clip
+/// sounds as before.
+fn migrate_v7_to_v8(mut value: serde_json::Value) -> Result<serde_json::Value, ProjectError> {
+    use serde_json::{json, Value};
+    let malformed =
+        || ProjectError::Invalid("v7 document is not an object with tracks holding clips".into());
+
+    let project = value.as_object_mut().ok_or_else(malformed)?;
+    project.insert("schemaVersion".into(), json!(8));
+    let tracks = project
+        .get_mut("tracks")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(malformed)?;
+    for track in tracks {
+        let clips = track
+            .get_mut("clips")
+            .and_then(Value::as_array_mut)
+            .ok_or_else(malformed)?;
+        for clip in clips {
+            let clip = clip.as_object_mut().ok_or_else(malformed)?;
+            clip.insert("fadeInFrames".into(), json!(0));
+            clip.insert("fadeOutFrames".into(), json!(0));
+            clip.insert("gainDb".into(), json!(0));
+        }
+    }
+    Ok(value)
 }
 
 /// v7 adds the loop region (ADR-0015): none drawn, Loop and Punch off, and
@@ -551,6 +593,18 @@ impl Project {
                         clip.id, clip.start_beat
                     ));
                 }
+                let fades = clip.fade_in_frames.checked_add(clip.fade_out_frames);
+                if fades.is_none_or(|fades| fades > clip.length_frames) {
+                    return invalid(format!("clip {} fades are longer than it", clip.id));
+                }
+                let (lo, hi) = CLIP_GAIN_RANGE_DB;
+                // `contains` is false for NaN, so it's rejected too.
+                if !(lo..=hi).contains(&clip.gain_db) {
+                    return invalid(format!(
+                        "clip {} gain {} dB is out of range",
+                        clip.id, clip.gain_db
+                    ));
+                }
             }
         }
         Ok(())
@@ -676,7 +730,8 @@ fn is_hex_color(s: &str) -> bool {
 mod tests {
     use super::*;
 
-    const FIXTURE: &str = include_str!("../tests/fixtures/project-v7.json");
+    const FIXTURE: &str = include_str!("../tests/fixtures/project-v8.json");
+    const FIXTURE_V7: &str = include_str!("../tests/fixtures/project-v7.json");
     const FIXTURE_V6: &str = include_str!("../tests/fixtures/project-v6.json");
     const FIXTURE_V5: &str = include_str!("../tests/fixtures/project-v5.json");
     const FIXTURE_V4: &str = include_str!("../tests/fixtures/project-v4.json");
@@ -708,6 +763,12 @@ mod tests {
         assert!(clips[1].muted);
         assert_eq!(clips[1].lane, 2);
         assert_eq!(
+            (clips[0].fade_in_frames, clips[0].fade_out_frames),
+            (4800, 9600)
+        );
+        assert_eq!(clips[0].gain_db, -3.5);
+        assert_eq!(clips[1].gain_db, 6.0);
+        assert_eq!(
             project.loop_region,
             Some(LoopRegion {
                 start_beat: 8.0,
@@ -731,10 +792,10 @@ mod tests {
 
     #[test]
     fn rejects_newer_schema_version() {
-        let json = FIXTURE.replacen("\"schemaVersion\":7", "\"schemaVersion\":8", 1);
+        let json = FIXTURE.replacen("\"schemaVersion\":8", "\"schemaVersion\":9", 1);
         assert!(matches!(
             load(&json),
-            Err(ProjectError::UnsupportedVersion { found: 8 })
+            Err(ProjectError::UnsupportedVersion { found: 9 })
         ));
     }
 
@@ -827,6 +888,17 @@ mod tests {
     }
 
     #[test]
+    fn migrates_v7_documents_to_unfaded_clips_at_0_db() {
+        let project = load(FIXTURE_V7).expect("v7 fixture migrates");
+        assert_eq!(project.schema_version, SCHEMA_VERSION);
+        assert!(project.tracks[0]
+            .clips
+            .iter()
+            .all(|c| c.fade_in_frames == 0 && c.fade_out_frames == 0 && c.gain_db == 0.0));
+        assert_eq!(project.tracks[0].clips[1].lane, 2, "v7 fields are kept");
+    }
+
+    #[test]
     fn rejects_loop_regions_that_are_not_regions() {
         for (start_beat, end_beat) in [(8.0, 8.0), (8.0, 4.0), (-1.0, 4.0), (0.0, f64::NAN)] {
             let mut project = fixture();
@@ -882,7 +954,7 @@ mod tests {
     fn rejects_out_of_range_values() {
         // An array of plain function pointers: closures that capture nothing
         // coerce to `fn(&mut Project)`, so they can share one array type.
-        let cases: [fn(&mut Project); 33] = [
+        let cases: [fn(&mut Project); 39] = [
             |p| p.tempo_map[0].bpm = 10.0,
             |p| p.tempo_map[1].bpm = f64::NAN,
             |p| p.tempo_map[0].beat = 1.0,
@@ -907,6 +979,15 @@ mod tests {
             |p| p.tracks[0].clips[0].offset_frames = 16_001, // 16_001 + 144_000 > 160_000
             |p| p.tracks[0].clips[0].start_beat = -1.0,
             |p| p.tracks[0].clips[0].start_beat = f64::NAN,
+            |p| p.tracks[0].clips[0].fade_in_frames = 144_001,
+            |p| {
+                p.tracks[0].clips[0].fade_in_frames = 100_000;
+                p.tracks[0].clips[0].fade_out_frames = 44_001;
+            },
+            |p| p.tracks[0].clips[0].fade_out_frames = u64::MAX,
+            |p| p.tracks[0].clips[0].gain_db = 12.5,
+            |p| p.tracks[0].clips[0].gain_db = -61.0,
+            |p| p.tracks[0].clips[0].gain_db = f32::NAN,
             |p| {
                 let clip = p.tracks[0].clips.remove(0);
                 p.tracks[1].clips.push(clip); // an instrument track

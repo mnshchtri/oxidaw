@@ -49,8 +49,10 @@
     isAudible,
     loopSelection,
     moveSelectionToNewLane,
+    removeFadesOfSelection,
     removeUnusedTakesOfSelection,
     renameClipTo,
+    resetGainOfSelection,
     splitSelection,
     toggleMuteSelection,
   } from './actions';
@@ -271,21 +273,23 @@
     menu = null;
     const additive = event.shiftKey || event.ctrlKey || event.metaKey;
     const wasSelected = selection.hasClip(clipId);
+    // A move or gain drag takes the selection along; the others change one clip.
+    const takesSelection = zone === 'move' || zone === 'gain';
     if (additive) selection.toggleClip(clipId);
-    else if (!wasSelected || zone !== 'move') selection.selectClips([clipId]);
+    else if (!wasSelected || !takesSelection) selection.selectClips([clipId]);
     if (recording.active || !selection.hasClip(clipId)) return;
     const row = audioTrackIds.indexOf(trackId);
     const anchor = project.tracks.flatMap((t) => t.clips).find((c) => c.id === clipId);
     drag = {
       zone,
       anchorId: clipId,
-      ids: zone === 'move' ? selection.clipIds : [clipId],
+      ids: takesSelection ? selection.clipIds : [clipId],
       fromRow: row,
       x: event.clientX,
       y: event.clientY,
       started: false,
       cancelled: false,
-      selectOnClick: wasSelected && !additive && zone === 'move',
+      selectOnClick: wasSelected && !additive && takesSelection,
       row,
       fromLane: anchor?.lane ?? 0,
       laneDelta: 0,
@@ -341,10 +345,22 @@
     const edit = dragEdit(
       project,
       drag,
-      { dx, row, laneDelta, pxPerFrame, snapBeat: snapping ? (b) => tempo.snapBeat(b) : null },
+      {
+        dx,
+        dy,
+        fine: event.shiftKey,
+        row,
+        laneDelta,
+        pxPerFrame,
+        snapBeat: snapping ? (b) => tempo.snapBeat(b) : null,
+      },
       clipTiming(project),
     );
     drag = { ...drag, started: true, row, laneDelta, edit };
+  }
+
+  function adjustingGain(clipId: string): boolean {
+    return !!drag?.started && drag.zone === 'gain' && drag.ids.includes(clipId);
   }
 
   function onDragEnd(): void {
@@ -495,10 +511,8 @@
     const canSplitHere =
       !fromKeyboard && splitClips(project, selection.clipIds, beat, clipTiming(project)) !== null;
     const count = selection.clipIds.length;
-    const muted = project.tracks
-      .flatMap((t) => t.clips)
-      .filter((c) => selection.hasClip(c.id))
-      .every((c) => c.muted);
+    const selected = project.tracks.flatMap((t) => t.clips).filter((c) => selection.hasClip(c.id));
+    const muted = selected.every((c) => c.muted);
     const locked = recording.active;
     menu = {
       x,
@@ -523,6 +537,16 @@
           disabled: locked,
           danger: true,
           run: removeUnusedTakesOfSelection,
+        },
+        {
+          label: 'Remove fades',
+          disabled: locked || selected.every((c) => c.fadeInFrames === 0 && c.fadeOutFrames === 0),
+          run: removeFadesOfSelection,
+        },
+        {
+          label: 'Reset gain',
+          disabled: locked || selected.every((c) => c.gainDb === 0),
+          run: resetGainOfSelection,
         },
         {
           label: muted ? 'Unmute' : 'Mute',
@@ -667,6 +691,7 @@
             {pxPerFrame}
             selected={selection.hasClip(clip.id)}
             renaming={renamingId === clip.id}
+            adjustingGain={adjustingGain(clip.id)}
             onpress={(event, zone) => {
               // Only a take lane's clips comp.
               if (zone !== 'comp') onClipPress(event, clip.id, track.id, zone);
@@ -707,6 +732,7 @@
                 startFrame={startFrames.get(clip.id) ?? 0}
                 {pxPerFrame}
                 selected={selection.hasClip(clip.id)}
+                adjustingGain={adjustingGain(clip.id)}
                 onLane
                 covered={coveredById.get(clip.id)}
                 onpress={(event, zone) =>

@@ -1,4 +1,4 @@
-// Shared-memory layout v6 — TypeScript half of the Rust <-> TS ABI contract.
+// Shared-memory layout v7 — TypeScript half of the Rust <-> TS ABI contract.
 //
 // This file is the byte-exact mirror of docs/ARCHITECTURE.md §10
 // ("Shared-memory layout (ADR-0001 / ADR-0002)"): v1 was frozen at M1
@@ -12,7 +12,9 @@
 // 0x29740 and adds two global commands; v6
 // (docs/adr/0015-punch-loop-takes.md) fills two reserved words of each
 // arrangement header with the loop region and one reserved word of each
-// capture record header with the loop pass. Every number below
+// capture record header with the loop pass; v7
+// (docs/adr/0016-fades-crossfades-clip-gain.md) fills the clip record's
+// reserved bytes with gain and fades. Every number below
 // must match that table exactly — see
 // layout.test.ts, which asserts each one individually against the doc so a
 // drift is a loud test failure, not a silent runtime bug shared with the
@@ -30,7 +32,7 @@
 /** `"OXDW"`, little-endian u32. */
 export const OXIDAW_SHM_MAGIC = 0x5744584f;
 
-export const OXIDAW_LAYOUT_VERSION = 6;
+export const OXIDAW_LAYOUT_VERSION = 7;
 
 /** Power-of-two command ring capacity (slots). Required for the `index & (capacity - 1)` mask trick in §10.4. */
 export const OXIDAW_COMMAND_CAPACITY = 1024;
@@ -244,13 +246,16 @@ export const ARRANGEMENT_HEADER_FIELD_OFFSET = {
 /** The engine loops only when `loop_end_frame > loop_start_frame + MIN_LOOP_FRAMES`. */
 export const MIN_LOOP_FRAMES = 128;
 
-/** Field offsets within a 32-byte clip record; +0x14..0x1F reserved, zero. */
+/** Field offsets within a 32-byte clip record; `GAIN` is an f32, the rest u32 (v7: the last three). */
 export const CLIP_FIELD_OFFSET = {
   BUFFER_ID: 0x00,
   TRACK_SLOT: 0x04,
   START_FRAME: 0x08,
   LENGTH_FRAMES: 0x0c,
   SOURCE_OFFSET_FRAMES: 0x10,
+  GAIN: 0x14,
+  FADE_IN_FRAMES: 0x18,
+  FADE_OUT_FRAMES: 0x1c,
 } as const;
 
 /** Byte offset of arrangement table `table & 1`. */

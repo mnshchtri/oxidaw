@@ -81,7 +81,7 @@ describe('§10.2 constants', () => {
   });
 
   it('matches the doc table exactly', () => {
-    expect(OXIDAW_LAYOUT_VERSION).toBe(6);
+    expect(OXIDAW_LAYOUT_VERSION).toBe(7);
     expect(OXIDAW_COMMAND_CAPACITY).toBe(1024);
     expect(OXIDAW_COMMAND_SLOT_SIZE).toBe(16);
     expect(OXIDAW_MAX_CHANNELS).toBe(2);
@@ -239,14 +239,18 @@ describe('v2 regions (ADR-0009)', () => {
     expect(CLIP_ENTRY_SIZE).toBe(32);
   });
 
-  it('clip record fields', () => {
+  it('clip record fields, with v7 gain and fades (ADR-0016 §2)', () => {
     expect(CLIP_FIELD_OFFSET).toEqual({
       BUFFER_ID: 0x00,
       TRACK_SLOT: 0x04,
       START_FRAME: 0x08,
       LENGTH_FRAMES: 0x0c,
       SOURCE_OFFSET_FRAMES: 0x10,
+      GAIN: 0x14,
+      FADE_IN_FRAMES: 0x18,
+      FADE_OUT_FRAMES: 0x1c,
     });
+    expect(CLIP_FIELD_OFFSET.FADE_OUT_FRAMES + 4).toBe(CLIP_ENTRY_SIZE);
   });
 
   it('v6 header words: clip count and the loop region (ADR-0015 §2)', () => {

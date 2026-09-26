@@ -5,16 +5,17 @@
 import { visibleSpans } from '../audio/visible-spans';
 import { effectType } from '../effects/catalog';
 import type { Edit } from './history.svelte';
-import type {
-  Asset,
-  Clip,
-  EffectInstance,
-  LoopRegion,
-  MeterChange,
-  Project,
-  TempoPoint,
-  TimeSignature,
-  Track,
+import {
+  CLIP_GAIN_RANGE_DB,
+  type Asset,
+  type Clip,
+  type EffectInstance,
+  type LoopRegion,
+  type MeterChange,
+  type Project,
+  type TempoPoint,
+  type TimeSignature,
+  type Track,
 } from './model';
 
 function trackById(project: Project, id: string): Track {
@@ -255,12 +256,14 @@ export function trimClipStart(
   const delta = frame - start;
   return clipEdit(project, 'Trim clip', (lists) => {
     const [trackId, c] = takeClip(lists, clipId)!;
-    lists.get(trackId)!.push({
-      ...c,
-      startBeat: newBeat,
-      offsetFrames: c.offsetFrames + delta,
-      lengthFrames: c.lengthFrames - delta,
-    });
+    lists.get(trackId)!.push(
+      fitFades({
+        ...c,
+        startBeat: newBeat,
+        offsetFrames: c.offsetFrames + delta,
+        lengthFrames: c.lengthFrames - delta,
+      }),
+    );
   });
 }
 
@@ -283,7 +286,7 @@ export function trimClipEnd(
   );
   return clipEdit(project, 'Trim clip', (lists) => {
     const [trackId, c] = takeClip(lists, clipId)!;
-    lists.get(trackId)!.push({ ...c, lengthFrames: length });
+    lists.get(trackId)!.push(fitFades({ ...c, lengthFrames: length }));
   });
 }
 
@@ -308,14 +311,16 @@ export function splitClips(
         if (!clipIds.includes(clip.id)) continue;
         const cut = at - timing.beatToFrame(clip.startBeat);
         if (cut < MIN_CLIP_FRAMES || cut > clip.lengthFrames - MIN_CLIP_FRAMES) continue;
-        const right: Clip = {
+        // The fade-in stays with the left part, the fade-out with the right.
+        const right: Clip = fitFades({
           ...clip,
           id: crypto.randomUUID(),
           startBeat: beat,
           offsetFrames: clip.offsetFrames + cut,
           lengthFrames: clip.lengthFrames - cut,
-        };
-        clips[i] = { ...clip, lengthFrames: cut };
+          fadeInFrames: 0,
+        });
+        clips[i] = fitFades({ ...clip, lengthFrames: cut, fadeOutFrames: 0 });
         clips.splice(i + 1, 0, right);
         newIds.push(right.id);
         i += 1;
@@ -403,6 +408,84 @@ export function setClipsMuted(
   });
 }
 
+// Fades and gain (ADR-0016 §1).
+
+/** `clip` with its fades shortened to fit its length, the fade-out first. */
+function fitFades(clip: Clip): Clip {
+  const fadeInFrames = Math.min(clip.fadeInFrames, clip.lengthFrames);
+  const fadeOutFrames = Math.min(clip.fadeOutFrames, clip.lengthFrames - fadeInFrames);
+  return { ...clip, fadeInFrames, fadeOutFrames };
+}
+
+/**
+ * Sets one fade of a clip, in frames, clamped so the two fades fit the
+ * clip. One undo step per handle drag.
+ */
+export function setClipFade(
+  project: Project,
+  clipId: string,
+  edge: 'in' | 'out',
+  frames: number,
+): Edit | null {
+  return clipEdit(project, edge === 'in' ? 'Fade in' : 'Fade out', (lists) => {
+    for (const clips of lists.values()) {
+      const clip = clips.find((c) => c.id === clipId);
+      if (!clip) continue;
+      const other = edge === 'in' ? clip.fadeOutFrames : clip.fadeInFrames;
+      const fade = Math.min(Math.max(0, Math.round(frames)), clip.lengthFrames - other);
+      if (edge === 'in') clip.fadeInFrames = fade;
+      else clip.fadeOutFrames = fade;
+    }
+  });
+}
+
+/** Removes both fades from the clips. */
+export function removeClipFades(project: Project, clipIds: readonly string[]): Edit | null {
+  const ids = new Set(clipIds);
+  return clipEdit(project, 'Remove fades', (lists) => {
+    for (const clips of lists.values()) {
+      for (const clip of clips) {
+        if (ids.has(clip.id)) Object.assign(clip, { fadeInFrames: 0, fadeOutFrames: 0 });
+      }
+    }
+  });
+}
+
+/** `gainDb` clamped to the clip gain range and rounded to 0.01 dB. */
+export function clampClipGain(gainDb: number): number {
+  const [lo, hi] = CLIP_GAIN_RANGE_DB;
+  return Math.round(Math.min(Math.max(gainDb, lo), hi) * 100) / 100;
+}
+
+/**
+ * Changes each clip's gain by `deltaDb` (clamped to the range per clip,
+ * so they keep their differences until one hits an end). One undo step
+ * per gain-handle drag.
+ */
+export function changeClipsGain(
+  project: Project,
+  clipIds: readonly string[],
+  deltaDb: number,
+): Edit | null {
+  const ids = new Set(clipIds);
+  return clipEdit(project, 'Clip gain', (lists) => {
+    for (const clips of lists.values()) {
+      for (const clip of clips)
+        if (ids.has(clip.id)) clip.gainDb = clampClipGain(clip.gainDb + deltaDb);
+    }
+  });
+}
+
+/** Sets the clips' gain back to 0 dB. */
+export function resetClipsGain(project: Project, clipIds: readonly string[]): Edit | null {
+  const ids = new Set(clipIds);
+  return clipEdit(project, 'Reset gain', (lists) => {
+    for (const clips of lists.values()) {
+      for (const clip of clips) if (ids.has(clip.id)) clip.gainDb = 0;
+    }
+  });
+}
+
 // Take lanes and comping (ADR-0015 §4). A clip's lane is only where it's
 // drawn; what plays is still the stacking order, so comping is E1's split
 // and reorder.
@@ -447,29 +530,34 @@ export function compRange(
         kept.push(clip);
         continue;
       }
+      // Cut like a split: each piece keeps only the fades at the clip's own edges.
       let middle = clip;
       if (from - start >= MIN_CLIP_FRAMES) {
-        kept.push({ ...clip, lengthFrames: from - start });
+        kept.push(fitFades({ ...clip, lengthFrames: from - start, fadeOutFrames: 0 }));
         middle = {
           ...clip,
           id: crypto.randomUUID(),
           startBeat,
           offsetFrames: clip.offsetFrames + (from - start),
           lengthFrames: end - from,
+          fadeInFrames: 0,
         };
       }
       if (end - to >= MIN_CLIP_FRAMES) {
         const cut = to - timing.beatToFrame(middle.startBeat);
-        kept.push({
-          ...clip,
-          id: crypto.randomUUID(),
-          startBeat: endBeat,
-          offsetFrames: middle.offsetFrames + cut,
-          lengthFrames: middle.lengthFrames - cut,
-        });
-        middle = { ...middle, lengthFrames: cut };
+        kept.push(
+          fitFades({
+            ...clip,
+            id: crypto.randomUUID(),
+            startBeat: endBeat,
+            offsetFrames: middle.offsetFrames + cut,
+            lengthFrames: middle.lengthFrames - cut,
+            fadeInFrames: 0,
+          }),
+        );
+        middle = { ...middle, lengthFrames: cut, fadeOutFrames: 0 };
       }
-      top.push(middle);
+      top.push(fitFades(middle));
     }
     lists.set(trackId, [...kept, ...top]);
   });

@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 // `?raw` imports the file as a string (Vite), so the test parses the same
 // bytes the Rust tests load.
-import fixtureJson from '../../../../crates/oxidaw-project/tests/fixtures/project-v7.json?raw';
+import fixtureJson from '../../../../crates/oxidaw-project/tests/fixtures/project-v8.json?raw';
+import fixtureV7Json from '../../../../crates/oxidaw-project/tests/fixtures/project-v7.json?raw';
 import fixtureV6Json from '../../../../crates/oxidaw-project/tests/fixtures/project-v6.json?raw';
 import fixtureV5Json from '../../../../crates/oxidaw-project/tests/fixtures/project-v5.json?raw';
 import fixtureV4Json from '../../../../crates/oxidaw-project/tests/fixtures/project-v4.json?raw';
@@ -25,7 +26,7 @@ function fixture(): Project {
   return JSON.parse(fixtureJson) as Project;
 }
 
-describe('schema v7 golden fixture (shared with crates/oxidaw-project)', () => {
+describe('schema v8 golden fixture (shared with crates/oxidaw-project)', () => {
   it('is valid', () => {
     expect(validateProject(fixture())).toBeNull();
   });
@@ -51,6 +52,10 @@ describe('schema v7 golden fixture (shared with crates/oxidaw-project)', () => {
     expect(p.tracks[0].clips[1].name).toBeUndefined();
     expect(p.tracks[0].clips[1].muted).toBe(true);
     expect(p.tracks[0].clips.map((c) => c.lane)).toEqual([0, 2]);
+    expect(p.tracks[0].clips.map((c) => [c.fadeInFrames, c.fadeOutFrames, c.gainDb])).toEqual([
+      [4800, 9600, -3.5],
+      [0, 0, 6],
+    ]);
     expect(p.loop).toEqual({ startBeat: 8, endBeat: 24 });
     expect([p.loopEnabled, p.punchEnabled]).toEqual([true, false]);
     expect(p.tracks[0].effects.map((e) => [e.type, e.enabled])).toEqual([
@@ -121,6 +126,17 @@ describe('migrateProject', () => {
     expect(validateProject(p)).toBeNull();
   });
 
+  it('upgrades the v7 fixture to clips without fades at 0 dB', () => {
+    const p = migrateProject(JSON.parse(fixtureV7Json)) as Project;
+    expect(p.schemaVersion).toBe(SCHEMA_VERSION);
+    expect(p.tracks[0].clips.map((c) => [c.fadeInFrames, c.fadeOutFrames, c.gainDb])).toEqual([
+      [0, 0, 0],
+      [0, 0, 0],
+    ]);
+    expect(p.tracks[0].clips[1].lane).toBe(2);
+    expect(validateProject(p)).toBeNull();
+  });
+
   it('leaves a current document alone, apart from filling in missing effect params', () => {
     const p = fixture();
     expect(migrateProject(p)).toBe(p);
@@ -135,7 +151,16 @@ describe('migrateProject', () => {
 
 describe('validateProject', () => {
   const cases: [string, (p: Project) => void][] = [
-    ['newer schema', (p) => (p.schemaVersion = 8)],
+    ['newer schema', (p) => (p.schemaVersion = 9)],
+    ['fade longer than the clip', (p) => (p.tracks[0].clips[0].fadeInFrames = 144_001)],
+    [
+      'fades overlapping',
+      (p) => Object.assign(p.tracks[0].clips[0], { fadeInFrames: 100_000, fadeOutFrames: 44_001 }),
+    ],
+    ['fractional fade', (p) => (p.tracks[0].clips[0].fadeOutFrames = 0.5)],
+    ['negative fade', (p) => (p.tracks[0].clips[0].fadeInFrames = -1)],
+    ['clip gain too high', (p) => (p.tracks[0].clips[0].gainDb = 12.5)],
+    ['clip gain NaN', (p) => (p.tracks[0].clips[0].gainDb = Number.NaN)],
     ['empty loop region', (p) => (p.loop = { startBeat: 8, endBeat: 8 })],
     ['backwards loop region', (p) => (p.loop = { startBeat: 8, endBeat: 4 })],
     ['loop region before the start', (p) => (p.loop = { startBeat: -1, endBeat: 4 })],

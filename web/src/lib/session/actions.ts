@@ -28,6 +28,8 @@ import {
   compRange,
   moveToNewLane,
   removeUnusedTakes,
+  removeClipFades,
+  resetClipsGain,
 } from '../project/edits';
 import { createEffect, MAX_CHAIN_EFFECTS, type EffectType } from '../effects/catalog';
 import {
@@ -200,6 +202,18 @@ export function deleteSelection(): boolean {
       sessionStore.apply(removeMeterChange(project, selected.bar));
       return true;
   }
+}
+
+// Fades and gain (ADR-0016 §4). The handles drag through clip-drag.ts.
+
+export function removeFadesOfSelection(): boolean {
+  const project = editableProject();
+  return !!project && applyClipEdit(removeClipFades(project, selectedClips(project)));
+}
+
+export function resetGainOfSelection(): boolean {
+  const project = editableProject();
+  return !!project && applyClipEdit(resetClipsGain(project, selectedClips(project)));
 }
 
 // Take lanes (ADR-0015 §4).

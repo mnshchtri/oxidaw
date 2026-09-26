@@ -27,6 +27,6 @@ mod tests {
     #[test]
     fn depends_on_engine_and_project() {
         assert_eq!(oxidaw_engine::crate_name(), "oxidaw-engine");
-        assert_eq!(oxidaw_project::SCHEMA_VERSION, 7);
+        assert_eq!(oxidaw_project::SCHEMA_VERSION, 8);
     }
 }

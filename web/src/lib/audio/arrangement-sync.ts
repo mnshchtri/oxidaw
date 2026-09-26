@@ -10,7 +10,7 @@
 // every publish writes all four. The loop region (ADR-0015 §2) lives in
 // the arrangement header, so it's published the same way.
 
-import { VOLUME_RANGE_DB, type Project, type Track } from '../project/model';
+import { CLIP_GAIN_RANGE_DB, VOLUME_RANGE_DB, type Project, type Track } from '../project/model';
 import { TempoMap, type ClickSegment } from '../project/tempo';
 import { EffectArena, EffectSync } from './effect-sync';
 import {
@@ -21,7 +21,7 @@ import {
   OXIDAW_MAX_TRACKS,
 } from './layout';
 import type { SampleBank } from './sample-bank';
-import { visibleSpans } from './visible-spans';
+import { playbackSpans, type FadedClip } from './visible-spans';
 import type { ClipEntry, LoopFrames, TempoEntry } from './shared-engine';
 import type { MonitorMode, TransportChannel } from './transport';
 
@@ -47,6 +47,16 @@ export interface SyncStatus {
   clipsDropped: number;
   /** Effects beyond the 256-instance pool, or without effect memory; they don't play. */
   effectsDropped: number;
+}
+
+/** The automatic crossfade where clips meet (ADR-0016 §3): 10 ms. */
+export function autoCrossfadeFrames(sampleRate: number): number {
+  return Math.round(0.01 * sampleRate);
+}
+
+/** A clip's linear gain; the bottom of the range means −∞ dB. */
+export function clipGain(gainDb: number): number {
+  return gainDb > CLIP_GAIN_RANGE_DB[0] ? dbToLinear(gainDb) : 0;
 }
 
 /** A track's effective linear gain: volume, with mute and solo folded in (the engine only knows gain). */
@@ -139,12 +149,15 @@ export class ArrangementSync {
       const slot = this.slots.get(track.id);
       if (slot === undefined) continue;
       // The latest clip on top hides what's under it (ADR-0013 §2): each
-      // clip becomes one entry per part of it that plays.
+      // clip becomes one entry per part of it that plays, crossfaded where
+      // parts meet (ADR-0016 §3).
       const starts = track.clips.map((c) => tempo.beatToFrame(c.startBeat, project.sampleRate));
-      const stacked = track.clips.map((c, i) => ({
+      const stacked: FadedClip[] = track.clips.map((c, i) => ({
         start: starts[i],
         length: c.lengthFrames,
         muted: c.muted,
+        fadeIn: c.fadeInFrames,
+        fadeOut: c.fadeOutFrames,
       }));
       // The hole is a silent clip on top of all the others.
       if (region && recordingOn.has(track.id)) {
@@ -152,9 +165,12 @@ export class ArrangementSync {
           start: region.startFrame,
           length: region.endFrame - region.startFrame,
           muted: false,
+          fadeIn: 0,
+          fadeOut: 0,
+          silent: true,
         });
       }
-      const spans = visibleSpans(stacked);
+      const spans = playbackSpans(stacked, autoCrossfadeFrames(project.sampleRate));
       track.clips.forEach((clip, i) => {
         const bufferId = bufferIdOf(clip.assetId);
         if (bufferId === undefined) return; // still loading, or failed
@@ -162,6 +178,7 @@ export class ArrangementSync {
           status.clipsDropped += 1;
           return;
         }
+        const gain = clipGain(clip.gainDb);
         for (const span of spans[i]) {
           clips.push({
             bufferId,
@@ -169,6 +186,9 @@ export class ArrangementSync {
             startFrame: span.start,
             lengthFrames: span.end - span.start,
             sourceOffsetFrames: clip.offsetFrames + (span.start - starts[i]),
+            gain,
+            fadeInFrames: span.fadeIn,
+            fadeOutFrames: span.fadeOut,
           });
         }
       });
@@ -294,7 +314,10 @@ function sameClips(a: ClipEntry[], b: ClipEntry[]): boolean {
         x.trackSlot === b[i].trackSlot &&
         x.startFrame === b[i].startFrame &&
         x.lengthFrames === b[i].lengthFrames &&
-        x.sourceOffsetFrames === b[i].sourceOffsetFrames,
+        x.sourceOffsetFrames === b[i].sourceOffsetFrames &&
+        x.gain === b[i].gain &&
+        x.fadeInFrames === b[i].fadeInFrames &&
+        x.fadeOutFrames === b[i].fadeOutFrames,
     )
   );
 }

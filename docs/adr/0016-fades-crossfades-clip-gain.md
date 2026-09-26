@@ -213,6 +213,12 @@ Each phase ends green and is reported before the next starts.
 - **Unsmoothed gain changes** step once per publish while dragging during playback.
 - **Deviation:** ADR-0013 §6 asked for an amendment to ADR-0013. This is a new ADR, and ADR-0013 §6 now points to it.
 
+## Amendments during E2a (2026-09-26)
+
+- **§4, the gain tooltip:** there is no separate tooltip. While the gain handle is dragged, the name strip of every clip being changed shows the live value, even at 0 dB. The value was going to be shown there anyway, and a floating tooltip would cover the waveform being adjusted.
+- **§4, where the fade handles sit:** a handle starts in its top corner, just inside the trim edge, and then sits at the end of its fade. That way it's grabbed where the fade ends, as in Logic and Ableton. A fade handle never crosses the clip's middle, so the two can't overlap.
+- **§4, visibility:** the handles show only while the pointer is over a clip or the clip is selected, and clips narrower than 40 px have none. Otherwise a row of short clips would be all handles, and a narrow clip's handles would cover its trim edges.
+
 ## Links
 
 - ADR-0010 (beats and frames), ADR-0013 §2, §5 and §6 (visible spans, context menu, E2), ADR-0015 §3 and §4 (punch hole, lanes, comping), ARCHITECTURE §10.7 (clip record).

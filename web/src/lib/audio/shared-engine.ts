@@ -55,6 +55,11 @@ export interface ClipEntry {
   startFrame: number;
   lengthFrames: number;
   sourceOffsetFrames: number;
+  /** Linear (v7, ADR-0016 §2). */
+  gain: number;
+  /** Measured from the record's own edges. */
+  fadeInFrames: number;
+  fadeOutFrames: number;
 }
 
 /** A loop region in timeline frames, `endFrame` exclusive. */
@@ -130,6 +135,9 @@ export class SharedEngineView {
       this.u32[word + CLIP_FIELD_OFFSET.START_FRAME / 4] = clip.startFrame;
       this.u32[word + CLIP_FIELD_OFFSET.LENGTH_FRAMES / 4] = clip.lengthFrames;
       this.u32[word + CLIP_FIELD_OFFSET.SOURCE_OFFSET_FRAMES / 4] = clip.sourceOffsetFrames;
+      this.f32[word + CLIP_FIELD_OFFSET.GAIN / 4] = clip.gain;
+      this.u32[word + CLIP_FIELD_OFFSET.FADE_IN_FRAMES / 4] = clip.fadeInFrames;
+      this.u32[word + CLIP_FIELD_OFFSET.FADE_OUT_FRAMES / 4] = clip.fadeOutFrames;
     });
     this.u32[base / 4] = clips.length;
   }
