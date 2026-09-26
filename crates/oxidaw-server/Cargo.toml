@@ -8,10 +8,36 @@ publish.workspace = true
 [dependencies]
 oxidaw-project = { path = "../oxidaw-project" }
 oxidaw-render = { path = "../oxidaw-render" }
-axum = "0.8"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal"] }
+axum = { version = "0.8", features = ["macros"] }
+# Cookies for the refresh token (ADR-0017 §2).
+axum-extra = { version = "0.12.6", features = ["cookie"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "io-std", "io-util"] }
+tower-http = { version = "0.7.1", features = ["trace", "request-id", "timeout", "limit", "catch-panic", "set-header", "fs", "util"] }
+# Per-IP rate limits on the credential endpoints.
+tower_governor = "0.8.0"
 tracing.workspace = true
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
+time = { version = "0.3.55", features = ["serde"] }
+# Runtime-checked queries, each covered by a database test (ADR-0017
+# option 5). Native roots rather than the bundled webpki list: the
+# runtime image has the system CA store, and operators can extend it.
+sqlx = { version = "0.9.0", default-features = false, features = ["runtime-tokio", "tls-rustls-ring-native-roots", "postgres", "uuid", "time", "migrate", "macros", "json"] }
+utoipa = { version = "6.0.0", features = ["axum_extras", "uuid", "time"] }
+# Passwords: Argon2id with its defaults, which are OWASP's parameters.
+argon2 = "0.6.0"
+# Tokens. jsonwebtoken without a crypto backend: its `rust_crypto` backend
+# links the `rsa` crate (RUSTSEC-2023-0071) for algorithms we never use, so
+# `auth::jwt` installs a provider that only knows HS256, built on `hmac`.
+jsonwebtoken = { version = "11.1.0", default-features = false }
+hmac = "0.13"
+sha2 = "0.11.0"
+base64 = "0.23.1"
+getrandom = "0.4"
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"

@@ -1,7 +1,7 @@
 # ADR-0006: Backend — Axum + Tokio, sqlx + PostgreSQL, S3-compatible storage, JWT auth
 
 ## Status
-Accepted
+Accepted. M5's details are in [ADR-0017](0017-accounts-and-sync.md), which confirms OIDC stays deferred and replaces compile-time `sqlx` macros with runtime queries covered by database tests.
 
 ## Context
 

@@ -8,6 +8,31 @@ import { defineConfig, devices } from '@playwright/test';
 // rather than on audible sound (headless has no real output device).
 // Recording (ADR-0012) uses Chrome's fake input device, a periodic beep,
 // with the permission prompt auto-accepted.
+// Account specs (ADR-0017 §7) need a real oxidaw-server and Postgres, so
+// they only run when OXIDAW_E2E_API is set (the CI e2e job sets it). The
+// server is the debug build (`cargo build -p oxidaw-server`) on a port of
+// its own, and preview proxies `/api` to it.
+const E2E_API = Boolean(process.env.OXIDAW_E2E_API);
+const API_ADDRESS = '127.0.0.1:18080';
+
+const preview = {
+  command: 'npm run preview -- --port 4173',
+  url: 'http://localhost:4173',
+  reuseExistingServer: !process.env.CI,
+  env: E2E_API ? { OXIDAW_API_URL: `http://${API_ADDRESS}` } : undefined,
+};
+
+const apiServer = {
+  command: '../target/debug/oxidaw-server',
+  url: `http://${API_ADDRESS}/healthz`,
+  reuseExistingServer: !process.env.CI,
+  env: {
+    DATABASE_URL: process.env.DATABASE_URL ?? 'postgres://oxidaw:oxidaw@localhost:5432/oxidaw',
+    OXIDAW_JWT_SECRET: 'e2e secret, only for the Playwright run, 32+ bytes',
+    OXIDAW_LISTEN: API_ADDRESS,
+  },
+};
+
 export default defineConfig({
   testDir: './e2e',
   fullyParallel: true,
@@ -15,11 +40,7 @@ export default defineConfig({
   use: {
     baseURL: 'http://localhost:4173',
   },
-  webServer: {
-    command: 'npm run preview -- --port 4173',
-    url: 'http://localhost:4173',
-    reuseExistingServer: !process.env.CI,
-  },
+  webServer: E2E_API ? [apiServer, preview] : [preview],
   projects: [
     {
       name: 'chromium',

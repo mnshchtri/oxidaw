@@ -11,8 +11,8 @@ Status legend: ✅ done · 🔄 in progress · ⬜ not started
 | M3 — DSP effects + preset system + effects rack UI | ✅ phases 3a–3d done ([ADR-0011](adr/0011-effects.md)) |
 | R — Recording from an audio interface, pulled ahead of M3 3b ([ADR-0012](adr/0012-audio-recording.md)) | ✅ R1 (record), R2 (calibration, metronome), R3a (loop, punch) and R3b (loop recording, takes) done |
 | E — Clip editing, pulled ahead of R2 ([ADR-0013](adr/0013-clip-editing.md)) | ✅ E1 (basic editing) and E2 (fades, crossfades, clip gain, clipboard, marquee) done |
-| M4 — Timeline editing, undo/redo, recording | ⬜ (most of it moved to R and E) |
-| M5 — Backend: auth, project save/load, uploads, presets | ⬜ |
+| M4 — Timeline editing, undo/redo, recording | ✅ (all of it delivered in R and E) |
+| M5 — Backend: auth, project save/load, uploads, presets | 🔄 ([ADR-0017](adr/0017-accounts-and-sync.md)); 5a done, 5b next |
 | M6 — Offline export + WASM/native parity test | ⬜ |
 | M7 — MIDI, synth, drum machine, piano roll, automation | ⬜ |
 | M8 (stretch) — Real-time collaboration via CRDT | ⬜ |
@@ -219,6 +219,13 @@ Pulled ahead of R2 at the user's request: recorded takes need to be moved, trimm
 - Auth: local email/password → JWT (OIDC federation explicitly deferred, see ADR-0006).
 - Projects CRUD, autosave/versioning, presigned-upload flow, presets CRUD.
 - OpenAPI via `utoipa`, structured logging via `tracing`, COOP/COEP/CORP headers on the frontend-serving path.
+
+Accounts are optional and the browser stays the working copy; an account project syncs with a revision check ([ADR-0017](adr/0017-accounts-and-sync.md)). Delivered in four phases (§8):
+
+- [x] **5a — server and accounts:** config, migrations, hardening, problem details, `/meta`, register/login/refresh/logout/me with rotating refresh tokens, `reset-password`, OpenAPI, serving `web/dist`, the web API client and account UI.
+- [ ] **5b — projects:** projects and versions, revision checks, the sync loop and conflict dialog, hub integration.
+- [ ] **5c — audio:** presigned upload and download, format sniffing, quota, cleanup, asset sync.
+- [ ] **5d — presets and deploy:** presets in the account; compose, Dockerfile and Helm wired to the real config.
 
 ## M6 — Offline export + parity test
 
