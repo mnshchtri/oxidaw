@@ -1,7 +1,7 @@
 # ADR-0013: Clip editing — non-destructive edits, latest clip on top, one undo step per gesture, schema v6
 
 ## Status
-Proposed (2026-09-26). Pulls M4's clip-editing bullets (`docs/MILESTONES.md`) ahead of R2 and M3 phases 3b–3d at the user's request: recorded takes need to be moved, trimmed and split like in any DAW.
+Accepted (2026-09-26). Pulls M4's clip-editing bullets (`docs/MILESTONES.md`) ahead of R2 and M3 phases 3b–3d at the user's request: recorded takes need to be moved, trimmed and split like in any DAW.
 
 ## Context
 
