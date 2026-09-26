@@ -1,7 +1,7 @@
 # ADR-0014: Recording timing — engine metronome from a published click grid, count-in without moving the playhead, loopback calibration through the capture ring
 
 ## Status
-Proposed (2026-09-26). Details phase R2 of [ADR-0012](0012-audio-recording.md) §7, which gives it one line ("loopback latency calibration tool; metronome with a 1-bar count-in"). R2 changes the engine, so it needs a layout bump and its own decision before code. Builds on ADR-0010 (tempo map), ADR-0011 (double-buffered tables) and ADR-0012 (capture ring, compensation).
+Accepted (2026-09-26). Details phase R2 of [ADR-0012](0012-audio-recording.md) §7, which gives it one line ("loopback latency calibration tool; metronome with a 1-bar count-in"). R2 changes the engine, so it needs a layout bump and its own decision before code. Builds on ADR-0010 (tempo map), ADR-0011 (double-buffered tables) and ADR-0012 (capture ring, compensation).
 
 ## Context
 
