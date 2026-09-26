@@ -450,6 +450,220 @@
         }
       ],
       "typeId": 5
+    },
+    {
+      "id": "delay",
+      "memory": {
+        "lines": 2,
+        "seconds": 2.01
+      },
+      "name": "Delay",
+      "params": [
+        {
+          "default": 375.0,
+          "id": "time",
+          "max": 2000.0,
+          "min": 1.0,
+          "name": "Time",
+          "scale": "log",
+          "unit": "ms"
+        },
+        {
+          "default": 0.0,
+          "id": "sync",
+          "max": 12.0,
+          "min": 0.0,
+          "name": "Sync",
+          "options": [
+            "Off",
+            "1/32",
+            "1/16T",
+            "1/16",
+            "1/16.",
+            "1/8T",
+            "1/8",
+            "1/8.",
+            "1/4T",
+            "1/4",
+            "1/4.",
+            "1/2",
+            "1/1"
+          ],
+          "scale": "choice",
+          "unit": "none"
+        },
+        {
+          "default": 35.0,
+          "id": "feedback",
+          "max": 95.0,
+          "min": 0.0,
+          "name": "Feedback",
+          "scale": "linear",
+          "unit": "%"
+        },
+        {
+          "default": 0.0,
+          "id": "mode",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "Mode",
+          "options": [
+            "Stereo",
+            "Ping-pong"
+          ],
+          "scale": "choice",
+          "unit": "none"
+        },
+        {
+          "default": 20.0,
+          "id": "low_cut",
+          "max": 2000.0,
+          "min": 20.0,
+          "name": "Low cut",
+          "scale": "log",
+          "unit": "Hz"
+        },
+        {
+          "default": 8000.0,
+          "id": "high_cut",
+          "max": 20000.0,
+          "min": 1000.0,
+          "name": "High cut",
+          "scale": "log",
+          "unit": "Hz"
+        },
+        {
+          "default": 30.0,
+          "id": "mix",
+          "max": 100.0,
+          "min": 0.0,
+          "name": "Mix",
+          "scale": "linear",
+          "unit": "%"
+        }
+      ],
+      "typeId": 6
+    },
+    {
+      "id": "chorus",
+      "memory": {
+        "lines": 2,
+        "seconds": 0.045
+      },
+      "name": "Chorus / Flanger",
+      "params": [
+        {
+          "default": 0.8,
+          "id": "rate",
+          "max": 10.0,
+          "min": 0.05,
+          "name": "Rate",
+          "scale": "log",
+          "unit": "Hz"
+        },
+        {
+          "default": 2.0,
+          "id": "depth",
+          "max": 10.0,
+          "min": 0.0,
+          "name": "Depth",
+          "scale": "linear",
+          "unit": "ms"
+        },
+        {
+          "default": 7.0,
+          "id": "delay",
+          "max": 30.0,
+          "min": 0.5,
+          "name": "Delay",
+          "scale": "log",
+          "unit": "ms"
+        },
+        {
+          "default": 0.0,
+          "id": "feedback",
+          "max": 95.0,
+          "min": -95.0,
+          "name": "Feedback",
+          "scale": "linear",
+          "unit": "%"
+        },
+        {
+          "default": 50.0,
+          "id": "spread",
+          "max": 100.0,
+          "min": 0.0,
+          "name": "Spread",
+          "scale": "linear",
+          "unit": "%"
+        },
+        {
+          "default": 50.0,
+          "id": "mix",
+          "max": 100.0,
+          "min": 0.0,
+          "name": "Mix",
+          "scale": "linear",
+          "unit": "%"
+        }
+      ],
+      "typeId": 7
+    },
+    {
+      "id": "reverb",
+      "memory": {
+        "lines": 1,
+        "seconds": 1.0
+      },
+      "name": "Reverb",
+      "params": [
+        {
+          "default": 10.0,
+          "id": "predelay",
+          "max": 200.0,
+          "min": 0.0,
+          "name": "Predelay",
+          "scale": "linear",
+          "unit": "ms"
+        },
+        {
+          "default": 2000.0,
+          "id": "decay",
+          "max": 20000.0,
+          "min": 200.0,
+          "name": "Decay",
+          "scale": "log",
+          "unit": "ms"
+        },
+        {
+          "default": 6000.0,
+          "id": "damping",
+          "max": 20000.0,
+          "min": 1000.0,
+          "name": "Damping",
+          "scale": "log",
+          "unit": "Hz"
+        },
+        {
+          "default": 100.0,
+          "id": "width",
+          "max": 100.0,
+          "min": 0.0,
+          "name": "Width",
+          "scale": "linear",
+          "unit": "%"
+        },
+        {
+          "default": 25.0,
+          "id": "mix",
+          "max": 100.0,
+          "min": 0.0,
+          "name": "Mix",
+          "scale": "linear",
+          "unit": "%"
+        }
+      ],
+      "typeId": 8
     }
   ],
   "format": 1

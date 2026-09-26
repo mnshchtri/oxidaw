@@ -227,5 +227,15 @@ Each phase ends green (fmt, clippy, tests, e2e) and is reported before the next 
 - **The compressor's RMS window is fixed at 10 ms.** The detector is a choice parameter (Peak/RMS); the averaging time isn't exposed.
 - **The rack shows sub-10 ms times with decimals** (`0.50 ms`, `2.5 ms`): the gate's attack goes down to 0.05 ms, which `toFixed(0)` showed as `0 ms`.
 
+## Amendments during 3c (2026-09-26)
+
+- **Synced delay times are clamped to the 2 s line.** A whole note at a slow tempo can be longer (8 s at 30 BPM); allocating for that would quadruple every delay's memory for an edge case.
+- **Delay time changes glide over about 50 ms** (a one-pole on the read position) rather than the usual 5 ms parameter smoothing: 5 ms of sweep across hundreds of milliseconds of delay is a chirp.
+- **Extreme settings switch filters off:** the delay's low cut at 20 Hz, its high cut at 20 kHz and the reverb's damping at 20 kHz. So "fully open" is exactly transparent, and the exact-sample tests hold.
+- **The reverb's damping is a cutoff frequency in Hz**, not a percentage, so it means the same at every sample rate.
+- **The chorus sweeps up from its delay** (`delay … delay + depth`), not around it, so a short flanger delay can't reach below zero.
+- **Mix is a dry/wet crossfade** for all three (`out = in + mix·(wet − in)`), like the compressor's.
+- **The reverb's arena memory is one 1 s line** holding predelay, diffusers and FDN lines together. `MemorySpec` describes equal lines, and these have eighteen different lengths.
+
 ## Links
 [ADR-0001](0001-audio-runtime-wasm-audioworklet.md), [ADR-0002](0002-main-thread-audio-thread-communication.md), [ADR-0007](0007-project-model-undo-crdt-readiness.md), [ADR-0009](0009-audio-tracks.md), [ADR-0010](0010-tempo-map.md), `docs/MILESTONES.md` (M3), `docs/ARCHITECTURE.md` §1, §4, §8, §10, §12.

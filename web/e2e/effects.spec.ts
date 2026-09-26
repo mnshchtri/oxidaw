@@ -104,6 +104,37 @@ test('a master limiter holds the tone at its ceiling', async ({ page }) => {
   await page.getByTestId('session-play-button').click();
 });
 
+test('a master reverb keeps sounding after the clip ends', async ({ page }) => {
+  await createProject(page, 'Master reverb');
+  await page.getByTestId('empty-add-audio').click();
+  // Half a second of the tone.
+  const pcm = Float32Array.from(
+    { length: RATE / 2 },
+    (_, i) => 0.5 * Math.sin((2 * Math.PI * 440 * i) / RATE),
+  );
+  await page.getByTestId('import-audio-input').setInputFiles({
+    name: 'short.wav',
+    mimeType: 'audio/wav',
+    buffer: Buffer.from(encodeWav(pcm, 1, RATE)),
+  });
+  await expect(page.getByTestId('clip')).toHaveAttribute('data-asset-status', 'ready');
+
+  await page.getByTestId('master-fx-button').click();
+  const rack = page.getByTestId('effect-rack');
+  await rack.getByTestId('add-effect-button').click();
+  await rack.getByTestId('add-effect-reverb').click();
+  await rack.getByTestId('effect-expand-button').click();
+  await typeValue(page, 'decay', '10000');
+  await typeValue(page, 'mix', '100');
+
+  // Three seconds in, the meter alone would have fallen to silence (it
+  // drops 20 dB/s from about −6 dB); a 10 s tail is still well above that.
+  await page.getByTestId('session-play-button').click();
+  await expect(page.getByTestId('session-timecode')).toContainText('0:03', { timeout: 10_000 });
+  await expectMasterLevel(page, (db) => db > -50);
+  await page.getByTestId('session-play-button').click();
+});
+
 test('a track chain reorders by button and keyboard, and survives a reload', async ({ page }) => {
   await createProject(page, 'Track chain');
   await page.getByTestId('empty-add-audio').click();

@@ -6,20 +6,26 @@
 //! `UPDATE_CATALOG=1 cargo test -p oxidaw-dsp --test catalog` to
 //! regenerate `crates/oxidaw-project/effect-catalog.json`.
 
+pub mod chorus;
 pub mod compressor;
+pub mod delay;
 pub mod eq3;
 pub mod gate;
 pub mod limiter;
 pub mod parametric_eq;
+pub mod reverb;
 
 use crate::biquad::{Coefficients, FilterKind, StereoBiquad};
 use crate::effect::{ControlParam, Effect, EffectDescriptor, ParamDescriptor, Scale, Unit};
 
+pub use chorus::Chorus;
 pub use compressor::Compressor;
+pub use delay::Delay;
 pub use eq3::Eq3;
 pub use gate::Gate;
 pub use limiter::Limiter;
 pub use parametric_eq::ParametricEq;
+pub use reverb::Reverb;
 
 /// Every effect type, in the order the UI lists them.
 pub const CATALOG: &[&EffectDescriptor] = &[
@@ -28,6 +34,9 @@ pub const CATALOG: &[&EffectDescriptor] = &[
     Compressor::DESCRIPTOR,
     Limiter::DESCRIPTOR,
     Gate::DESCRIPTOR,
+    Delay::DESCRIPTOR,
+    Chorus::DESCRIPTOR,
+    Reverb::DESCRIPTOR,
 ];
 
 /// The descriptor with `type_id`, if any.
@@ -152,6 +161,11 @@ pub(crate) mod test_util {
     /// Gain in dB of `effect` for a sine at `freq`: the RMS ratio of the
     /// left channel over the last half second of 1.5 s.
     pub fn measure_db<E: Effect>(effect: &mut E, freq: f32) -> f64 {
+        measure_db_with(effect, &mut [], freq)
+    }
+
+    /// [`measure_db`] for an effect that needs `memory`.
+    pub fn measure_db_with<E: Effect>(effect: &mut E, memory: &mut [f32], freq: f32) -> f64 {
         let frames = RATE as usize * 3 / 2;
         let mut io = vec![0.0f32; frames * 2];
         for (n, frame) in io.as_chunks_mut::<2>().0.iter_mut().enumerate() {
@@ -163,7 +177,7 @@ pub(crate) mod test_util {
         }
         let input = io.clone();
         for block in io.chunks_mut(256) {
-            effect.process(block, &mut [], &context());
+            effect.process(block, memory, &context());
         }
         let power = |samples: &[f32]| -> f64 {
             samples[RATE as usize * 2..]

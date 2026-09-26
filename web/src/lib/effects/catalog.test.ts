@@ -33,6 +33,9 @@ describe('effect catalog', () => {
       ['compressor', 3],
       ['limiter', 4],
       ['gate', 5],
+      ['delay', 6],
+      ['chorus', 7],
+      ['reverb', 8],
     ]);
     expect(effectType('parametric_eq')!.params[0].options).toContain('Bell');
     expect(memoryLength(effectType('eq3')!, 48_000)).toBe(0);
@@ -105,6 +108,7 @@ describe('parameter mapping', () => {
     expect(formatParam(param('mid_q'), 0.7)).toBe('0.70');
     expect(formatParam(param('band1_shape'), 1)).toBe('Bell');
     expect(formatParam(param('ratio'), 4)).toBe('4.0:1');
+    expect(formatParam(param('sync'), 7)).toBe('1/8.');
     expect(formatParam(param('attack'), 0.05)).toBe('0.05 ms');
     expect(formatParam(param('attack'), 2.5)).toBe('2.5 ms');
     expect(formatParam(param('release'), 150)).toBe('150 ms');

@@ -25,11 +25,14 @@
 #![warn(missing_docs)]
 
 pub mod biquad;
+pub mod delay_line;
 pub mod denormal;
 pub mod effect;
 pub mod effects;
 pub mod envelope;
 pub mod fade;
+pub mod fdn;
+pub mod lfo;
 pub mod osc;
 pub mod smoothing;
 
