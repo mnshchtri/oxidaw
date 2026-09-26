@@ -201,7 +201,7 @@ Pulled ahead of M3 3b–3d at the user's request (record a guitar through a Focu
 Pulled ahead of R2 at the user's request: recorded takes need to be moved, trimmed and split like in any DAW.
 
 - [x] **E1 — basic editing:** move (also across audio tracks), trim either edge, split (S, or at the pointer from the menu), duplicate (Ctrl/Cmd+D), delete, multi-select (Shift/Ctrl-click), snap to the beat (G, Alt bypasses), Escape cancels a drag, a clip context menu (also on the Menu key and Shift+F10), clip mute (M) and rename, latest-clip-on-top playback through visible spans, schema v6 (`Clip.name`, `Clip.muted`), one undo step per gesture, editing locked while recording.
-- [ ] **E2 — finishing touches** ([ADR-0016](adr/0016-fades-crossfades-clip-gain.md), proposed): fade handles, automatic crossfades, clip gain (engine side: layout v7, schema v8), copy/paste, marquee selection. The loop region moved to R3a.
+- [ ] **E2 — finishing touches** ([ADR-0016](adr/0016-fades-crossfades-clip-gain.md)): fade handles, automatic crossfades, clip gain (engine side: layout v7, schema v8), copy/paste, marquee selection. The loop region moved to R3a.
   - [ ] **E2a — fades, crossfades, gain:** schema v8, layout v7 (gain and fades in the clip record), equal-power curve in `oxidaw-dsp`, `playbackSpans` with automatic crossfades, fade and gain handles.
   - [ ] **E2b — clipboard and marquee:** copy, cut, paste at the playhead and "Paste here", marquee selection.
 

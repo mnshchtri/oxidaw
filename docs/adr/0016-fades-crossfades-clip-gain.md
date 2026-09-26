@@ -1,7 +1,7 @@
 # ADR-0016: Fades, crossfades and clip gain — per-record gain and fades in the engine, crossfades derived from the stack, in-app clipboard, marquee selection
 
 ## Status
-Proposed (2026-09-26). Details phase E2 of [ADR-0013](0013-clip-editing.md) §6. That section asked for an amendment to ADR-0013; this is a separate ADR instead, as R3 got ADR-0015, because it changes the engine layout and the schema. It builds on ADR-0010 (beats and frames), ADR-0013 (latest clip on top, visible spans, one undo step per gesture) and ADR-0015 (take lanes, comping, layout v6, schema v7). The loop region E2 used to list was done in R3a.
+Accepted (2026-09-26). Details phase E2 of [ADR-0013](0013-clip-editing.md) §6. That section asked for an amendment to ADR-0013; this is a separate ADR instead, as R3 got ADR-0015, because it changes the engine layout and the schema. It builds on ADR-0010 (beats and frames), ADR-0013 (latest clip on top, visible spans, one undo step per gesture) and ADR-0015 (take lanes, comping, layout v6, schema v7). The loop region E2 used to list was done in R3a.
 
 ## Context
 
