@@ -75,8 +75,8 @@ export class SabTransport implements TransportChannel {
     this.producer.setGain(voiceId, linearGain);
   }
 
-  play(): void {
-    this.producer.play();
+  play(countInFrames = 0): void {
+    this.producer.play(0, countInFrames);
   }
 
   stop(): void {
@@ -113,6 +113,14 @@ export class SabTransport implements TransportChannel {
 
   setTrackMonitor(slot: number, mode: MonitorMode): boolean {
     return this.producer.setTrackMonitor(slot, mode);
+  }
+
+  setMetronome(on: boolean): boolean {
+    return this.producer.setMetronome(on);
+  }
+
+  setMetronomeGain(linearGain: number): boolean {
+    return this.producer.setMetronomeGain(linearGain);
   }
 
   getTelemetry(): TelemetrySnapshot {

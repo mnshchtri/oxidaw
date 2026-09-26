@@ -184,13 +184,15 @@ class EngineStore {
   /**
    * The session's Play button: plays the arrangement, with the M1
    * test-tone voice muted. Starts the engine on first use, so call it from
-   * a click handler (autoplay policy — see `start()`).
+   * a click handler (autoplay policy — see `start()`). `countInFrames`
+   * plays that many frames of clicks first, with the playhead held
+   * (Record's count-in, ADR-0014 §2).
    */
-  async playSession(): Promise<void> {
+  async playSession(countInFrames = 0): Promise<void> {
     if (this.engineState === 'idle' || this.engineState === 'error') await this.start();
     if (!this.transport) return;
     this.transport.setGain(0, 0);
-    this.transport.play();
+    this.transport.play(countInFrames);
     this.playing = true;
   }
 

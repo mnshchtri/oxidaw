@@ -9,7 +9,7 @@ Status legend: ✅ done · 🔄 in progress · ⬜ not started
 | S — Project hub + DAW sessions ([ADR-0008](adr/0008-project-sessions-local-persistence.md)), phase 1 | 🔄 |
 | M2 — Engine core: transport, tempo, tracks, mixer, metering | ✅ ([ADR-0009](adr/0009-audio-tracks.md), [ADR-0010](adr/0010-tempo-map.md)) |
 | M3 — DSP effects + preset system + effects rack UI | 🔄 phase 3a done ([ADR-0011](adr/0011-effects.md)); 3b–3d after R |
-| R — Recording from an audio interface, pulled ahead of M3 3b ([ADR-0012](adr/0012-audio-recording.md)) | 🔄 R1 (record) done; R2 (calibration, metronome) next |
+| R — Recording from an audio interface, pulled ahead of M3 3b ([ADR-0012](adr/0012-audio-recording.md)) | 🔄 R1 (record) and R2 (calibration, metronome) done; R3 (punch, loop recording, takes) next |
 | E — Clip editing, pulled ahead of R2 ([ADR-0013](adr/0013-clip-editing.md)) | 🔄 E1 (basic editing) done; E2 (fades, crossfades, clip gain) later |
 | M4 — Timeline editing, undo/redo, recording | ⬜ (most of it moved to R and E) |
 | M5 — Backend: auth, project save/load, uploads, presets | ⬜ |
@@ -192,7 +192,8 @@ Delivered in four phases ([ADR-0011](adr/0011-effects.md) §8):
 Pulled ahead of M3 3b–3d at the user's request (record a guitar through a Focusrite-class interface, on every browser and OS).
 
 - [x] **R1 — record:** input device picker and permission (voice processing off, unplug handling), engine input path (Firefox rate bridge), input meter, layout v4 capture block and ring (ARCHITECTURE §10.9), `CMD_CAPTURE`/`CMD_TRACK_MONITOR`, recorder Worker writing float WAV takes to OPFS, schema v5 (`Track.input`, `Track.monitor`), arm/input/monitor in the track header, Record (R), Input drawer with the latency estimate and manual offset, takes as one undo step, dropout marking. Firefox and Safari checked by hand only.
-- [ ] **R2 — timing:** loopback latency calibration, metronome with count-in.
+- [x] **R2 — timing:** layout v5 click grid tables (ARCHITECTURE §10.10), `CMD_METRONOME`/`CMD_METRONOME_GAIN`, click on the tempo and meter grid after the master chain, one-bar count-in holding the playhead (`COUNTING_IN`), Click and Count-in toggles and click volume remembered per browser, loopback latency measurement and check per input device and rate, stored round trip replacing the estimate. The real loopback is checked by hand.
+- [ ] **R3 — punch, loop recording, takes:** needs its own ADR.
 
 ## E — Clip editing ([ADR-0013](adr/0013-clip-editing.md))
 

@@ -3,7 +3,8 @@
 // crates/oxidaw-project/src/tempo.rs: the shared expressions are evaluated
 // in the same order so both place a clip on the same frame, and
 // tempo.test.ts checks the same vectors (tests/fixtures/tempo-vectors.json)
-// the Rust tests do. Snapping and grid segments are UI-only extras.
+// the Rust tests do. Snapping, grid segments, the click grid and the
+// count-in length are page-only extras.
 //
 // Positions are quarter-note beats from the start of the song; tempo is
 // quarter-note BPM and holds as a step until the next point.
@@ -36,6 +37,18 @@ export interface BarBeat {
   beat: number;
   /** How far into that beat, `0 ≤ fraction < 1`. */
   fraction: number;
+}
+
+/**
+ * One stretch of the engine's click grid (ADR-0014 §1): clicks every
+ * `framesPerClick` from `startFrame`, the first being click
+ * `firstClickInBar` of its bar (0 is the accent).
+ */
+export interface ClickSegment {
+  startFrame: number;
+  clicksPerBar: number;
+  firstClickInBar: number;
+  framesPerClick: number;
 }
 
 /** A stretch of the timeline where both tempo and time signature are constant (for drawing the grid). */
@@ -169,6 +182,69 @@ export class TempoMap {
       };
     });
   }
+
+  /**
+   * The click grid the engine's metronome plays (ADR-0014 §1): one click
+   * per grid beat, one segment per grid segment, starting at its first
+   * click. A segment shorter than a grid beat holds no click and is left
+   * out, as are segments past the u32 frame range; the caller truncates to
+   * the table's capacity.
+   */
+  clickSegments(sampleRate: number): ClickSegment[] {
+    const clicks: ClickSegment[] = [];
+    for (const segment of this.gridSegments()) {
+      const clicksPerBar = Math.round(segment.barBeats / segment.gridBeats);
+      // The first click at or after the segment's start, counted from its bar line.
+      // `max` also turns the -0 that `ceil` gives just below 0 into 0.
+      const index = Math.max(
+        0,
+        Math.ceil((segment.startBeat - segment.barLineBeat) / segment.gridBeats - EPSILON_BEATS),
+      );
+      const beat = segment.barLineBeat + index * segment.gridBeats;
+      if (beat >= segment.endBeat - EPSILON_BEATS) continue;
+      const startFrame = this.beatToFrame(beat, sampleRate);
+      if (startFrame > 0xffff_ffff) break;
+      clicks.push({
+        startFrame,
+        clicksPerBar,
+        firstClickInBar: index % clicksPerBar,
+        framesPerClick: segment.secondsPerBeat * segment.gridBeats * sampleRate,
+      });
+    }
+    return clicks;
+  }
+
+  /** Frames in one bar of the meter at `beat`, at the tempo there: the count-in's length (ADR-0014 §2). */
+  countInFrames(beat: number, sampleRate: number): number {
+    const b = Math.max(0, beat);
+    const tempo = this.tempo[lastAtOrBefore(this.tempo, (s) => s.beat <= b + EPSILON_BEATS)];
+    const meter = this.meter[lastAtOrBefore(this.meter, (s) => s.beat <= b + EPSILON_BEATS)];
+    return Math.round(meter.barBeats * tempo.secondsPerBeat * sampleRate);
+  }
+}
+
+/**
+ * The first `count` click frames at or after `from` on a click grid, placed
+ * as the engine places them (`start + round(n × framesPerClick)`, each
+ * segment ending where the next starts). Fewer if the grid runs out.
+ */
+export function clickFrames(
+  segments: readonly ClickSegment[],
+  from: number,
+  count: number,
+): number[] {
+  const frames: number[] = [];
+  segments.forEach((segment, i) => {
+    const end = segments[i + 1]?.startFrame ?? Infinity;
+    let n = Math.max(0, Math.ceil((from - segment.startFrame) / segment.framesPerClick) - 1);
+    while (frames.length < count) {
+      const frame = segment.startFrame + Math.round(n * segment.framesPerClick);
+      if (frame >= end) break;
+      if (frame >= from) frames.push(frame);
+      n++;
+    }
+  });
+  return frames;
 }
 
 /**

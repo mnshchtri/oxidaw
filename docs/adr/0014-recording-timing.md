@@ -88,6 +88,20 @@ Metronome, count-in and calibration are about the machine and how the user works
 - **Calibration needs a cable or a loopback-capable interface.** Without one, the estimate and the manual offset remain.
 - The Playwright calibration test can't exercise a real round trip; that stays a manual check, listed in the phase report.
 
+## Amendments during R2
+
+Found while building; none changes the design.
+
+- **Command tags `7` and `8`, not `262` and `263`.** The metronome is global, and `256`+ are per-track and per-effect tags; `7`–`255` are the reserved global range.
+- **The count-in length rides in `CMD_TRANSPORT_PLAY`'s `target_id`**, not `value`: it's a whole frame count, and a `u32` holds any length exactly where an `f32` stops at 2²⁴.
+- **A `COUNTING_IN` status flag (`0x10`)**, so the record button can show the count-in and the tests can wait for it; `PLAYING` alone can't tell it from playback.
+- **The count-in without a grid** uses 120 BPM with four clicks per bar, so an empty click table still counts in.
+- **Segments too short to hold a click are left out** of the click grid, and `clickFrames` rounds exactly like the engine, so calibration expects each click on the frame it's played.
+- **Calibration is keyed by input device and sample rate** (`default` for the system default), since the round trip changes with both.
+- **While measuring**, the click is forced on (at −6 dB if the volume is at its bottom), monitoring is forced off so the input doesn't feed back, and Play and Record are disabled.
+- **The click volume is in dB**, −40 (off) to 0, like the other faders.
+- **The Playwright calibration test runs the real pipeline** against Chromium's fake beep, which gives "inconsistent", and checks that the measurement runs, reports and restores the playhead. No calibration hook was added to the Worker: it would ship in the production build just for a test. The onset detection itself is unit-tested on synthetic input, and a real loopback is checked by hand.
+
 ## Links
 
 - ADR-0010 (tempo map, grid), ADR-0011 (double-buffered tables), ADR-0012 §2, §4, §7 (capture, compensation, phase R2).

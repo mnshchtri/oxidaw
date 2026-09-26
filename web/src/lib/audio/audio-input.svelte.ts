@@ -1,14 +1,17 @@
 // The audio input a session records from (ADR-0012 §1–§2, §5): the chosen
 // device, opened with the browser's voice processing off, connected to
 // whichever engine is running, plus the latency estimate used to line
-// takes up with what the player heard.
+// takes up with what the player heard. A loopback measurement (ADR-0014
+// §3), when there is one for the device and sample rate, replaces the
+// estimate.
 //
 // Opened only from a user gesture (arming a track), never on page load, so
 // the browser's permission prompt appears when the user asked for it. The
-// device choice and the manual offset are remembered per browser in
-// localStorage; permission itself is the browser's to remember.
+// device choice, the manual offset and the measurements are remembered per
+// browser in localStorage; permission itself is the browser's to remember.
 
 import { engineStore } from './engine-store.svelte';
+import { store, stored } from './local-settings';
 import type { InputConnection } from './input-graph';
 import type { TransportChannel } from './transport';
 
@@ -16,6 +19,14 @@ export type InputStatus = 'closed' | 'opening' | 'open' | 'error';
 
 const DEVICE_KEY = 'oxidaw.input.deviceId';
 const OFFSET_KEY = 'oxidaw.input.manualOffsetMs';
+const CALIBRATION_KEY = 'oxidaw.input.calibration';
+
+/** A measured round trip, for one device at one sample rate. */
+export interface Calibration {
+  seconds: number;
+  /** ISO date of the measurement. */
+  measuredAt: string;
+}
 
 /** Where each part of the round-trip latency came from, in seconds; `null` when the browser didn't report it. */
 export interface LatencyEstimate {
@@ -23,24 +34,10 @@ export interface LatencyEstimate {
   output: number | null;
   input: number | null;
   bridge: number;
+  /** The measured round trip; when set, it replaces the parts above. */
+  measured: number | null;
   manual: number;
   total: number;
-}
-
-function stored(key: string): string | null {
-  try {
-    return localStorage.getItem(key);
-  } catch {
-    return null; // storage disabled: fall back to defaults
-  }
-}
-
-function store(key: string, value: string): void {
-  try {
-    localStorage.setItem(key, value);
-  } catch {
-    // not remembered, but still used this session
-  }
 }
 
 class AudioInput {
@@ -59,6 +56,8 @@ class AudioInput {
   bridged = $state(false);
   /** Added to the estimate to line takes up exactly (R2 measures it). */
   manualOffsetMs = $state(Number(stored(OFFSET_KEY)) || 0);
+  /** Bumped when a measurement is stored, so `calibration` is re-read. */
+  private calibrationsChanged = $state(0);
 
   private stream: MediaStream | null = null;
   private connection: InputConnection | null = null;
@@ -149,6 +148,29 @@ class AudioInput {
     await this.open();
   }
 
+  /** The measurement for the chosen device at the engine's rate, or `null`. */
+  get calibration(): Calibration | null {
+    void this.calibrationsChanged;
+    const key = this.calibrationKey();
+    return key ? (readCalibrations()[key] ?? null) : null;
+  }
+
+  /** Stores a measured round trip (in seconds) for the chosen device and rate; `null` forgets it. */
+  setCalibration(seconds: number | null): void {
+    const key = this.calibrationKey();
+    if (!key) return;
+    const all = readCalibrations();
+    if (seconds === null) delete all[key];
+    else all[key] = { seconds, measuredAt: new Date().toISOString() };
+    store(CALIBRATION_KEY, JSON.stringify(all));
+    this.calibrationsChanged++;
+  }
+
+  private calibrationKey(): string | null {
+    const rate = engineStore.sampleRate;
+    return rate === null ? null : `${this.deviceId || 'default'}@${rate}`;
+  }
+
   setManualOffset(ms: number): void {
     this.manualOffsetMs = Number.isFinite(ms) ? ms : 0;
     store(OFFSET_KEY, String(this.manualOffsetMs));
@@ -157,7 +179,8 @@ class AudioInput {
   /**
    * How long after the engine rendered a frame the player's response to
    * it reaches the engine's input: output path, input path, the bridge's
-   * buffer, and the manual offset. `null` until the engine runs.
+   * buffer — or the measured round trip instead of those — plus the
+   * manual offset. `null` until the engine runs.
    */
   latency(): LatencyEstimate | null {
     const port = engineStore.transport?.input;
@@ -168,13 +191,16 @@ class AudioInput {
     const input = typeof reported?.latency === 'number' ? reported.latency : null;
     const bridge = this.connection?.addedLatency ?? 0;
     const manual = this.manualOffsetMs / 1000;
+    const measured = this.calibration?.seconds ?? null;
+    const estimate = base + (output ?? 0) + (input ?? 0) + bridge;
     return {
       base,
       output,
       input,
       bridge,
+      measured,
       manual,
-      total: base + (output ?? 0) + (input ?? 0) + bridge + manual,
+      total: (measured ?? estimate) + manual,
     };
   }
 
@@ -242,6 +268,16 @@ class AudioInput {
   private fail(message: string): void {
     this.status = 'error';
     this.error = message;
+  }
+}
+
+/** Every stored measurement, keyed by `deviceId@sampleRate`; unreadable storage reads as none. */
+function readCalibrations(): Record<string, Calibration> {
+  try {
+    const parsed: unknown = JSON.parse(stored(CALIBRATION_KEY) ?? '{}');
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, Calibration>) : {};
+  } catch {
+    return {};
   }
 }
 

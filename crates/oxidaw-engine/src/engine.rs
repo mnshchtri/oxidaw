@@ -19,17 +19,25 @@
 //! audio input: it's metered, mixed into the tracks that monitor it
 //! (before their inserts) and, while capture is on, copied chunk by chunk
 //! into the capture ring with the playhead of each chunk.
+//!
+//! Since layout v5 (`docs/adr/0014-recording-timing.md`) it has a
+//! metronome (see [`crate::metronome`]) that clicks from the published
+//! click grid, and `CMD_TRANSPORT_PLAY` can start with a count-in: the
+//! engine clicks for that many frames with the playhead held, and
+//! captures during it are marked stopped, before the song starts.
 
 use core::marker::PhantomData;
 
 use crate::effects::EffectPool;
+use crate::metronome::{ClickSource, Metronome};
 use crate::shm::{
     self, BufferEntry, ClipEntry, Command, ShmView, Telemetry, CAPTURE_RECORD_BYTES,
     CAPTURE_RECORD_HEADER_BYTES, CAPTURE_STOPPED, CMD_ARRANGEMENT_SWAP, CMD_CAPTURE,
-    CMD_EFFECT_ENABLED, CMD_EFFECT_PARAM, CMD_SET_FREQUENCY, CMD_SET_GAIN, CMD_TRACK_GAIN,
-    CMD_TRACK_MONITOR, CMD_TRACK_PAN, CMD_TRANSPORT_PLAY, CMD_TRANSPORT_SEEK, CMD_TRANSPORT_STOP,
-    COMMAND_RING_OVERFLOW_SEEN, ENGINE_READY, INPUT_METER_INDEX, MAX_TRACKS, OUTPUT_CLIPPED,
-    PLAYING, RENDER_QUANTUM,
+    CMD_EFFECT_ENABLED, CMD_EFFECT_PARAM, CMD_METRONOME, CMD_METRONOME_GAIN, CMD_SET_FREQUENCY,
+    CMD_SET_GAIN, CMD_TRACK_GAIN, CMD_TRACK_MONITOR, CMD_TRACK_PAN, CMD_TRANSPORT_PLAY,
+    CMD_TRANSPORT_SEEK, CMD_TRANSPORT_STOP, COMMAND_RING_OVERFLOW_SEEN, COUNTING_IN,
+    DEFAULT_SECONDS_PER_BEAT, ENGINE_READY, INPUT_METER_INDEX, MAX_TRACKS, OUTPUT_CLIPPED, PLAYING,
+    RENDER_QUANTUM,
 };
 use oxidaw_dsp::effect::ProcessContext;
 use oxidaw_dsp::osc::SineOscillator;
@@ -316,6 +324,12 @@ pub struct Engine {
     /// Whether input chunks are written to the capture ring (v4).
     capturing: bool,
     effects: EffectPool,
+    metronome: Metronome,
+    /// Frames of count-in left (v5). While non-zero the transport is
+    /// playing but the playhead holds: only the count-in clicks sound.
+    count_in_remaining: u64,
+    /// Length of the count-in in progress, which positions its clicks.
+    count_in_total: u64,
 }
 
 impl Engine {
@@ -357,6 +371,9 @@ impl Engine {
             input_meter: [0.0; NUM_CHANNELS],
             capturing: false,
             effects: EffectPool::new(sample_rate),
+            metronome: Metronome::new(sample_rate),
+            count_in_remaining: 0,
+            count_in_total: 0,
         }
     }
 
@@ -373,8 +390,20 @@ impl Engine {
                 let gain = cmd.value.clamp(MIN_GAIN, MAX_GAIN);
                 self.gain_smoother.set_target(gain);
             }
-            CMD_TRANSPORT_PLAY => self.playing = true,
-            CMD_TRANSPORT_STOP => self.playing = false,
+            CMD_TRANSPORT_PLAY => {
+                // A count-in only makes sense from a standstill.
+                if !self.playing {
+                    self.count_in_total = u64::from(cmd.target_id);
+                    self.count_in_remaining = self.count_in_total;
+                }
+                self.playing = true;
+            }
+            CMD_TRANSPORT_STOP => {
+                self.playing = false;
+                self.count_in_remaining = 0;
+            }
+            CMD_METRONOME => self.metronome.enabled = cmd.value != 0.0,
+            CMD_METRONOME_GAIN => self.metronome.set_gain(cmd.value),
             CMD_TRANSPORT_SEEK => self.playhead = u64::from(cmd.target_id),
             CMD_ARRANGEMENT_SWAP => {
                 self.arrangement_generation = cmd.target_id;
@@ -468,7 +497,11 @@ impl Engine {
         let mut start = from as usize;
         let to = to as usize;
         while start < to {
-            let end = (start + CHUNK).min(to);
+            let mut end = (start + CHUNK).min(to);
+            // A chunk is all count-in or all song, never both.
+            if self.count_in_remaining > 0 {
+                end = end.min(start + self.count_in_remaining as usize);
+            }
             let range = start * NUM_CHANNELS..end * NUM_CHANNELS;
             // An empty input stays empty: silence, without a copy.
             let input = input.get(range.clone()).unwrap_or(&[]);
@@ -502,7 +535,7 @@ impl Engine {
         let Some(record) = samples.capture_record(offset) else {
             return;
         };
-        let timeline_frame = if self.playing {
+        let timeline_frame = if self.rolling() {
             // Truncated like every clip frame in the layout; a playhead
             // past `u32::MAX` (a day at 48 kHz) isn't recordable.
             (self.playhead as u32).min(CAPTURE_STOPPED - 1)
@@ -538,6 +571,7 @@ impl Engine {
         let frames = out.len() / NUM_CHANNELS;
         let mut samples = samples;
         self.capture_input(shm, &mut samples, input, frames, stats);
+        let rolling = self.rolling();
         let table = self.arrangement_generation;
         let ctx = ProcessContext {
             sample_rate: self.sample_rate,
@@ -551,7 +585,7 @@ impl Engine {
             // oscillator's phase doesn't: nothing is reading it.
             let freq = self.freq_smoother.advance();
             let gain = self.gain_smoother.advance();
-            let sample = if self.playing {
+            let sample = if rolling {
                 self.osc.next_sample(freq) * gain
             } else {
                 0.0
@@ -571,7 +605,7 @@ impl Engine {
             }
             // A monitored track runs while stopped too, so the player
             // hears the input (through the track's inserts) before Play.
-            if !self.playing && track.monitor == 0 {
+            if !rolling && track.monitor == 0 {
                 continue;
             }
 
@@ -593,7 +627,7 @@ impl Engine {
             };
             let mut bus = [0.0f32; CHUNK * NUM_CHANNELS];
             let bus = &mut bus[..out.len()];
-            if self.playing {
+            if rolling {
                 for index in track.clips.0..track.clips.1 {
                     if let Some(clip) = shm.read_clip(table, index) {
                         if clip.track_slot as usize == slot {
@@ -632,6 +666,18 @@ impl Engine {
         // The master chain, after every track and before the meters.
         self.effects.process_chain(0, out, &mut samples, &ctx);
 
+        // The click, after the master chain so effects don't colour it.
+        let source = self.click_source(shm);
+        let from = match source {
+            ClickSource::CountIn { total, .. } => total - self.count_in_remaining,
+            _ => self.playhead,
+        };
+        self.metronome.render(out, from, |at| match source {
+            ClickSource::Silent => None,
+            ClickSource::Grid => shm.next_click(table, at),
+            ClickSource::CountIn { .. } => source.next_count_in_click(at),
+        });
+
         for frame in out.as_chunks::<NUM_CHANNELS>().0.iter() {
             for (ch, &sample) in frame.iter().enumerate() {
                 if sample.abs() >= 1.0 {
@@ -644,8 +690,39 @@ impl Engine {
 
         // The playhead is musical position, so it only moves while the
         // transport runs; `block_counter` is the wall-clock heartbeat.
-        if self.playing {
+        if self.count_in_remaining > 0 {
+            self.count_in_remaining = self.count_in_remaining.saturating_sub(frames as u64);
+        } else if self.playing {
             self.playhead = self.playhead.wrapping_add(frames as u64);
+        }
+    }
+
+    /// Whether the song is playing: the transport runs and no count-in is
+    /// in progress. Clips, the test tone, capture timestamps and the
+    /// playhead all follow this, not `playing`.
+    fn rolling(&self) -> bool {
+        self.playing && self.count_in_remaining == 0
+    }
+
+    /// What the metronome clicks from in the coming chunk. A count-in
+    /// uses the click grid's spacing at the playhead, or quarter notes at
+    /// 120 BPM in 4/4 when there's no grid.
+    fn click_source(&self, shm: ShmView) -> ClickSource {
+        if self.count_in_remaining > 0 {
+            let table = self.arrangement_generation;
+            let (period, clicks_per_bar) = shm.click_segment_at(table, self.playhead).map_or(
+                (f64::from(DEFAULT_SECONDS_PER_BEAT * self.sample_rate), 4),
+                |s| (s.frames_per_click, s.clicks_per_bar),
+            );
+            ClickSource::CountIn {
+                total: self.count_in_total,
+                period,
+                clicks_per_bar,
+            }
+        } else if self.rolling() && self.metronome.enabled {
+            ClickSource::Grid
+        } else {
+            ClickSource::Silent
         }
     }
 
@@ -745,6 +822,9 @@ impl Engine {
         if self.playing {
             status_flags |= PLAYING;
         }
+        if self.count_in_remaining > 0 {
+            status_flags |= COUNTING_IN;
+        }
         if dropped_now != self.last_seen_dropped_count {
             // wrapping_sub: dropped_count is itself a free-running counter
             // on the producer side (§10.4-style discipline applied
@@ -799,6 +879,7 @@ impl Engine {
             }
         }
         self.effects.set_sample_rate(sample_rate);
+        self.metronome.set_sample_rate(sample_rate);
     }
 
     /// The sample rate this engine was constructed/last updated with.
@@ -1877,5 +1958,162 @@ mod tests {
         render(&mut engine, view, &memory, 128);
         let fallen = view.read_meter(INPUT_METER_INDEX);
         assert!(fallen[0] < 0.5 && fallen[0] > 0.49);
+    }
+
+    // -- v5: metronome and count-in ------------------------------------
+
+    use crate::shm::{
+        ClickSegment, CMD_METRONOME, CMD_METRONOME_GAIN, COUNTING_IN, PLAYING as PLAYING_FLAG,
+    };
+
+    /// 4/4 clicks every 4800 frames (100 ms) from frame `start`.
+    fn click_grid(view: ShmView, start: u32) {
+        view.write_click(
+            0,
+            &[ClickSegment {
+                start_frame: start,
+                clicks_per_bar: 4,
+                first_click_in_bar: 0,
+                frames_per_click: 4800.0,
+            }],
+        );
+    }
+
+    /// Left channel of `out`.
+    fn left(out: &[f32]) -> Vec<f32> {
+        out.iter().step_by(NUM_CHANNELS).copied().collect()
+    }
+
+    /// Whether a click starts at frame `at`: silence up to and on it
+    /// (a sine starts at 0), sound right after.
+    fn click_starts_at(samples: &[f32], at: usize) -> bool {
+        samples[at - 8..=at].iter().all(|&s| s == 0.0) && samples[at + 1] != 0.0
+    }
+
+    /// Sign changes in the 96 frames after `at`: 6 for the 1.5 kHz accent,
+    /// 4 for a 1 kHz beat.
+    fn zero_crossings(samples: &[f32], at: usize) -> usize {
+        samples[at + 1..at + 97]
+            .windows(2)
+            .filter(|w| (w[0] < 0.0) != (w[1] < 0.0))
+            .count()
+    }
+
+    #[test]
+    fn the_metronome_clicks_on_the_grid_with_the_bar_accented() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        click_grid(view, 300);
+        view.push_command(cmd(CMD_METRONOME, 0, 1.0)).unwrap();
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+        // Rendered in blocks, so clicks fall mid-block and across blocks.
+        let mut samples = Vec::new();
+        for _ in 0..160 {
+            samples.extend(left(&render(&mut engine, view, &[], 128)));
+        }
+        assert!(samples[..300].iter().all(|&s| s == 0.0));
+        for (i, at) in [300, 5100, 9900, 14_700, 19_500].into_iter().enumerate() {
+            assert!(click_starts_at(&samples, at), "click {i} at {at}");
+            let expected = if i % 4 == 0 { 6 } else { 4 };
+            assert_eq!(zero_crossings(&samples, at), expected, "click {i}");
+        }
+    }
+
+    #[test]
+    fn the_metronome_is_silent_when_off_and_follows_its_gain() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        click_grid(view, 0);
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+        let off = render(&mut engine, view, &[], 1024);
+        assert!(off.iter().all(|&s| s == 0.0));
+
+        // Seek back to a click with the metronome on, at two gains.
+        let loudest = |engine: &mut Engine| {
+            view.push_command(cmd(CMD_TRANSPORT_SEEK, 0, 0.0)).unwrap();
+            let out = render(engine, view, &[], 1024);
+            out.iter().fold(0.0f32, |m, s| m.max(s.abs()))
+        };
+        view.push_command(cmd(CMD_METRONOME, 0, 1.0)).unwrap();
+        let default = loudest(&mut engine);
+        view.push_command(cmd(CMD_METRONOME_GAIN, 0, 0.25)).unwrap();
+        render(&mut engine, view, &[], 4800); // let the gain settle
+        let quieter = loudest(&mut engine);
+        assert!(default > 0.3, "{default}");
+        assert!(
+            (quieter / default - 0.5).abs() < 0.02,
+            "{quieter} vs {default}"
+        );
+    }
+
+    #[test]
+    fn a_count_in_clicks_a_bar_with_the_playhead_held_then_plays() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = capture_memory(view, 256);
+        // The grid gives the count-in its spacing; the metronome itself is
+        // off, so the song after the count-in is silent.
+        click_grid(view, 0);
+        view.push_command(cmd(CMD_TRANSPORT_SEEK, 1000, 0.0))
+            .unwrap();
+        view.push_command(cmd(CMD_CAPTURE, 0, 1.0)).unwrap();
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 19_200, 0.0))
+            .unwrap();
+
+        let silence = vec![0.0f32; 128 * NUM_CHANNELS];
+        let mut samples = Vec::new();
+        for block in 0..152 {
+            samples.extend(left(&render_input(
+                &mut engine,
+                view,
+                &mut memory,
+                &silence,
+            )));
+            let t = view.read_telemetry().unwrap();
+            assert_ne!(t.status_flags & PLAYING_FLAG, 0);
+            if block < 149 {
+                assert_eq!(t.playhead, 1000, "held during the count-in");
+                assert_ne!(t.status_flags & COUNTING_IN, 0);
+            }
+        }
+        let t = view.read_telemetry().unwrap();
+        assert_eq!(t.status_flags & COUNTING_IN, 0);
+        assert_eq!(
+            t.playhead,
+            1000 + 2 * 128,
+            "the song started after 150 blocks"
+        );
+
+        for (i, at) in [0usize, 4800, 9600, 14_400].into_iter().enumerate() {
+            if at > 0 {
+                assert!(click_starts_at(&samples, at), "count-in click {i}");
+            } else {
+                assert!(samples[0] == 0.0 && samples[1] != 0.0);
+            }
+            let expected = if i == 0 { 6 } else { 4 };
+            assert_eq!(zero_crossings(&samples, at), expected, "count-in click {i}");
+        }
+        assert!(samples[14_400 + 1440..].iter().all(|&s| s == 0.0));
+
+        // Captures during the count-in are marked stopped; the first after
+        // it carries the playhead.
+        assert_eq!(record(&memory, 149).0, CAPTURE_STOPPED);
+        assert_eq!(record(&memory, 150).0, 1000);
+        assert_eq!(record(&memory, 151).0, 1128);
+    }
+
+    #[test]
+    fn stop_cancels_a_count_in() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 48_000, 0.0))
+            .unwrap();
+        render(&mut engine, view, &[], 128);
+        view.push_command(cmd(CMD_TRANSPORT_STOP, 0, 0.0)).unwrap();
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+        render(&mut engine, view, &[], 128);
+        let t = view.read_telemetry().unwrap();
+        assert_eq!(t.status_flags & COUNTING_IN, 0);
+        assert_eq!(t.playhead, 128, "no count-in left over");
     }
 }

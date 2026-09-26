@@ -25,6 +25,7 @@ import { extensionOf } from './decode-protocol';
 import type { DecodedAudio } from './decoder';
 import { createEngineMemory } from './engine-loader';
 import { engineStore } from './engine-store.svelte';
+import { metronome } from './metronome.svelte';
 import { opfsAvailable } from './opfs';
 import { SampleBank } from './sample-bank';
 import { TempoMap } from '../project/tempo';
@@ -336,6 +337,8 @@ class SessionAudio {
 /** Monitoring is heard only while a track is armed and the input is open (ADR-0012 §6). */
 function monitorOf(track: Track): MonitorMode {
   if (!track.monitor || !audioInput.isOpen || !armedTracks.has(track.id)) return 0;
+  // The measurement's clicks come back through the input; monitored, they'd feed back.
+  if (metronome.calibrating) return 0;
   return MONITOR_MODES[track.input];
 }
 

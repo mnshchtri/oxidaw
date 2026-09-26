@@ -21,6 +21,7 @@
 
 pub mod effects;
 pub mod engine;
+pub mod metronome;
 pub mod shm;
 
 pub use engine::Engine;

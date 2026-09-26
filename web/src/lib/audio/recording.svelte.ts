@@ -4,26 +4,26 @@
 //
 // Record: engine running, input connected and capture ring placed → the
 // Worker opens a file per armed track and skips stale records →
-// `CMD_CAPTURE` on → play. Stop: capture off and pause → wait until the
+// `CMD_CAPTURE` on → play, after a bar of clicks when the count-in is on
+// (ADR-0014 §2; the engine marks the count-in's records stopped, so the
+// takes start at the playhead). Stop: capture off and pause → wait until the
 // engine has run two more blocks (so its last record is in the ring) →
 // the Worker drains and finishes the files → the takes load as clips,
 // moved earlier by the latency estimate, in one undo step.
 
 import { nextTakeName } from '../project/edits';
+import { TempoMap } from '../project/tempo';
 import { sessionStore } from '../project/session-store.svelte';
 import { armedTracks } from './armed.svelte';
 import { audioInput } from './audio-input.svelte';
 import { engineStore } from './engine-store.svelte';
+import { metronome } from './metronome.svelte';
 import { RecorderClient } from './recorder-client';
 import type { TakeRequest } from './recorder-protocol';
 import { sessionAudio, type RecordedTake } from './session-audio.svelte';
+import { blocksPassed, until } from './wait';
 
 export type RecordingState = 'idle' | 'starting' | 'recording' | 'stopping';
-
-/** How long to wait for the engine to start, place the ring and connect the input. */
-const READY_TIMEOUT_MS = 3000;
-/** How long to wait for the engine to apply capture-off; a suspended context never will. */
-const DRAIN_TIMEOUT_MS = 250;
 
 interface PendingTake {
   assetId: string;
@@ -55,6 +55,7 @@ class Recording {
   get blockedReason(): string | null {
     if (!sessionAudio.canPlay)
       return 'Recording needs cross-origin isolation (see the Engine panel)';
+    if (metronome.calibrating) return 'Measuring the input latency…';
     if (armedTracks.size === 0) return 'Arm a track to record';
     if (!audioInput.isOpen) return audioInput.error ?? 'The audio input isn’t open';
     return null;
@@ -116,7 +117,16 @@ class Recording {
       this.compensationFrames = Math.round((audioInput.latency()?.total ?? 0) * target.sampleRate);
       const transport = engineStore.transport;
       if (!transport?.setCapture(true)) throw new Error('the engine’s command queue is full');
-      await engineStore.playSession();
+      let countIn = 0;
+      if (metronome.countIn) {
+        const tempo = TempoMap.of(project);
+        const playhead = transport.getTelemetry().playheadFrames;
+        countIn = tempo.countInFrames(
+          tempo.frameToBeat(playhead, target.sampleRate),
+          target.sampleRate,
+        );
+      }
+      await engineStore.playSession(countIn);
       this.state = 'recording';
     } catch (error) {
       this.error = `Could not start recording: ${message(error)}`;
@@ -171,6 +181,7 @@ class Recording {
 
   /** Play/Pause and Space: stopping playback while recording stops the recording too. */
   togglePlay(): void {
+    if (metronome.calibrating) return;
     if (this.state === 'recording') void this.stop();
     else if (this.state !== 'idle') return;
     else if (engineStore.playing) engineStore.pauseSession();
@@ -187,30 +198,6 @@ class Recording {
     this.error = null;
     armedTracks.clear();
     audioInput.close();
-  }
-}
-
-/** Polls `get` until it returns something, or throws after `READY_TIMEOUT_MS`. */
-async function until<T>(get: () => T | null): Promise<T> {
-  const deadline = performance.now() + READY_TIMEOUT_MS;
-  for (;;) {
-    const value = get();
-    if (value !== null) return value;
-    if (performance.now() > deadline)
-      throw new Error('the audio engine or input didn’t become ready');
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-}
-
-/** Resolves once the engine has rendered `blocks` more blocks, or after `DRAIN_TIMEOUT_MS`. */
-async function blocksPassed(
-  telemetry: () => { blockCounter: number },
-  blocks: number,
-): Promise<void> {
-  const from = telemetry().blockCounter;
-  const deadline = performance.now() + DRAIN_TIMEOUT_MS;
-  while ((telemetry().blockCounter - from) >>> 0 < blocks && performance.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, 3));
   }
 }
 

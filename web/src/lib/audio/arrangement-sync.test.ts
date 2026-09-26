@@ -13,6 +13,7 @@ import {
   arrangementTableOffset,
   ARRANGEMENT_HEADER_SIZE,
   BUFFER_TABLE_OFFSET,
+  clickTableOffset,
   effectTableOffset,
   OXIDAW_SHM_BYTES,
   tempoTableOffset,
@@ -67,6 +68,16 @@ function fakeEngine() {
       f32[base + 16 + i * 2 + 1],
     ]);
   };
+  /** Click segments as `[startFrame, clicksPerBar, firstClickInBar, framesPerClick]`. */
+  const clicks = (t: number) => {
+    const base = clickTableOffset(t);
+    const f64 = new Float64Array(block);
+    return Array.from({ length: u32[base / 4] }, (_, i) => {
+      const at = base + 0x40 + i * 16;
+      const packed = u32[at / 4 + 1];
+      return [u32[at / 4], packed & 0xffff, packed >>> 16, f64[at / 8 + 1]];
+    });
+  };
   const table = (t: number) => {
     const base = arrangementTableOffset(t) / 4;
     const count = u32[base];
@@ -75,7 +86,7 @@ function fakeEngine() {
       return Array.from(u32.subarray(w, w + 5));
     });
   };
-  return { target, log, table, u32, effects, effectParams, tempo, ring };
+  return { target, log, table, u32, effects, effectParams, tempo, clicks, ring };
 }
 
 /** `frame` as a beat in the default project (120 BPM, 48 kHz): 24 000 frames per beat. */
@@ -323,6 +334,26 @@ describe('ArrangementSync effects and tempo (ADR-0011)', () => {
     sync.sync(p, engine.target, 1, () => undefined);
     expect(engine.log.at(-1)).toBe('swap 2');
     expect(engine.tempo(0)[1]).toEqual([96_000, 0.5]);
+  });
+
+  it('publishes the click grid with the tempo, and republishes on a meter change', () => {
+    const p = project();
+    for (const t of p.tracks) t.clips = [];
+    p.tempoMap.push({ beat: 4, bpm: 60 });
+    const engine = fakeEngine();
+    const sync = new ArrangementSync(bankWith(0));
+    sync.sync(p, engine.target, 0, () => undefined);
+    expect(engine.clicks(1)).toEqual([
+      [0, 4, 0, 24_000],
+      [96_000, 4, 0, 48_000],
+    ]);
+    p.meterMap.push({ bar: 1, numerator: 6, denominator: 8 });
+    sync.sync(p, engine.target, 1, () => undefined);
+    expect(engine.log.at(-1)).toBe('swap 2');
+    expect(engine.clicks(0)).toEqual([
+      [0, 4, 0, 24_000],
+      [96_000, 6, 0, 24_000],
+    ]);
   });
 
   it('republishes every effect for a new engine', () => {

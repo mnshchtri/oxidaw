@@ -265,11 +265,11 @@ sequenceDiagram
 
 ## 10. Shared-memory layout (ADR-0001 / ADR-0002)
 
-**Layout version 4 — normative. Frozen as of recording phase R1** ([ADR-0012](adr/0012-audio-recording.md)); v4 is a strict extension of M3's v3, which extended M2's v2, which extended M1's v1: the first `0x29680` bytes are byte-identical to v3 apart from two newly assigned command tags and the input meter in a previously unused meters entry, and v4 appends the capture block (§10.9). v3 itself kept the first `0x15580` bytes of v2 apart from one previously reserved header word (`0x003C`) and appended §10.8. This section is the single source of truth for the Rust↔TypeScript shared-memory contract. Rust defines it as `#[repr(C)]` structs with compile-time size/offset assertions; TypeScript mirrors it as a `LAYOUT` constant with a unit test asserting every offset below. Neither side may change a number here without changing this table and bumping `layout_version`.
+**Layout version 5 — normative. Frozen as of recording phase R2** ([ADR-0014](adr/0014-recording-timing.md)); v5 is a strict extension of R1's v4: the first `0x29740` bytes are byte-identical to v4 apart from two newly assigned command tags, a meaning for `CMD_TRANSPORT_PLAY`'s previously ignored `target_id` and one new status flag, and v5 appends the click grid tables (§10.10). v4 extended M3's v3, which extended M2's v2, which extended M1's v1: v4's first `0x29680` bytes are byte-identical to v3 apart from two newly assigned command tags and the input meter in a previously unused meters entry, and v4 appends the capture block (§10.9). v3 itself kept the first `0x15580` bytes of v2 apart from one previously reserved header word (`0x003C`) and appended §10.8. This section is the single source of truth for the Rust↔TypeScript shared-memory contract. Rust defines it as `#[repr(C)]` structs with compile-time size/offset assertions; TypeScript mirrors it as a `LAYOUT` constant with a unit test asserting every offset below. Neither side may change a number here without changing this table and bumping `layout_version`.
 
 The `SharedArrayBuffer`-backed WASM linear memory holds three regions:
 
-- **Control block** — the command ring, the telemetry block, the meters, the buffer/arrangement tables and the effect/tempo tables, specified byte-for-byte in §10.1–§10.8 below.
+- **Control block** — the command ring, the telemetry block, the meters, the buffer/arrangement tables, the effect/tempo tables, the capture block and the click grid tables, specified byte-for-byte in §10.1–§10.10 below.
 - **Audio sample memory** — decoded PCM buffers, one `memory.grow` each, written by the main thread at import/session-open and read-only from the audio thread thereafter — no locking needed. Located through the buffer table (§10.7).
 - **Effect memory** (v3) — per-instance delay/reverb buffers, grown the same way but written by the audio thread; located through the effect table (§10.8).
 - **Capture ring** (v4) — input records for recording, grown once when a session opens, written by the audio thread and consumed by the recorder Worker; located through the capture block (§10.9).
@@ -301,7 +301,7 @@ The control block is a statically reserved, 64-byte-aligned region inside the mo
 | Constant | Value |
 |---|---|
 | `OXIDAW_SHM_MAGIC` | `0x5744584F` (`"OXDW"`, little-endian) |
-| `OXIDAW_LAYOUT_VERSION` | `4` |
+| `OXIDAW_LAYOUT_VERSION` | `5` |
 | `OXIDAW_COMMAND_CAPACITY` | `1024` slots (power of two — required) |
 | `OXIDAW_COMMAND_SLOT_SIZE` | `16` bytes |
 | `OXIDAW_MAX_CHANNELS` | `2` (layout v1) |
@@ -312,7 +312,8 @@ The control block is a statically reserved, 64-byte-aligned region inside the mo
 | `OXIDAW_MAX_INSERTS` | `8` effects per chain — v3 |
 | `OXIDAW_MAX_EFFECT_PARAMS` | `16` parameters per effect — v3 |
 | `OXIDAW_MAX_TEMPO_SEGMENTS` | `1024` segments per tempo table — v3 |
-| `OXIDAW_SHM_BYTES` | `169792` (`0x29740`) |
+| `OXIDAW_MAX_CLICK_SEGMENTS` | `128` segments per click grid table — v5 |
+| `OXIDAW_SHM_BYTES` | `174016` (`0x2A7C0`) |
 
 All multi-byte values are **little-endian** (wasm32 linear memory is LE). TypeScript should use typed-array views for the hot path — `Uint32Array` / `Float32Array` over the `SharedArrayBuffer` — and reserve `DataView` (with `littleEndian = true` passed explicitly) for tests. The base pointer is 64-byte aligned and every field is naturally 4-byte aligned, which is what the atomic accesses below require.
 
@@ -374,13 +375,15 @@ Tags:
 | Tag | Name | `target_id` | `value` |
 |---|---|---|---|
 | `0` | `CMD_NOOP` | — | — |
-| `1` | `CMD_TRANSPORT_PLAY` | `0` | ignored |
+| `1` | `CMD_TRANSPORT_PLAY` | count-in frames (`u32`, `0` = none; v5) — ignored if already playing | ignored |
 | `2` | `CMD_TRANSPORT_STOP` | `0` | ignored |
 | `3` | `CMD_SET_FREQUENCY` | voice id (`0` at M1) | Hz, finite; engine clamps to `[20, 20000]` |
 | `4` | `CMD_SET_GAIN` | voice id (`0` at M1) | **linear** amplitude in `[0, 1]` |
 | `5` | `CMD_TRANSPORT_SEEK` | frame (`u32`) | ignored |
 | `6` | `CMD_ARRANGEMENT_SWAP` | generation (`u32`); table = `generation & 1` | ignored |
-| `7`–`255` | reserved — transport/global | | |
+| `7` | `CMD_METRONOME` | `0` | `≠ 0` = click on the grid while the transport runs, `0` = off (v5) |
+| `8` | `CMD_METRONOME_GAIN` | `0` | **linear** click gain, clamped `[0, 1]`, smoothed (v5) |
+| `9`–`255` | reserved — transport/global | | |
 | `256` | `CMD_TRACK_GAIN` | track slot | **linear** gain, clamped `[0, 4]`; mute/solo folded in by the UI |
 | `257` | `CMD_TRACK_PAN` | track slot | pan, clamped `[-1, 1]` |
 | `258` | `CMD_EFFECT_PARAM` | `instance_slot << 8 \| param_index` | plain value in the parameter's unit; the effect clamps and smooths it |
@@ -432,6 +435,7 @@ Bounded by `capacity` iterations per block, no allocation, no logging.
 | `0x2` | `PLAYING` | transport is running (the engine starts stopped; the playhead advances only while this is set) |
 | `0x4` | `COMMAND_RING_OVERFLOW_SEEN` | a producer-side drop has been observed at least once |
 | `0x8` | `OUTPUT_CLIPPED` | `abs(sample) >= 1.0` somewhere in the most recent block |
+| `0x10` | `COUNTING_IN` | a count-in is playing: `PLAYING` is set but the playhead holds (v5) |
 
 The playhead is split into two `u32` halves rather than an `f64` so that the whole block is 4-byte aligned and readable through one `Uint32Array` view; the seqlock is what makes the pair tearing-free, so the reader must recombine them only inside a successful read (`hi * 2**32 + lo`).
 
@@ -507,6 +511,32 @@ Three cache lines, one per writer. It has no header field (the header is full si
 
 **Protocol.** The UI thread grows the ring (~4 s) when the session opens and writes its placement into each new engine's block before the first `CMD_CAPTURE`. While capture is on, the engine appends a record if `(write_index − read_index) >>> 0 < ring_capacity`, else increments `dropped`; it never blocks. The Worker stores `read_index` after consuming, which frees the slots; it starts a take by skipping to `write_index`. `oxidaw_init` zeroes the block, and a missing or out-of-bounds ring means nothing is captured.
 
+### 10.10 Click grid tables — `0x29740`–`0x2A7BF` (v5)
+
+| Region | Offset | Size | Written by | Contents |
+|---|---|---|---|---|
+| click grid A | `0x29740` | `0x840` | UI thread | `0x40` header `{ count u32 }` + `MAX_CLICK_SEGMENTS × 16 B` segments |
+| click grid B | `0x29F80` | `0x840` | UI thread | same |
+
+Segment (16 B), sorted by `start_frame`:
+
+| Offset | Type | Field |
+|---|---|---|
+| `+0` | `u32` | `start_frame` — the segment's first click |
+| `+4` | `u16` | `clicks_per_bar` — `> 0` |
+| `+6` | `u16` | `first_click_in_bar` — the first click's index in its bar, `< clicks_per_bar`; index `0` is accented |
+| `+8` | `f64` | `frames_per_click` — `≥ 64`; stored as two little-endian words, so the `Uint32Array` view still covers it |
+
+Click `n` of a segment sits at `start_frame + round(n × frames_per_click)`; a segment ends where the next one starts. The UI thread builds the grid from the tempo and meter maps: one click per grid beat (the signature's denominator note), one segment per stretch of constant tempo and meter, starting at its first click. `f64` because an `f32` period drifts by frames over a long segment.
+
+**Publishing.** Written with the clip, effect and tempo tables of the same index before the one `CMD_ARRANGEMENT_SWAP` (§10.8), so all four switch together.
+
+**Count-in.** `CMD_TRANSPORT_PLAY` with a non-zero `target_id` from a standstill sets `PLAYING` and `COUNTING_IN`, and plays that many frames of clicks with the playhead held: clicks at the spacing and meter of the segment at the playhead (0.5 s and 4 per bar without a grid), counted back from the end so the song's downbeat follows the last one by one spacing. Clips, the test tone and capture timestamps wait with the playhead (capture records carry `0xFFFFFFFF`). `CMD_TRANSPORT_STOP` cancels it.
+
+**Rendering.** The click (a decaying 30 ms sine, 1.5 kHz accented, 1 kHz otherwise) is added to the master output after the master chain, so effects don't colour it; it isn't captured. It plays during a count-in, and on the grid while the transport runs with `CMD_METRONOME` on.
+
+**Validation (audio thread).** A segment that fails the bounds above yields no clicks; `oxidaw_init` zeroes the tables.
+
 ## 11. Cross-origin isolation requirement
 
 `oxidaw-server` serves the frontend with:
@@ -518,7 +548,7 @@ This unlocks `SharedArrayBuffer` (ADR-0002) and unthrottled `performance.now()`,
 
 ## 12. What's not decided yet
 
-- ~~Exact shared-memory struct layout (byte-level) — finalized at M1.~~ **Decided:** layout v1 froze at M1; v2 (audio sample memory, meters, arrangement tables — ADR-0009), v3 (effects and tempo tables — ADR-0011) and v4 (capture — ADR-0012) are frozen in §10 above.
+- ~~Exact shared-memory struct layout (byte-level) — finalized at M1.~~ **Decided:** layout v1 froze at M1; v2 (audio sample memory, meters, arrangement tables — ADR-0009), v3 (effects and tempo tables — ADR-0011), v4 (capture — ADR-0012) and v5 (metronome and count-in — ADR-0014) are frozen in §10 above.
 - Reverb algorithm choice (Freeverb vs. FDN) — to be decided and documented in `docs/dsp/reverb.md` at M3, per the brief's request to "pick and justify."
 - OIDC federation — explicitly deferred per [ADR-0006](adr/0006-backend-stack.md); revisit if a concrete identity-provider requirement appears.
 - M8 collaborative-undo design — explicitly deferred per [ADR-0007](adr/0007-project-model-undo-crdt-readiness.md); gets its own ADR if M8 is undertaken.

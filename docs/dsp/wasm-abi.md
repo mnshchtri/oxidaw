@@ -1,4 +1,4 @@
-# `oxidaw-wasm` ABI reference (M1, layout v2 at M2, v3 at M3, v4 at R1)
+# `oxidaw-wasm` ABI reference (M1, layout v2 at M2, v3 at M3, v4 at R1, v5 at R2)
 
 Authoritative handoff doc for the frontend (worklet/UI glue) side of M1
 "hello audio". This documents what `oxidaw-wasm` actually exports today —
@@ -38,14 +38,14 @@ depends on (`+atomics,+bulk-memory`, `--shared-memory`, `--import-memory`,
 `--max-memory=1073741824`). CI (`.github/workflows/rust.yml`'s `wasm-build`
 job) runs this exact invocation as a regression gate.
 
-Verified output (recording R1, layout v4, nightly 2026-09-26): a
-195,462-byte `.wasm` artifact (M3 phase 3a's was 194,639 bytes) (19 KB gzipped; M2's was 25,372 bytes — the
+Verified output (recording R2, layout v5, nightly 2026-09-26): a
+198,119-byte `.wasm` artifact (R1's was 195,462 bytes) (20 KB gzipped; M2's was 25,372 bytes — the
 growth is mostly a data segment holding the initial image of the
 `Option<Engine>` static, whose `None` isn't all-zero bytes and so can't go
 in zero-initialised memory) that
 exports exactly the six functions below and imports its memory as
-`env.memory` with `min=21 max=16384 shared=true` (64 KiB pages — `21`
-pages covers the statics including the 169,600-byte control block and the
+`env.memory` with `min=22 max=16384 shared=true` (64 KiB pages — `22`
+pages covers the statics including the 174,016-byte control block and the
 ~146 KB effect pool,
 `16384` pages = 1 GiB matches `--max-memory`; ADR-0009 §2 raised it from
 M1's 256 MiB for decoded clip audio). The app creates the memory with
@@ -222,18 +222,19 @@ Restated from §10 for convenience; §10 is authoritative if this and
 | Effect tables A / B (v3) | `0x15580` / `0x1D5C0` | `0x8040` each | UI-written, 128-byte effect records — §10.8 |
 | Tempo tables A / B (v3) | `0x25600` / `0x27640` | `0x2040` each | UI-written `{start_frame, seconds_per_beat}` segments |
 | Capture block (v4) | `0x29680` | `0xC0` | three writer lines: engine `{write_index, dropped}`, Worker `{read_index}`, UI `{ring_byte_offset, ring_capacity}` — §10.9 |
+| Click grid tables A / B (v5) | `0x29740` / `0x29F80` | `0x840` each | UI-written `{start_frame, clicks_per_bar, first_click_in_bar, frames_per_click: f64}` segments — §10.10 |
 
 The meters region also holds the input meter since v4, entry 65 (after
-the 64 track slots). Total `SHM_BYTES = 169792` (`0x29740`). `SHM_ALIGN = 64`.
+the 64 track slots). Total `SHM_BYTES = 174016` (`0x2A7C0`). `SHM_ALIGN = 64`.
 
 Command tags: `CMD_NOOP=0`, `CMD_TRANSPORT_PLAY=1`, `CMD_TRANSPORT_STOP=2`,
 `CMD_SET_FREQUENCY=3`, `CMD_SET_GAIN=4`, `CMD_TRANSPORT_SEEK=5`,
-`CMD_ARRANGEMENT_SWAP=6`, `CMD_TRACK_GAIN=256`, `CMD_TRACK_PAN=257`,
+`CMD_ARRANGEMENT_SWAP=6`, `CMD_METRONOME=7`, `CMD_METRONOME_GAIN=8`, `CMD_TRACK_GAIN=256`, `CMD_TRACK_PAN=257`,
 `CMD_EFFECT_PARAM=258`, `CMD_EFFECT_ENABLED=259`, `CMD_CAPTURE=260`,
 `CMD_TRACK_MONITOR=261`.
 
 Telemetry status-flag bits: `ENGINE_READY=0x1`, `PLAYING=0x2`,
-`COMMAND_RING_OVERFLOW_SEEN=0x4`, `OUTPUT_CLIPPED=0x8`.
+`COMMAND_RING_OVERFLOW_SEEN=0x4`, `OUTPUT_CLIPPED=0x8`, `COUNTING_IN=0x10`.
 
 The command ring's producer side is driven entirely by direct `Atomics`
 operations on this control block from the main thread — no WASM call is

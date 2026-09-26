@@ -6,7 +6,8 @@
 //
 // M1: a single test-tone voice (voiceId 0), frequency + gain, play/stop.
 // M2 (ADR-0009): seek, per-track gain/pan, and — on the shared-memory path
-// only — the arrangement tables and meters through `shared`.
+// only — the arrangement tables and meters through `shared`. R2 (ADR-0014):
+// count-in and metronome.
 
 import type { InputPort } from './input-graph';
 import type { SharedEngineView } from './shared-engine';
@@ -24,7 +25,8 @@ export interface TransportChannel {
   setFrequency(voiceId: number, hz: number): void;
   /** Linear amplitude in [0, 1] — callers with a dB UI control must convert first (see `dbToLinear` in layout.ts). */
   setGain(voiceId: number, linearGain: number): void;
-  play(): void;
+  /** `countInFrames` (Record only, ADR-0014 §2): clicks for that long, playhead held, before the song starts. Ignored while playing. */
+  play(countInFrames?: number): void;
   stop(): void;
   /** Moves the playhead to timeline frame `frame`. */
   seek(frame: number): void;
@@ -41,6 +43,10 @@ export interface TransportChannel {
   setCapture(on: boolean): boolean;
   /** `CMD_TRACK_MONITOR`; `false` if the command was dropped. */
   setTrackMonitor(slot: number, mode: MonitorMode): boolean;
+  /** `CMD_METRONOME` (ADR-0014 §1): the grid click while the transport runs; `false` if the command was dropped. */
+  setMetronome(on: boolean): boolean;
+  /** `CMD_METRONOME_GAIN`: linear, [0, 1]; `false` if the command was dropped. */
+  setMetronomeGain(linearGain: number): boolean;
 
   /** Buffer/arrangement tables and meters; `null` on the MessagePort fallback, which can't play clips. */
   readonly shared: SharedEngineView | null;
@@ -60,6 +66,7 @@ export const SILENT_TELEMETRY: TelemetrySnapshot = {
   playing: false,
   overflowSeen: false,
   outputClipped: false,
+  countingIn: false,
   playheadFrames: 0,
   peak: [0, 0],
   rms: [0, 0],

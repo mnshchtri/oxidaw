@@ -1,6 +1,6 @@
-// SharedEngineView — main-thread access to the regions layout v2–v4 add
-// (ADR-0009, ADR-0011, ADR-0012): the buffer, arrangement, effect and tempo
-// tables it writes, the capture ring's placement, and the meters the engine
+// SharedEngineView — main-thread access to the regions layout v2–v5 add
+// (ADR-0009, ADR-0011, ADR-0012, ADR-0014): the buffer, arrangement,
+// effect, tempo and click grid tables it writes, the capture ring's placement, and the meters the engine
 // writes. Only exists on the SharedArrayBuffer path; the MessagePort
 // fallback has no shared memory and so no clip playback.
 //
@@ -9,7 +9,14 @@
 // (`CMD_ARRANGEMENT_SWAP`) is published with the ring's `Atomics.store`,
 // which orders all earlier writes before it (§10.5 step 4).
 
+import type { ClickSegment } from '../project/tempo';
 import {
+  clickTableOffset,
+  CLICK_FIELD_OFFSET,
+  CLICK_HEADER_SIZE,
+  CLICK_SEGMENT_SIZE,
+  OXIDAW_MAX_CLICK_SEGMENTS,
+  OXIDAW_SHM_BYTES,
   effectTableOffset,
   EFFECT_FIELD_OFFSET,
   EFFECT_HEADER_SIZE,
@@ -78,6 +85,8 @@ export const INPUT_METER_FLOAT = INPUT_METER_INDEX * 2;
 export class SharedEngineView {
   private readonly u32: Uint32Array;
   private readonly f32: Float32Array;
+  /** The control block is 64-byte aligned, so every f64 field is 8-aligned. */
+  private readonly f64: Float64Array;
 
   /**
    * `controlBlock` + `byteOffset` locate the control block (`oxidaw_shm_ptr()`).
@@ -92,6 +101,7 @@ export class SharedEngineView {
   ) {
     this.u32 = new Uint32Array(controlBlock, byteOffset);
     this.f32 = new Float32Array(controlBlock, byteOffset);
+    this.f64 = new Float64Array(controlBlock, byteOffset, OXIDAW_SHM_BYTES / 8);
   }
 
   writeBuffer(id: number, entry: BufferEntry): void {
@@ -151,6 +161,23 @@ export class SharedEngineView {
       const word = (base + TEMPO_HEADER_SIZE + i * TEMPO_SEGMENT_SIZE) / 4;
       this.u32[word] = segment.startFrame;
       this.f32[word + 1] = segment.secondsPerBeat;
+    });
+    this.u32[base / 4] = segments.length;
+  }
+
+  /** Replaces click grid table `table & 1`. `segments` must be sorted by `startFrame`. */
+  writeClicks(table: number, segments: readonly ClickSegment[]): void {
+    if (segments.length > OXIDAW_MAX_CLICK_SEGMENTS) {
+      throw new RangeError(`${segments.length} click segments`);
+    }
+    const base = clickTableOffset(table);
+    segments.forEach((segment, i) => {
+      const at = base + CLICK_HEADER_SIZE + i * CLICK_SEGMENT_SIZE;
+      this.u32[(at + CLICK_FIELD_OFFSET.START_FRAME) / 4] = segment.startFrame;
+      // Two u16s in one word, `clicks_per_bar` in the low half.
+      this.u32[(at + CLICK_FIELD_OFFSET.CLICKS_PER_BAR) / 4] =
+        segment.clicksPerBar | (segment.firstClickInBar << 16);
+      this.f64[(at + CLICK_FIELD_OFFSET.FRAMES_PER_CLICK) / 8] = segment.framesPerClick;
     });
     this.u32[base / 4] = segments.length;
   }

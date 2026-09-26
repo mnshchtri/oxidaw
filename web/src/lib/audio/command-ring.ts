@@ -133,8 +133,34 @@ export class CommandRingProducer {
     });
   }
 
-  play(sampleOffset = 0): boolean {
-    return this.push({ tag: CommandTag.TRANSPORT_PLAY, targetId: 0, value: 0, sampleOffset });
+  /** `CMD_TRANSPORT_PLAY`; `countInFrames` (a u32) holds the playhead for a count-in first (v5). */
+  play(sampleOffset = 0, countInFrames = 0): boolean {
+    return this.push({
+      tag: CommandTag.TRANSPORT_PLAY,
+      targetId: clamp(Math.round(countInFrames), 0, 0xffff_ffff),
+      value: 0,
+      sampleOffset,
+    });
+  }
+
+  /** `CMD_METRONOME` (v5): the grid click on or off. */
+  setMetronome(on: boolean): boolean {
+    return this.push({
+      tag: CommandTag.METRONOME,
+      targetId: 0,
+      value: on ? 1 : 0,
+      sampleOffset: 0,
+    });
+  }
+
+  /** `CMD_METRONOME_GAIN` (v5): linear click gain. */
+  setMetronomeGain(linearGain: number): boolean {
+    return this.push({
+      tag: CommandTag.METRONOME_GAIN,
+      targetId: 0,
+      value: clamp(linearGain, 0, 1),
+      sampleOffset: 0,
+    });
   }
 
   stop(sampleOffset = 0): boolean {
