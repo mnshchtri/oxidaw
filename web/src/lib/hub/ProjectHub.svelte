@@ -1,8 +1,10 @@
 <script lang="ts">
   // The landing page (docs/adr/0008): lists this browser's projects and
-  // creates new ones. Projects live in IndexedDB only — there is no account
-  // or server sync yet, and the page says so.
+  // creates new ones. Projects live in IndexedDB; when the server offers
+  // accounts (ADR-0017), the account panel signs in. Syncing projects to
+  // the account arrives in M5b.
   import { onMount } from 'svelte';
+  import AccountPanel from '../account/AccountPanel.svelte';
   import Icon from '../ui/Icon.svelte';
   import {
     createProject,
@@ -91,9 +93,12 @@
       <Icon name="logo-mark" size={24} />
       <h1>oxidaw</h1>
     </div>
-    <button type="button" class="primary" onclick={openForm} data-testid="new-project-button">
-      <Icon name="plus" size={14} /> New project
-    </button>
+    <div class="header-actions">
+      <AccountPanel />
+      <button type="button" class="primary" onclick={openForm} data-testid="new-project-button">
+        <Icon name="plus" size={14} /> New project
+      </button>
+    </div>
   </header>
 
   {#if creating}
@@ -238,6 +243,12 @@
   h2 {
     margin: 0 0 0.25rem;
     font-size: 1rem;
+  }
+
+  .header-actions {
+    display: flex;
+    align-items: center;
+    gap: 0.75rem;
   }
 
   .hub-header button {

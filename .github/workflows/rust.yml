@@ -30,6 +30,23 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    # oxidaw-server's tests run against a real database: #[sqlx::test]
+    # creates a fresh one per test from DATABASE_URL (ADR-0017 §7).
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: oxidaw
+          POSTGRES_PASSWORD: oxidaw
+          POSTGRES_DB: oxidaw
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U oxidaw"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://oxidaw:oxidaw@localhost:5432/oxidaw
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

@@ -28,11 +28,20 @@ const crossOriginIsolationHeaders = {
   [COEP_HEADER]: COEP_VALUE,
 };
 
+// The API (ADR-0017 §6). In production oxidaw-server serves this app and
+// the API from one origin; in development and preview Vite forwards `/api`
+// to a locally running server. With no server there, `/api/v1/meta` fails
+// and the app simply doesn't offer accounts.
+const apiProxy = {
+  '/api': { target: process.env.OXIDAW_API_URL ?? 'http://localhost:8080' },
+};
+
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [svelte()],
   server: {
     headers: crossOriginIsolationHeaders,
+    proxy: apiProxy,
     // Tests read the schema golden fixture from the Rust crate
     // (src/lib/project/model.test.ts), outside Vite's default allow-list.
     // Only under Vitest: the dev server has no reason to serve it.
@@ -40,7 +49,7 @@ export default defineConfig({
       ? { allow: ['.', '../crates/oxidaw-project/tests/fixtures'] }
       : undefined,
   },
-  preview: { headers: crossOriginIsolationHeaders },
+  preview: { headers: crossOriginIsolationHeaders, proxy: apiProxy },
   // Without this, vitest resolves svelte's server-side (SSR) build even in
   // its browser-like happy-dom environment, and `mount()` throws — this is
   // the documented workaround from @sveltejs/vite-plugin-svelte for running

@@ -1,53 +1,99 @@
-//! Axum API server: auth, projects, uploads, presets, render jobs.
-//!
-//! Real endpoints land at M5 (see `docs/adr/0006-backend-stack.md` and
-//! `docs/MILESTONES.md`). This M0 stub only wires up `tracing` and a single
-//! health-check route so the crate is a runnable, testable binary from day
-//! one, and so `deploy/`'s Dockerfile/Helm skeleton has something real to
-//! point at.
+//! `oxidaw-server`: serves the API (and, with `OXIDAW_WEB_DIR`, the web
+//! app). `oxidaw-server reset-password <email>` sets a new password read
+//! from stdin; with no email delivery yet, that is how an operator helps
+//! someone who forgot theirs (ADR-0017 §2).
 
-use axum::{routing::get, Router};
+use std::process::ExitCode;
+
+use oxidaw_server::config::Config;
+use oxidaw_server::{app, auth, serve, AppState, MIGRATOR};
+use sqlx::postgres::PgPoolOptions;
+use tokio::io::AsyncBufReadExt;
+use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
-async fn main() {
-    tracing_subscriber::fmt::init();
+async fn main() -> ExitCode {
+    let config = match Config::from_env() {
+        Ok(config) => config,
+        Err(error) => {
+            eprintln!("oxidaw-server: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    init_tracing(config.log_json);
 
-    let app = Router::new().route("/healthz", get(healthz));
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>()
+        .as_slice()
+    {
+        [] | ["serve"] => run(config).await,
+        ["reset-password", email] => reset_password(config, email).await,
+        _ => Err("usage: oxidaw-server [serve | reset-password <email>]".into()),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            tracing::error!("{error}");
+            ExitCode::FAILURE
+        }
+    }
+}
 
-    let listener = tokio::net::TcpListener::bind("0.0.0.0:8080")
+type BoxError = Box<dyn std::error::Error>;
+
+fn init_tracing(json: bool) {
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("info,tower_http=info,sqlx=warn"));
+    let builder = tracing_subscriber::fmt().with_env_filter(filter);
+    if json {
+        builder.json().init();
+    } else {
+        builder.init();
+    }
+}
+
+async fn connect(config: &Config) -> Result<sqlx::PgPool, BoxError> {
+    let db = PgPoolOptions::new()
+        .max_connections(10)
+        .connect(&config.database_url)
         .await
-        .expect("failed to bind to 0.0.0.0:8080");
-    tracing::info!(
-        "oxidaw-server listening on {}",
-        listener.local_addr().unwrap()
-    );
-
-    axum::serve(listener, app).await.expect("server error");
+        .map_err(|e| format!("can't connect to DATABASE_URL: {e}"))?;
+    MIGRATOR
+        .run(&db)
+        .await
+        .map_err(|e| format!("migrations failed: {e}"))?;
+    Ok(db)
 }
 
-async fn healthz() -> &'static str {
-    "ok"
+async fn run(config: Config) -> Result<(), BoxError> {
+    let db = connect(&config).await?;
+    let router = app(AppState::new(db, &config), &config);
+    let listener = tokio::net::TcpListener::bind(config.listen)
+        .await
+        .map_err(|e| format!("can't listen on {}: {e}", config.listen))?;
+    tracing::info!(address = %config.listen, web_dir = ?config.web_dir, "oxidaw-server listening");
+    serve(listener, router).await?;
+    Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::body::Body;
-    use axum::http::{Request, StatusCode};
-    use tower::ServiceExt;
-
-    #[tokio::test]
-    async fn healthz_returns_ok() {
-        let app = Router::new().route("/healthz", get(healthz));
-        let response = app
-            .oneshot(
-                Request::builder()
-                    .uri("/healthz")
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
+async fn reset_password(config: Config, email: &str) -> Result<(), BoxError> {
+    eprintln!("New password for {email} (one line on stdin):");
+    let mut line = String::new();
+    tokio::io::BufReader::new(tokio::io::stdin())
+        .read_line(&mut line)
+        .await?;
+    let password = line.trim_end_matches(['\r', '\n']).to_owned();
+    let db = connect(&config).await?;
+    if auth::reset_password(&db, email, password)
+        .await
+        .map_err(|e| e.to_string())?
+    {
+        eprintln!("Password changed; every session of {email} has been signed out.");
+        Ok(())
+    } else {
+        Err(format!("no account for {email}").into())
     }
 }

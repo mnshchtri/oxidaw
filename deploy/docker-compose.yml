@@ -2,10 +2,13 @@
 # mounted source), and the Vite dev server (mounted source, HMR). Run from
 # the repo root: `docker compose -f deploy/docker-compose.yml up`.
 #
-# M0 note: oxidaw-server only has /healthz right now — DATABASE_URL/S3_*
-# below are wired for M5 and unused until then. MinIO bucket creation is not
-# automated yet (M5 task); create the `oxidaw` bucket by hand via the console
-# at http://localhost:9001 if you need it before then.
+# oxidaw-server needs Postgres from M5a (accounts); MinIO is used from M5c.
+# MinIO bucket creation is not automated yet (an M5c task); create the
+# `oxidaw` bucket by hand via the console at http://localhost:9001 if you
+# need it before then.
+#
+# For `cargo test` and the Playwright account specs, only Postgres is
+# needed: `docker compose -f deploy/docker-compose.yml up -d postgres`.
 services:
   postgres:
     image: postgres:16-alpine
@@ -48,6 +51,8 @@ services:
       - "8080:8080"
     environment:
       DATABASE_URL: postgres://oxidaw:oxidaw@postgres:5432/oxidaw
+      # Development only; production sets its own from a secret.
+      OXIDAW_JWT_SECRET: local-development-secret-not-for-production
       S3_ENDPOINT: http://minio:9000
       S3_ACCESS_KEY: oxidaw
       S3_SECRET_KEY: oxidaw12345
@@ -69,7 +74,8 @@ services:
     ports:
       - "5173:5173"
     environment:
-      VITE_API_BASE_URL: http://localhost:8080
+      # Vite proxies /api here (web/vite.config.ts).
+      OXIDAW_API_URL: http://server:8080
     depends_on:
       - server
     volumes:

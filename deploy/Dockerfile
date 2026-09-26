@@ -4,11 +4,11 @@
 # a separate nginx/frontend container, per docs/adr/0006-backend-stack.md —
 # one origin avoids CORS/COEP complications between frontend and API.
 #
-# M0 note: `oxidaw-server` currently only has a /healthz route (see
-# crates/oxidaw-server/src/main.rs) — it does not yet serve web/dist or talk
-# to Postgres/MinIO. That wiring lands at M5. This Dockerfile is written
-# against the *target* M5 shape so it doesn't need reworking later; until
-# then `docker build` here produces a runnable-but-minimal image.
+# Since M5a the server serves web/dist (OXIDAW_WEB_DIR below), runs its
+# embedded migrations at startup and needs DATABASE_URL and
+# OXIDAW_JWT_SECRET at run time (ADR-0017 §6); it exits with a message
+# naming whichever is missing. The Helm chart gains them as Secret
+# references in M5d.
 
 # ---- Stage 1: build the frontend ----
 FROM node:22-slim AS web-builder
@@ -40,5 +40,7 @@ COPY --from=rust-builder /workspace/target/release/oxidaw-server ./oxidaw-server
 COPY --from=web-builder /web/dist ./web/dist
 USER nonroot
 EXPOSE 8080
-ENV RUST_LOG=info
+ENV RUST_LOG=info \
+    OXIDAW_WEB_DIR=/app/web/dist \
+    OXIDAW_LOG_FORMAT=json
 ENTRYPOINT ["./oxidaw-server"]
