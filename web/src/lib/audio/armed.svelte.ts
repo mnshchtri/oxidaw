@@ -9,5 +9,8 @@ import { SvelteSet } from 'svelte/reactivity';
 /** Ids of the armed audio tracks. Cleared when a session closes. */
 export const armedTracks = new SvelteSet<string>();
 
-/** Ids of the tracks whose clips inside the loop region are silenced: the tracks of a punch take in progress. */
-export const punchedTracks = new SvelteSet<string>();
+/**
+ * Ids of the tracks whose clips inside the loop region are silenced: the
+ * tracks of a punch or loop recording in progress (ADR-0015 §3).
+ */
+export const silencedTracks = new SvelteSet<string>();

@@ -13,6 +13,7 @@
     | 'plus'
     | 'trash'
     | 'back'
+    | 'chevron'
     | 'mic'
     | 'piano'
     | 'drum'
@@ -70,6 +71,8 @@
     <path d="M10 11v6M14 11v6M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2" />
   {:else if name === 'back'}
     <polyline points="15 18 9 12 15 6" />
+  {:else if name === 'chevron'}
+    <polyline points="9 6 15 12 9 18" />
   {:else if name === 'mic'}
     <rect x="9" y="2" width="6" height="12" rx="3" />
     <path d="M5 10v1a7 7 0 0 0 14 0v-1" />

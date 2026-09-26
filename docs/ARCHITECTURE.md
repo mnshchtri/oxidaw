@@ -185,7 +185,7 @@ sequenceDiagram
     UI->>Rec: start {memory, shmPtr, takes}: open files, skip stale records
     UI->>Ring: CMD_CAPTURE(1), CMD_TRANSPORT_PLAY
     loop every render chunk
-        Engine->>Cap: record {timeline_frame, frames, 128 stereo f32}
+        Engine->>Cap: record {timeline_frame, frames, pass, 128 stereo f32}
         Engine->>Engine: input meter (meters entry 65)
     end
     loop every 20 ms
@@ -197,9 +197,11 @@ sequenceDiagram
     UI->>UI: wait until the engine ran 2 more blocks
     UI->>Rec: stop
     Rec->>OPFS: final drain, patch WAV headers
-    Rec-->>UI: per take: first frame, frames, dropout
+    Rec-->>UI: per take: first frame, frames, dropout,\npasses {pass, timelineFrame, fileFrame, frames}
     UI->>UI: start − latency estimate → beat (tempo map),\ndecode like an import, add assets + clips as one undo step
 ```
+
+Punch and loop recording (R3, [ADR-0015](adr/0015-punch-loop-takes.md) §3) change only the last step. The file always holds the whole take; the clips are windows onto it (`take-window.ts`). A punch take's clip is cut to the region. A loop recording gets one clip per pass: a new `pass` value in the records starts a new pass in the Worker, whose file simply carries on. The latency moves the whole file earlier before the passes are cut to the region, and each clip goes on the lowest free take lane.
 
 ## 8. Sequence: Adding an effect
 

@@ -10,7 +10,11 @@ import {
   addMeterChange,
   addTempoPoint,
   addTrack,
+  bringToTop,
+  compRange,
   importClip,
+  moveToNewLane,
+  removeUnusedTakes,
   duplicateClips,
   MIN_CLIP_FRAMES,
   moveClips,
@@ -39,6 +43,7 @@ import {
   type Clip,
 } from './model';
 import { TempoMap } from './tempo';
+import { visibleSpans } from '../audio/visible-spans';
 
 const asset: Asset = {
   id: 'a0000000-0000-4000-8000-000000000001',
@@ -175,17 +180,24 @@ describe('edits', () => {
     const [a, b] = project.tracks.map((t) => t.id);
     const second = { ...asset, id: 'a0000000-0000-4000-8000-000000000002', name: 'Take 2' };
     const edit = recordTakes([
-      { asset, trackId: a, clip },
+      { asset, trackId: a, clips: [clip] },
       {
         asset: second,
         trackId: b,
-        clip: { ...clip, id: 'c0000000-0000-4000-8000-000000000002', assetId: second.id },
+        // Two loop passes of one file.
+        clips: [2, 3].map((n) => ({
+          ...clip,
+          id: `c0000000-0000-4000-8000-00000000000${n}`,
+          assetId: second.id,
+          name: `take 2.${n - 1}`,
+          lane: n - 2,
+        })),
       },
     ]);
     expect(edit.label).toBe('Record 2 takes');
     edit.apply(project);
     expect(project.assets).toHaveLength(2);
-    expect(project.tracks.map((t) => t.clips.length)).toEqual([1, 1]);
+    expect(project.tracks.map((t) => t.clips.length)).toEqual([1, 2]);
     expect(validateProject(project)).toBeNull();
     edit.revert(project);
     expect(project.assets).toEqual([]);
@@ -447,6 +459,86 @@ describe('clip edits', () => {
     expect(renameClip(project, id, long.name)).toBeNull();
     roundTrip(project, setClipsMuted(project, [id], true), () => {
       expect(project.tracks[0].clips[0].muted).toBe(true);
+    });
+  });
+
+  describe('take lanes', () => {
+    const ID = (n: number) => `c0000000-0000-4000-8000-0000000001${String(n).padStart(2, '0')}`;
+
+    /** Three loop passes of one file over beats 4..8 on lanes 0, 1 and 2; pass 3 plays. */
+    function passes() {
+      const { project, a, b, timing } = setup();
+      const track = project.tracks[0];
+      track.clips = [0, 1, 2].map((n) => ({
+        ...clip,
+        id: ID(n),
+        assetId: long.id,
+        startBeat: 4,
+        offsetFrames: n * 96_000,
+        lengthFrames: 96_000,
+        name: `take 1.${n + 1}`,
+        lane: n,
+      }));
+      return { project, a, b, timing, track };
+    }
+
+    it('moveClips changes lanes, clamped at lane 0', () => {
+      const { project, a } = passes();
+      roundTrip(project, moveClips(project, [ID(2)], 0, 0, 1), () => {
+        expect(project.tracks[0].clips.at(-1)).toMatchObject({ id: ID(2), lane: 3 });
+      });
+      roundTrip(project, moveClips(project, [ID(1), ID(2)], 0, 0, -5), () => {
+        const lanes = project.tracks.find((t) => t.id === a)!.clips.map((c) => c.lane);
+        expect(lanes).toEqual([0, 0, 1]);
+      });
+    });
+
+    it('compRange splits the lane’s take at the range and brings the middle to the top', () => {
+      const { project, timing } = passes();
+      // Beats 5..6 of pass 1 (lane 0).
+      roundTrip(project, compRange(project, project.tracks[0].id, 0, 5, 6, timing), () => {
+        const clips = project.tracks[0].clips;
+        expect(clips.map((c) => [c.lane, c.startBeat, c.offsetFrames, c.lengthFrames])).toEqual([
+          [0, 4, 0, 24_000], // before the range
+          [0, 6, 48_000, 48_000], // after it
+          [1, 4, 96_000, 96_000],
+          [2, 4, 192_000, 96_000],
+          [0, 5, 24_000, 24_000], // the comped piece, on top
+        ]);
+        expect(clips[0].id).toBe(ID(0));
+        const spans = visibleSpans(
+          clips.map((c) => ({
+            start: timing.beatToFrame(c.startBeat),
+            length: c.lengthFrames,
+            muted: c.muted,
+          })),
+        );
+        // Pass 3 plays around the comped beat; pass 1 plays inside it.
+        expect(spans.map((s) => s.length)).toEqual([0, 0, 0, 2, 1]);
+      });
+      expect(compRange(project, project.tracks[0].id, 0, 5, 5, timing)).toBeNull();
+      // A range covering the whole take moves it up uncut.
+      roundTrip(project, compRange(project, project.tracks[0].id, 1, 0, 20, timing), () => {
+        expect(project.tracks[0].clips.map((c) => c.id)).toEqual([ID(0), ID(2), ID(1)]);
+      });
+    });
+
+    it('bringToTop, moveToNewLane and removeUnusedTakes are each one undo step', () => {
+      const { project, a, timing } = passes();
+      roundTrip(project, bringToTop(project, [ID(0)]), () => {
+        expect(project.tracks[0].clips.map((c) => c.id)).toEqual([ID(1), ID(2), ID(0)]);
+      });
+      expect(bringToTop(project, [ID(2)])).toBeNull(); // already on top
+      roundTrip(project, moveToNewLane(project, [ID(0)]), () => {
+        expect(project.tracks[0].clips[0].lane).toBe(3);
+      });
+      project.tracks[0].clips[0].muted = true;
+      const edit = removeUnusedTakes(project, [a], timing);
+      expect(edit?.label).toBe('Remove 1 unused take');
+      roundTrip(project, edit, () => {
+        // Pass 2 is covered by pass 3; muted pass 1 stays.
+        expect(project.tracks[0].clips.map((c) => c.id)).toEqual([ID(0), ID(2)]);
+      });
     });
   });
 });

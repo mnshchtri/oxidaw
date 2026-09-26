@@ -162,6 +162,17 @@ Decisions made while building R3a that this ADR left open or got slightly differ
 7. **Stopped between in and out:** the clip runs from in to where the take ended. Stopped before in: no clip, and the file is cleaned up with other unused assets on the next open.
 8. **Where it's drawn.** The strip is its own 14 px row above the ruler, and the region is also shaded faintly across the lanes. Right-clicking the region gives Loop, Punch and "Clear loop region".
 
+## Amendments during R3b
+
+1. **A lone short pass is kept.** "An unfinished last pass shorter than a bar is dropped" only applies when there's an earlier pass to keep. A loop recording stopped before its first wrap keeps its one pass, however short, like a plain take.
+2. **Pass numbering.** Clips are numbered by the passes that got a clip: "take 3.1" is the first pass kept, so a pre-roll-only first pass doesn't leave a gap in the names.
+3. **New takes use the lowest free lane in every mode,** not just loop recording: a plain or punch take over an existing clip lands on lane 1.
+4. **Comp versus move on a lane.** On a take lane, dragging a clip's body chooses a comp range and dragging its name strip moves the clip (like Logic's Quick Swipe). The edges still trim. Dragging on empty lane space also comps.
+5. **"Bring to top" takes the whole pass.** Clicking a take on a lane brings every piece of it on that lane (same asset, same lane) to the top, so a pass that was comped before comes back whole.
+6. **Moving between lanes.** Dragging a clip over a take lane moves it to that lane (and track); over a track's own row it keeps its lane. The lane is clamped at 0. "Past the last lane moves to the next track" falls out of this: below the last lane is the next track's row.
+7. **"Remove unused takes" doesn't ask.** It's one undo step, so it deletes straight away, like Delete. It works on the tracks of the selected clips and leaves muted clips alone, since muting was a choice.
+8. **Lanes shown.** An expanded track shows lanes 0 to its highest lane in use; "Move to new lane" (the context menu) makes the next one. Expanded tracks are remembered in `localStorage` (`oxidaw.expandedTracks`).
+
 ## Links
 
 - ADR-0010 (beats and frames), ADR-0012 §2 and §4 (capture records, takes), ADR-0013 §1, §2 and §6 (latest on top, visible spans, E2), ADR-0014 §2 (count-in).

@@ -6,7 +6,7 @@
 // input stays in memory and no files are written.
 
 import type { CapturedInput } from './onset';
-import type { TakeChannels } from './take-recorder';
+import type { TakeChannels, TakePass } from './take-recorder';
 
 export interface TakeRequest {
   /** The asset the take becomes; its file is `projects/<projectId>/audio/<assetId>`. */
@@ -22,6 +22,8 @@ export interface TakeResult {
   channels: 1 | 2;
   sizeBytes: number;
   dropout: boolean;
+  /** Where each loop pass is in the file; one for a take without Loop. */
+  passes: TakePass[];
 }
 
 export type RecorderRequest =

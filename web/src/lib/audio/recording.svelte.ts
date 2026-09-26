@@ -13,22 +13,40 @@
 //
 // Punch (ADR-0015 §3, Punch on and Loop off): play from a bar before
 // punch-in (or earlier, from the playhead), record the whole time, keep
-// only `[in, out]` as the clip, and stop a bar after punch-out. Loop
-// recording (Loop on) is R3b; until then Record is blocked while Loop is on.
+// only `[in, out]` as the clip, and stop a bar after punch-out.
+//
+// Loop recording (Loop on): play from the playhead (or the loop start, if
+// the playhead is past the region) and record until Stop. The Worker
+// writes one file and reports where each pass through the region is in
+// it; every pass becomes a clip on its own take lane, the last on top.
 
 import { nextTakeName } from '../project/edits';
 import { TempoMap } from '../project/tempo';
 import { sessionStore } from '../project/session-store.svelte';
-import { armedTracks, punchedTracks } from './armed.svelte';
+import { armedTracks, silencedTracks } from './armed.svelte';
 import { audioInput } from './audio-input.svelte';
 import { engineStore } from './engine-store.svelte';
 import { metronome } from './metronome.svelte';
 import { RecorderClient } from './recorder-client';
-import type { TakeRequest } from './recorder-protocol';
+import type { TakeRequest, TakeResult } from './recorder-protocol';
 import { sessionAudio, type RecordedTake } from './session-audio.svelte';
+import { loopTakeClips, takeClip, type TakeClip } from './take-window';
 import { blocksPassed, until } from './wait';
 
 export type RecordingState = 'idle' | 'starting' | 'recording' | 'stopping';
+
+/** Timeline frames, `endFrame` exclusive. */
+interface FrameRange {
+  startFrame: number;
+  endFrame: number;
+}
+
+/** How the takes become clips (ADR-0015 §3). */
+type Mode =
+  | { kind: 'plain' }
+  | { kind: 'punch'; window: FrameRange }
+  /** `minLastFrames`: a bar, the shortest unfinished last pass that's kept. */
+  | { kind: 'loop'; region: FrameRange; minLastFrames: number };
 
 interface PendingTake {
   assetId: string;
@@ -44,8 +62,7 @@ class Recording {
   private takes: PendingTake[] = [];
   /** Frames the takes move earlier, fixed when the recording starts. */
   private compensationFrames = 0;
-  /** A punch take's `[in, out)` in timeline frames; `null` for a plain take. */
-  private punch: { startFrame: number; endFrame: number } | null = null;
+  private mode: Mode = { kind: 'plain' };
   /** Unsubscribes the punch take's auto-stop. */
   private stopWatch: (() => void) | null = null;
 
@@ -66,7 +83,6 @@ class Recording {
       return 'Recording needs cross-origin isolation (see the Engine panel)';
     if (metronome.calibrating) return 'Measuring the input latency…';
     if (armedTracks.size === 0) return 'Arm a track to record';
-    if (sessionStore.project?.loopEnabled) return 'Turn Loop off to record';
     if (!audioInput.isOpen) return audioInput.error ?? 'The audio input isn’t open';
     return null;
   }
@@ -129,16 +145,25 @@ class Recording {
       if (!transport?.setCapture(true)) throw new Error('the engine’s command queue is full');
       const tempo = TempoMap.of(project);
       let playhead = transport.getTelemetry().playheadFrames;
-      if (project.punchEnabled && project.loop) {
-        const rate = target.sampleRate;
-        const punch = {
-          startFrame: tempo.beatToFrame(project.loop.startBeat, rate),
-          endFrame: tempo.beatToFrame(project.loop.endBeat, rate),
-        };
-        const preRoll = tempo.countInFrames(project.loop.startBeat, rate);
-        playhead = Math.max(0, Math.min(playhead, punch.startFrame - preRoll));
+      const rate = target.sampleRate;
+      const loop = project.loop;
+      const region = loop && {
+        startFrame: tempo.beatToFrame(loop.startBeat, rate),
+        endFrame: tempo.beatToFrame(loop.endBeat, rate),
+      };
+      if (loop && region && project.loopEnabled) {
+        if (playhead >= region.endFrame) {
+          playhead = region.startFrame;
+          engineStore.seek(playhead);
+        }
+        const minLastFrames = tempo.countInFrames(loop.startBeat, rate);
+        this.mode = { kind: 'loop', region, minLastFrames };
+        for (const track of tracks) silencedTracks.add(track.id);
+      } else if (loop && region && project.punchEnabled) {
+        const preRoll = tempo.countInFrames(loop.startBeat, rate);
+        playhead = Math.max(0, Math.min(playhead, region.startFrame - preRoll));
         engineStore.seek(playhead);
-        const stopAt = punch.endFrame + tempo.countInFrames(project.loop.endBeat, rate);
+        const stopAt = region.endFrame + tempo.countInFrames(loop.endBeat, rate);
         // Telemetry can still show the playhead from before the seek, so
         // it must be seen before `stopAt` once before it counts as past it.
         let seekSeen = false;
@@ -147,15 +172,12 @@ class Recording {
           if (at < stopAt) seekSeen = true;
           else if (seekSeen && this.state === 'recording') void this.stop();
         });
-        this.punch = punch;
-        for (const track of tracks) punchedTracks.add(track.id);
+        this.mode = { kind: 'punch', window: region };
+        for (const track of tracks) silencedTracks.add(track.id);
       }
       let countIn = 0;
       if (metronome.countIn) {
-        countIn = tempo.countInFrames(
-          tempo.frameToBeat(playhead, target.sampleRate),
-          target.sampleRate,
-        );
+        countIn = tempo.countInFrames(tempo.frameToBeat(playhead, rate), rate);
       }
       await engineStore.playSession(countIn);
       this.state = 'recording';
@@ -164,7 +186,7 @@ class Recording {
       engineStore.transport?.setCapture(false);
       await this.client?.stop().catch(() => []);
       this.takes = [];
-      this.endPunch();
+      this.resetMode();
       this.state = 'idle';
     }
   }
@@ -186,16 +208,15 @@ class Recording {
       for (const result of results) {
         const take = byAsset.get(result.assetId);
         if (!take || result.startFrame === null || result.frames === 0) continue;
-        const startFrame = result.startFrame - this.compensationFrames;
-        // Stopped before punch-in: nothing to keep. The file is cleaned up
-        // on the next open, like any asset without a clip.
-        if (this.punch && startFrame + result.frames <= this.punch.startFrame) continue;
+        // Nothing to keep (stopped before punch-in, or in the pre-roll):
+        // the file is cleaned up on the next open, like any asset without a clip.
+        const clips = this.clipsOf(result, take.name);
+        if (clips.length === 0) continue;
         recorded.push({
           ...take,
           channels: result.channels,
           sizeBytes: result.sizeBytes,
-          startFrame,
-          window: this.punch ?? undefined,
+          clips,
           dropout: result.dropout,
         });
       }
@@ -208,16 +229,41 @@ class Recording {
       this.error = `Recording failed: ${message(error)}`;
     } finally {
       this.takes = [];
-      this.endPunch();
+      this.resetMode();
       this.state = 'idle';
     }
   }
 
-  private endPunch(): void {
+  /** Where a finished take's clips go, for the recording's mode. */
+  private clipsOf(result: TakeResult, name: string): (TakeClip & { name?: string })[] {
+    const mode = this.mode;
+    const startFrame = result.startFrame! - this.compensationFrames;
+    switch (mode.kind) {
+      case 'plain':
+        return [takeClip(startFrame, result.frames)];
+      case 'punch':
+        if (startFrame + result.frames <= mode.window.startFrame) return [];
+        return [takeClip(startFrame, result.frames, mode.window)];
+      case 'loop': {
+        // "Guitar take 3" → "take 3.1", "take 3.2", …
+        const label = name.slice(name.lastIndexOf('take '));
+        const clips = loopTakeClips(
+          result.passes,
+          result.frames,
+          this.compensationFrames,
+          mode.region,
+          mode.minLastFrames,
+        );
+        return clips.map((clip, i) => ({ ...clip, name: `${label}.${i + 1}` }));
+      }
+    }
+  }
+
+  private resetMode(): void {
     this.stopWatch?.();
     this.stopWatch = null;
-    this.punch = null;
-    punchedTracks.clear();
+    this.mode = { kind: 'plain' };
+    silencedTracks.clear();
   }
 
   /** The Record button and R: starts recording, or stops one in progress. */
@@ -241,7 +287,7 @@ class Recording {
     this.client?.terminate();
     this.client = null;
     this.takes = [];
-    this.endPunch();
+    this.resetMode();
     this.state = 'idle';
     this.error = null;
     armedTracks.clear();

@@ -101,6 +101,42 @@ describe('TakeRecorder', () => {
     expect(samples[384]).toBe(1);
   });
 
+  it('starts a pass at each loop wrap without filling the jump back', () => {
+    const file = new MemoryFile();
+    const take = new TakeRecorder(file, 'in1', 48_000);
+    take.push(1000, stereo(0, 128), 128); // the first pass starts inside the region
+    take.push(1128, stereo(0, 72), 72, 0);
+    take.push(500, stereo(0, 128), 128, 1); // wrapped to the loop start
+    take.push(628, stereo(0, 128), 128, 1);
+    take.push(500, stereo(0, 50), 50, 2);
+    take.finish();
+    expect(take.dropout).toBe(false);
+    expect(take.frames).toBe(506);
+    expect(take.passes).toEqual([
+      { pass: 0, timelineFrame: 1000, fileFrame: 0, frames: 200 },
+      { pass: 1, timelineFrame: 500, fileFrame: 200, frames: 256 },
+      { pass: 2, timelineFrame: 500, fileFrame: 456, frames: 50 },
+    ]);
+  });
+
+  it('fills a dropout inside a pass, and a dropout across a wrap only shortens the passes', () => {
+    const file = new MemoryFile();
+    const take = new TakeRecorder(file, 'in1', 48_000);
+    take.push(500, stereo(1, 128), 128, 0);
+    take.push(756, stereo(1, 128), 128, 0); // one record lost inside pass 0
+    // Pass 0's last record and pass 1's first are lost: pass 1 starts late.
+    take.push(628, stereo(1, 128), 128, 1);
+    take.finish();
+    expect(take.dropout).toBe(true);
+    expect(take.passes).toEqual([
+      { pass: 0, timelineFrame: 500, fileFrame: 0, frames: 384 },
+      { pass: 1, timelineFrame: 628, fileFrame: 384, frames: 128 },
+    ]);
+    const samples = file.samples();
+    expect(samples.slice(128, 256).every((s) => s === 0)).toBe(true);
+    expect(samples[384]).toBe(1);
+  });
+
   it('records nothing when the transport never played', () => {
     const file = new MemoryFile();
     const take = new TakeRecorder(file, 'in1', 48_000);
@@ -120,7 +156,7 @@ describe('CaptureRingReader', () => {
     const word = (field: number) => (CAPTURE_OFFSET + field) / 4;
     u32[word(CAPTURE_FIELD_OFFSET.RING_BYTE_OFFSET)] = ringOffset;
     u32[word(CAPTURE_FIELD_OFFSET.RING_CAPACITY)] = capacity;
-    const write = (timelineFrame: number, value: number) => {
+    const write = (timelineFrame: number, value: number, pass = 0) => {
       const w = u32[word(CAPTURE_FIELD_OFFSET.WRITE_INDEX)];
       const r = u32[word(CAPTURE_FIELD_OFFSET.READ_INDEX)];
       if ((w - r) >>> 0 >= capacity) {
@@ -130,6 +166,7 @@ describe('CaptureRingReader', () => {
       const at = ringOffset + (w % capacity) * CAPTURE_RECORD_BYTES;
       u32[at / 4] = timelineFrame;
       u32[at / 4 + 1] = 128;
+      u32[at / 4 + 2] = pass;
       f32.fill(value, (at + CAPTURE_RECORD_HEADER_BYTES) / 4, (at + CAPTURE_RECORD_BYTES) / 4);
       u32[word(CAPTURE_FIELD_OFFSET.WRITE_INDEX)] = (w + 1) >>> 0;
     };
@@ -147,6 +184,16 @@ describe('CaptureRingReader', () => {
     expect(reader.drain(collect)).toBe(4);
     expect(seen).toEqual([0, 1, 2, 3, 4, 5, 6].map((n) => [n * 128, n]));
     expect(reader.dropped).toBe(0);
+  });
+
+  it('hands over each record’s loop pass', () => {
+    const engine = fakeEngine();
+    const reader = new CaptureRingReader(engine.buffer, 0);
+    engine.write(0, 0, 0);
+    engine.write(128, 0, 3);
+    const passes: number[] = [];
+    reader.drain((_frame, _pcm, _frames, pass) => passes.push(pass));
+    expect(passes).toEqual([0, 3]);
   });
 
   it('a full ring counts drops; skipToEnd discards stale records', () => {

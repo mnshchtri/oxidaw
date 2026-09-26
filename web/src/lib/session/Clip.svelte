@@ -3,6 +3,10 @@
   // waveform drawn from the decoder's peaks. Pressing it selects it and may
   // start a drag: its outer edges trim, the rest moves (ADR-0013 §4). The
   // Timeline runs the drag; this reports where it started.
+  //
+  // On a take lane (ADR-0015 §4) the name strip moves the clip and the
+  // body below it chooses a comp range instead; the parts that other
+  // clips cover are dimmed.
   import { sessionAudio } from '../audio/session-audio.svelte';
   import { validateName, type Asset, type Clip } from '../project/model';
   import type { ClipZone } from './clip-drag';
@@ -14,6 +18,8 @@
     pxPerFrame,
     selected,
     renaming = false,
+    onLane = false,
+    covered = [],
     onpress,
     onselect,
     onmenu,
@@ -27,7 +33,11 @@
     selected: boolean;
     /** Shows a name field in place of the label. */
     renaming?: boolean;
-    onpress: (event: PointerEvent, zone: ClipZone) => void;
+    /** Drawn on a take lane: the body comps rather than moves. */
+    onLane?: boolean;
+    /** The parts that don't play, in px from the clip's left edge. */
+    covered?: { left: number; width: number }[];
+    onpress: (event: PointerEvent, zone: ClipZone | 'comp') => void;
     /** Enter on the focused clip; `additive` with Shift or Ctrl/Cmd. */
     onselect: (additive: boolean) => void;
     /** Right-click, the Menu key or Shift+F10. */
@@ -48,12 +58,21 @@
   const widthPx = $derived(Math.max(2, clip.lengthFrames * pxPerFrame));
   const label = $derived(clip.name ?? asset?.name ?? '');
   const edgePx = $derived(Math.min(EDGE_PX, widthPx / 4));
-  let zone = $state<ClipZone>('move');
+  /** How much of it plays, for tests and styling. */
+  const playing = $derived(
+    covered.length === 0
+      ? 'all'
+      : covered.reduce((sum, part) => sum + part.width, 0) >= widthPx - 0.5
+        ? 'none'
+        : 'part',
+  );
+  let zone = $state<ClipZone | 'comp'>('move');
 
-  function zoneAt(event: PointerEvent): ClipZone {
+  function zoneAt(event: PointerEvent): ClipZone | 'comp' {
     const x = event.clientX - (event.currentTarget as HTMLElement).getBoundingClientRect().left;
     if (x < edgePx) return 'trim-start';
     if (x > widthPx - edgePx) return 'trim-end';
+    if (onLane && !(event.target as Element).closest('.name')) return 'comp';
     return 'move';
   }
 
@@ -144,6 +163,8 @@
   }}
   data-testid="clip"
   data-clip-id={clip.id}
+  data-lane={clip.lane}
+  data-playing={onLane ? playing : undefined}
   data-asset-status={assetState?.status ?? 'loading'}
 >
   {#if renaming}
@@ -175,6 +196,9 @@
       {label}
     </span>
   {/if}
+  {#each covered as part (part.left)}
+    <div class="covered" style:left="{part.left}px" style:width="{part.width}px"></div>
+  {/each}
   {#if assetState?.status === 'error'}
     <span class="problem" title={assetState.message}>Audio unavailable</span>
   {:else}
@@ -200,6 +224,10 @@
 
   .clip[data-zone='move'] {
     cursor: grab;
+  }
+
+  .clip[data-zone='comp'] {
+    cursor: text;
   }
 
   .clip[data-zone='trim-start'],
@@ -242,6 +270,14 @@
     white-space: nowrap;
     text-overflow: ellipsis;
     background: color-mix(in srgb, var(--track-color) 60%, black);
+  }
+
+  .covered {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    background: color-mix(in srgb, var(--dw-bg) 60%, transparent);
+    pointer-events: none;
   }
 
   .dropout {

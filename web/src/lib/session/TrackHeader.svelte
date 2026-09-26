@@ -20,6 +20,7 @@
   import { TempoMap } from '../project/tempo';
   import Meter from './Meter.svelte';
   import { deleteTrack, formatVolume, updateTrack } from './actions';
+  import { expandedTracks } from './expanded.svelte';
   import { TRACK_KIND_ICONS } from './track-kind-icons';
   import { rack } from '../effects/rack.svelte';
 
@@ -41,6 +42,21 @@
 
 <div class="track-header" style:--track-color={track.color} data-testid="track-header">
   <div class="top">
+    {#if track.kind === 'audio'}
+      {@const expanded = expandedTracks.has(track.id)}
+      <button
+        type="button"
+        class="icon-button expand"
+        class:expanded
+        aria-expanded={expanded}
+        aria-label={`${expanded ? 'Hide' : 'Show'} take lanes of ${track.name}`}
+        title={expanded ? 'Hide take lanes' : 'Show take lanes'}
+        onclick={() => expandedTracks.toggle(track.id)}
+        data-testid="expand-button"
+      >
+        <Icon name="chevron" size={12} />
+      </button>
+    {/if}
     <input
       type="color"
       class="swatch"
@@ -239,6 +255,19 @@
     background: transparent;
     border-color: transparent;
     color: var(--dw-text-dim);
+  }
+
+  .expand {
+    padding: 0.2rem 0.05rem;
+    margin-right: -0.2rem;
+  }
+
+  .expand :global(.icon) {
+    transition: rotate 0.1s;
+  }
+
+  .expand.expanded :global(.icon) {
+    rotate: 90deg;
   }
 
   .delete:hover {

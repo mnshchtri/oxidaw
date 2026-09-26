@@ -14,6 +14,19 @@ export interface TakeSink {
   write(data: Uint8Array, options: { at: number }): number;
 }
 
+/**
+ * A run of the take recorded in one loop pass (ADR-0015 §3): where it
+ * starts on the timeline and in the file. A take recorded without Loop is
+ * one pass.
+ */
+export interface TakePass {
+  /** Loop wraps since play, from the capture records. */
+  pass: number;
+  timelineFrame: number;
+  fileFrame: number;
+  frames: number;
+}
+
 /** A gap longer than this in the timeline isn't a dropout but a jump (a seek), and isn't filled. */
 const MAX_FILLED_GAP_SECONDS = 10;
 
@@ -24,6 +37,8 @@ export class TakeRecorder {
   frames = 0;
   /** Whether audio was lost (the ring overflowed) or the timeline jumped. */
   dropout = false;
+  /** The take's passes, in order; the last one is still growing. */
+  readonly passes: TakePass[] = [];
 
   private readonly width: number;
   private pending = new Float32Array(0);
@@ -42,18 +57,24 @@ export class TakeRecorder {
 
   /** Where the next record's first frame should fall on the timeline. */
   private get expectedFrame(): number {
-    return (this.startFrame ?? 0) + this.frames + this.pendingFrames;
+    const last = this.passes[this.passes.length - 1];
+    return last.timelineFrame + last.frames;
   }
 
   /**
    * Adds one capture record. Records from while the transport was stopped
    * (pre-roll) are skipped. A forward gap in the timeline — records the
    * engine dropped — is filled with silence so the rest stays in time.
+   * A new loop pass starts a new `TakePass` instead: the timeline jumped
+   * back, and the file simply carries on.
    */
-  push(timelineFrame: number, pcm: Float32Array, frames: number): void {
+  push(timelineFrame: number, pcm: Float32Array, frames: number, pass = 0): void {
     if (timelineFrame === CAPTURE_STOPPED || frames === 0) return;
-    if (this.startFrame === null) {
-      this.startFrame = timelineFrame;
+    const last = this.passes[this.passes.length - 1];
+    if (this.startFrame === null) this.startFrame = timelineFrame;
+    if (!last || last.pass !== pass) {
+      const fileFrame = this.frames + this.pendingFrames;
+      this.passes.push({ pass, timelineFrame, fileFrame, frames: 0 });
     } else if (timelineFrame !== this.expectedFrame) {
       this.dropout = true;
       const gap = timelineFrame - this.expectedFrame;
@@ -100,5 +121,6 @@ export class TakeRecorder {
       for (let i = 0; i < frames; i++) this.pending[at++] = pcm[i * 2 + channel];
     }
     this.pendingFrames += frames;
+    this.passes[this.passes.length - 1].frames += frames;
   }
 }
