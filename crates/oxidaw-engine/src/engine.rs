@@ -2032,7 +2032,12 @@ mod tests {
         };
         publish_with_effects(view, 1, &[c], &[limiter]);
         let mut out = vec![0.0f32; 128 * NUM_CHANNELS];
-        engine.process_block(view, SampleMemory::from_mut_slice(&mut memory), &mut out, 128);
+        engine.process_block(
+            view,
+            SampleMemory::from_mut_slice(&mut memory),
+            &mut out,
+            128,
+        );
         // Below the ceiling the limiter only delays: silence for its
         // latency, then the clip.
         let latency = Limiter::latency(48_000.0);
