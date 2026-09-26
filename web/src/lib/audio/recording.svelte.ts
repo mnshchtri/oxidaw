@@ -54,7 +54,7 @@ class Recording {
   /** Why Record is disabled, or `null` when it isn't. */
   get blockedReason(): string | null {
     if (!sessionAudio.canPlay)
-      return 'Recording needs cross-origin isolation (see the audio panel)';
+      return 'Recording needs cross-origin isolation (see the Engine panel)';
     if (armedTracks.size === 0) return 'Arm a track to record';
     if (!audioInput.isOpen) return audioInput.error ?? 'The audio input isn’t open';
     return null;

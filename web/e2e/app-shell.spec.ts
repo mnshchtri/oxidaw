@@ -1,4 +1,5 @@
 import { test, expect } from '@playwright/test';
+import { openEngineDrawer } from './helpers';
 
 // These run against `npm run preview`, i.e. the real production build in
 // dist/ — so a green run proves the production-build serving path sets the
@@ -33,7 +34,10 @@ test('the page is cross-origin isolated', async ({ page }) => {
   // …and the capability it gates, which is what M1's ring buffer needs.
   expect(await page.evaluate(() => typeof SharedArrayBuffer === 'function')).toBe(true);
 
-  const status = page.getByTestId('isolation-status');
+  // All good, so no warning above the page; the Engine drawer still says so.
+  await expect(page.getByTestId('isolation-status')).toHaveCount(0);
+  await openEngineDrawer(page);
+  const status = page.getByTestId('audio-panel').getByTestId('isolation-status');
   await expect(status).toBeVisible();
   await expect(status).toHaveAttribute('data-isolated', 'true');
   await expect(status).toHaveAttribute('data-cross-origin-isolated', 'true');

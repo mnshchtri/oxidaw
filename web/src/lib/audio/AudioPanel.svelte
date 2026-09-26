@@ -12,6 +12,8 @@
   // `engineStore.start()` -> `loadEngine()`) to happen synchronously within
   // a user-gesture handler, which is why engine loading is wired to this
   // button's `onclick` rather than an `$effect` that runs on mount.
+  import { currentIsolationStatus } from '../cross-origin-isolation';
+  import IsolationStatus from '../ui/IsolationStatus.svelte';
   import { FREQUENCY_RANGE_HZ } from './layout';
   import { engineStore } from './engine-store.svelte';
 
@@ -26,6 +28,7 @@
 </script>
 
 <section class="audio-panel" data-testid="audio-panel">
+  <IsolationStatus isolation={currentIsolationStatus()} />
   <div class="row">
     <button
       type="button"
