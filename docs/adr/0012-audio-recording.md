@@ -1,7 +1,7 @@
 # ADR-0012: Audio recording — hardware input through the engine, a capture ring drained by a Worker, takes as WAV assets
 
 ## Status
-Proposed. Pulls M4's recording bullet (`docs/MILESTONES.md`) ahead of M3 phases 3b–3d at the user's request, so a guitar can be recorded through an audio interface (e.g. a Focusrite Scarlett). M4's editing work (move/trim/split, loop) is unchanged and not part of this ADR. Builds on [ADR-0001](0001-audio-runtime-wasm-audioworklet.md) (engine in one AudioWorklet), [ADR-0002](0002-main-thread-audio-thread-communication.md) (SAB rings, no `Atomics.wait` on the main thread), [ADR-0009](0009-audio-tracks.md) (OPFS assets, sample memory), [ADR-0010](0010-tempo-map.md) (clips anchored in beats) and [ADR-0011](0011-effects.md) (layout v3, pre-fader inserts).
+Accepted (2026-09-26; the user asked for it to work on every browser and OS, see §8). Pulls M4's recording bullet (`docs/MILESTONES.md`) ahead of M3 phases 3b–3d at the user's request, so a guitar can be recorded through an audio interface (e.g. a Focusrite Scarlett). M4's editing work (move/trim/split, loop) is unchanged and not part of this ADR. Builds on [ADR-0001](0001-audio-runtime-wasm-audioworklet.md) (engine in one AudioWorklet), [ADR-0002](0002-main-thread-audio-thread-communication.md) (SAB rings, no `Atomics.wait` on the main thread), [ADR-0009](0009-audio-tracks.md) (OPFS assets, sample memory), [ADR-0010](0010-tempo-map.md) (clips anchored in beats) and [ADR-0011](0011-effects.md) (layout v3, pre-fader inserts).
 
 ## Context
 
@@ -65,8 +65,8 @@ What the platform gives us, and what gets in the way:
 
 `OXIDAW_LAYOUT_VERSION = 4`, a strict extension of v3. The exact offsets are frozen in ARCHITECTURE §10 when the code lands.
 
-- **Capture control block,** at a fixed offset right after the tempo tables (the header's 64 bytes are all in use since v3, so it gets no header field, like the telemetry block): `{ write_index u32, read_index u32, capacity_frames u32, ring_byte_offset u32, dropped u32, input_peaks f32×2 }`, each index on its own cache line, as in the command ring.
-- **The ring data itself** lives in grown linear memory, like the effect arena: 4 s of stereo `f32` at the project rate (1.5 MB at 48 kHz), allocated by the main thread and published through `ring_byte_offset`/`capacity_frames` before capture is enabled.
+- **Capture control block,** at a fixed offset right after the tempo tables (the header's 64 bytes are all in use since v3, so it gets no header field, like the telemetry block). Three cache lines: engine-written `{ write_index u32, dropped u32, input_peak_l f32, input_peak_r f32 }`, Worker-written `{ read_index u32 }`, and main-written `{ ring_byte_offset u32, ring_capacity u32 }`.
+- **The ring** lives in grown linear memory, like the effect arena. It holds `ring_capacity` fixed-size **records**, one per rendered chunk: a 16-byte header `{ timeline_frame u32 (0xFFFFFFFF = transport stopped), frames u32, reserved ×2 }` and then 128 interleaved stereo `f32` frames (1040 bytes). The main thread sizes it for ~4 s (≈1500 records at 48 kHz, 1.5 MB) and publishes offset and capacity before sending `CMD_CAPTURE`. The indices are free-running `u32` record counters: the engine writes a record and then stores `write_index` with `Release`, and the ring is full when `write_index − read_index = ring_capacity`. Recording per chunk rather than per block keeps each record's timestamp exact even when a command splits a block.
 - **Commands:**
   - `260 CMD_CAPTURE`: `value` 1 = capture on, 0 = off.
   - `261 CMD_TRACK_MONITOR`: `target_id` = track slot, `value` = 0 off, 1 input 1, 2 input 2, 3 both.
@@ -113,7 +113,28 @@ Each phase ends green and is reported before the next one starts. Tests:
 
 A real interface can't be tested in CI; the user tests with the Scarlett.
 
-### 8. Explicitly not in scope
+### 8. Browser and OS support
+
+The target is every current browser that has what the engine already needs (cross-origin isolation, `SharedArrayBuffer`, AudioWorklet): Chrome, Edge, Firefox and Safari on Windows, macOS and Linux, and Safari on iPadOS/iOS with a class-compliant USB interface. The differences that matter:
+
+| Concern | Chrome / Edge | Firefox | Safari (macOS, iOS) |
+|---|---|---|---|
+| Input at a rate other than the context's | resampled by the browser | **throws `NotSupportedError`** | resampled by the browser |
+| `outputLatency` | yes | yes | **missing** → `baseLatency` only |
+| Input `getSettings().latency` | yes | no | no |
+| `channelCount: 2` from a 2-in interface | yes | yes | yes (iOS: depends on the interface) |
+| OPFS sync access handle in a Worker | yes | yes | yes (15.2+) |
+
+- **Firefox rate mismatch:** when connecting the input throws `NotSupportedError`, the input is opened in a second, input-only AudioContext at the device's rate. A tiny bridge worklet there writes the input into a small SAB ring, and the engine's worklet reads that ring and resamples it (linear interpolation plus a drift-correcting fill level) to the project rate before handing it to the engine. The bridge's buffering is added to the latency estimate. Both contexts are clocked by the same output device, so drift is tiny. The UI suggests setting the interface to the project rate to avoid the bridge.
+- **Latency estimate:**
+  - the estimate is `baseLatency + (outputLatency ?? 0) + (input latency ?? 0)`, plus the bridge's buffering when it's used;
+  - wherever a browser reports less, the manual offset and the calibration (R2) fill the gap;
+  - the settings panel shows which parts were reported.
+- **iOS:** the AudioContext has to be resumed by a tap (as today), and the input must be opened from a user gesture too. The arm button counts as one.
+- Browsers without `SharedArrayBuffer` (the MessagePort fallback) can't record, as they can't play clips; the UI says why.
+- **Testing:** CI runs the Playwright suite on Chromium with a fake input device. Firefox and Safari are checked by hand with a real interface and listed in the phase report.
+
+### 9. Explicitly not in scope
 
 - ASIO, exclusive mode, or more than two input channels (browser/OS limits).
 - Punch-in/out, loop recording, take lanes and comping (M4 editing work).
