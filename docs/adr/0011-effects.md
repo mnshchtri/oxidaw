@@ -219,5 +219,13 @@ Each phase ends green (fmt, clippy, tests, e2e) and is reported before the next 
 - **No latency compensation.** The limiter's lookahead shifts its track slightly.
 - **ARCHITECTURE §8's sequence diagram** (commands for add and remove) becomes outdated and gets redrawn.
 
+## Amendments during 3b (2026-09-26)
+
+- **The limiter's latency is 71 samples at 48 kHz, not 72.** The lookahead window is `N = ceil(1.5 ms × rate)` = 72 samples; holding and averaging the gain over `N` samples each is covered by delaying the audio `N − 1` (`docs/dsp/dynamics.md`). `Limiter::latency` reports it for the PDC work.
+- **The limiter's arena memory is five lines**, not only the two delay lines: the averaged gains and the sliding minimum's queue (values and positions) live there too, so the instance stays small in the pool whatever the sample rate.
+- **The gate's hysteresis is fixed at 3 dB** rather than a parameter, and its detector's release at 10 ms: the hold time is the control that matters, and five parameters keep the panel readable.
+- **The compressor's RMS window is fixed at 10 ms.** The detector is a choice parameter (Peak/RMS); the averaging time isn't exposed.
+- **The rack shows sub-10 ms times with decimals** (`0.50 ms`, `2.5 ms`): the gate's attack goes down to 0.05 ms, which `toFixed(0)` showed as `0 ms`.
+
 ## Links
 [ADR-0001](0001-audio-runtime-wasm-audioworklet.md), [ADR-0002](0002-main-thread-audio-thread-communication.md), [ADR-0007](0007-project-model-undo-crdt-readiness.md), [ADR-0009](0009-audio-tracks.md), [ADR-0010](0010-tempo-map.md), `docs/MILESTONES.md` (M3), `docs/ARCHITECTURE.md` §1, §4, §8, §10, §12.

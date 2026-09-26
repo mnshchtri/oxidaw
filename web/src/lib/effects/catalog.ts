@@ -139,7 +139,7 @@ export function positionToParam(param: ParamType, position: number): number {
   return clampParam(param, value);
 }
 
-/** `value` as the rack shows it: `-6.0 dB`, `1.20 kHz`, `250 ms`, `Bell`. */
+/** `value` as the rack shows it: `-6.0 dB`, `1.20 kHz`, `250 ms`, `0.5 ms`, `4.0:1`, `Bell`. */
 export function formatParam(param: ParamType, value: number): string {
   switch (param.unit) {
     case 'dB':
@@ -147,7 +147,9 @@ export function formatParam(param: ParamType, value: number): string {
     case 'Hz':
       return value >= 1000 ? `${(value / 1000).toFixed(2)} kHz` : `${value.toFixed(0)} Hz`;
     case 'ms':
-      return value >= 1000 ? `${(value / 1000).toFixed(2)} s` : `${value.toFixed(0)} ms`;
+      if (value >= 1000) return `${(value / 1000).toFixed(2)} s`;
+      // Dynamics times go down to 0.05 ms.
+      return `${value.toFixed(value < 1 ? 2 : value < 10 ? 1 : 0)} ms`;
     case '%':
       return `${value.toFixed(0)} %`;
     case 'ratio':

@@ -6,22 +6,56 @@
 //! `UPDATE_CATALOG=1 cargo test -p oxidaw-dsp --test catalog` to
 //! regenerate `crates/oxidaw-project/effect-catalog.json`.
 
+pub mod compressor;
 pub mod eq3;
+pub mod gate;
+pub mod limiter;
 pub mod parametric_eq;
 
 use crate::biquad::{Coefficients, FilterKind, StereoBiquad};
-use crate::effect::{ControlParam, Effect, EffectDescriptor};
+use crate::effect::{ControlParam, Effect, EffectDescriptor, ParamDescriptor, Scale, Unit};
 
+pub use compressor::Compressor;
 pub use eq3::Eq3;
+pub use gate::Gate;
+pub use limiter::Limiter;
 pub use parametric_eq::ParametricEq;
 
 /// Every effect type, in the order the UI lists them.
-pub const CATALOG: &[&EffectDescriptor] = &[Eq3::DESCRIPTOR, ParametricEq::DESCRIPTOR];
+pub const CATALOG: &[&EffectDescriptor] = &[
+    Eq3::DESCRIPTOR,
+    ParametricEq::DESCRIPTOR,
+    Compressor::DESCRIPTOR,
+    Limiter::DESCRIPTOR,
+    Gate::DESCRIPTOR,
+];
 
 /// The descriptor with `type_id`, if any.
 #[must_use]
 pub fn descriptor(type_id: u32) -> Option<&'static EffectDescriptor> {
     CATALOG.iter().copied().find(|d| d.type_id == type_id)
+}
+
+/// A parameter descriptor in one line, for the effects whose tables
+/// would otherwise be mostly field names.
+const fn param_descriptor(
+    id: &'static str,
+    name: &'static str,
+    unit: Unit,
+    min: f32,
+    max: f32,
+    default: f32,
+    scale: Scale,
+) -> ParamDescriptor {
+    ParamDescriptor {
+        id,
+        name,
+        unit,
+        min,
+        max,
+        default,
+        scale,
+    }
 }
 
 /// One EQ band: a stereo biquad whose frequency, gain and Q are smoothed at
