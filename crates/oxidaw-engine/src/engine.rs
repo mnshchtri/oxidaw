@@ -2005,6 +2005,42 @@ mod tests {
     }
 
     #[test]
+    fn an_effect_with_memory_gets_its_arena_region() {
+        use oxidaw_dsp::effects::limiter::Limiter;
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = Vec::new();
+        let c = dc_track(view, &mut memory);
+        // The limiter's lines go after the clip's samples.
+        let arena_offset = (memory.len() * size_of::<f32>()) as u32;
+        let arena_len = Limiter::DESCRIPTOR.memory.len(48_000.0);
+        memory.resize(memory.len() + arena_len, 0.0);
+        let mut params = [0.0; MAX_EFFECT_PARAMS];
+        for (value, p) in params.iter_mut().zip(Limiter::DESCRIPTOR.params) {
+            *value = p.default;
+        }
+        let limiter = EffectEntry {
+            instance_slot: 0,
+            type_id: Limiter::DESCRIPTOR.type_id,
+            epoch: 1,
+            chain: 1,
+            position: 0,
+            enabled: true,
+            arena_offset,
+            arena_len: arena_len as u32,
+            params,
+        };
+        publish_with_effects(view, 1, &[c], &[limiter]);
+        let mut out = vec![0.0f32; 128 * NUM_CHANNELS];
+        engine.process_block(view, SampleMemory::from_mut_slice(&mut memory), &mut out, 128);
+        // Below the ceiling the limiter only delays: silence for its
+        // latency, then the clip.
+        let latency = Limiter::latency(48_000.0);
+        assert!(out[..2 * latency].iter().all(|&s| s == 0.0));
+        assert!(out[2 * latency..].iter().all(|&s| close(s, 0.5)));
+    }
+
+    #[test]
     fn effect_memory_is_bounds_checked_and_needs_writable_memory() {
         let mut backing = vec![0.0f32; 64];
         let mut memory = SampleMemory::from_mut_slice(&mut backing);

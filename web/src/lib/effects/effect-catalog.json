@@ -269,6 +269,187 @@
         }
       ],
       "typeId": 2
+    },
+    {
+      "id": "compressor",
+      "memory": {
+        "lines": 0,
+        "seconds": 0.0
+      },
+      "name": "Compressor",
+      "params": [
+        {
+          "default": -18.0,
+          "id": "threshold",
+          "max": 0.0,
+          "min": -60.0,
+          "name": "Threshold",
+          "scale": "linear",
+          "unit": "dB"
+        },
+        {
+          "default": 4.0,
+          "id": "ratio",
+          "max": 20.0,
+          "min": 1.0,
+          "name": "Ratio",
+          "scale": "log",
+          "unit": "ratio"
+        },
+        {
+          "default": 10.0,
+          "id": "attack",
+          "max": 100.0,
+          "min": 0.1,
+          "name": "Attack",
+          "scale": "log",
+          "unit": "ms"
+        },
+        {
+          "default": 150.0,
+          "id": "release",
+          "max": 2000.0,
+          "min": 10.0,
+          "name": "Release",
+          "scale": "log",
+          "unit": "ms"
+        },
+        {
+          "default": 6.0,
+          "id": "knee",
+          "max": 24.0,
+          "min": 0.0,
+          "name": "Knee",
+          "scale": "linear",
+          "unit": "dB"
+        },
+        {
+          "default": 0.0,
+          "id": "makeup",
+          "max": 24.0,
+          "min": 0.0,
+          "name": "Makeup",
+          "scale": "linear",
+          "unit": "dB"
+        },
+        {
+          "default": 100.0,
+          "id": "mix",
+          "max": 100.0,
+          "min": 0.0,
+          "name": "Mix",
+          "scale": "linear",
+          "unit": "%"
+        },
+        {
+          "default": 0.0,
+          "id": "detector",
+          "max": 1.0,
+          "min": 0.0,
+          "name": "Detector",
+          "options": [
+            "Peak",
+            "RMS"
+          ],
+          "scale": "choice",
+          "unit": "none"
+        }
+      ],
+      "typeId": 3
+    },
+    {
+      "id": "limiter",
+      "memory": {
+        "lines": 5,
+        "seconds": 0.0015
+      },
+      "name": "Limiter",
+      "params": [
+        {
+          "default": 0.0,
+          "id": "input",
+          "max": 24.0,
+          "min": 0.0,
+          "name": "Input",
+          "scale": "linear",
+          "unit": "dB"
+        },
+        {
+          "default": -1.0,
+          "id": "ceiling",
+          "max": 0.0,
+          "min": -24.0,
+          "name": "Ceiling",
+          "scale": "linear",
+          "unit": "dB"
+        },
+        {
+          "default": 100.0,
+          "id": "release",
+          "max": 1000.0,
+          "min": 1.0,
+          "name": "Release",
+          "scale": "log",
+          "unit": "ms"
+        }
+      ],
+      "typeId": 4
+    },
+    {
+      "id": "gate",
+      "memory": {
+        "lines": 0,
+        "seconds": 0.0
+      },
+      "name": "Gate",
+      "params": [
+        {
+          "default": -40.0,
+          "id": "threshold",
+          "max": 0.0,
+          "min": -80.0,
+          "name": "Threshold",
+          "scale": "linear",
+          "unit": "dB"
+        },
+        {
+          "default": -80.0,
+          "id": "range",
+          "max": 0.0,
+          "min": -80.0,
+          "name": "Range",
+          "scale": "linear",
+          "unit": "dB"
+        },
+        {
+          "default": 0.5,
+          "id": "attack",
+          "max": 50.0,
+          "min": 0.05,
+          "name": "Attack",
+          "scale": "log",
+          "unit": "ms"
+        },
+        {
+          "default": 50.0,
+          "id": "hold",
+          "max": 500.0,
+          "min": 0.0,
+          "name": "Hold",
+          "scale": "linear",
+          "unit": "ms"
+        },
+        {
+          "default": 100.0,
+          "id": "release",
+          "max": 2000.0,
+          "min": 5.0,
+          "name": "Release",
+          "scale": "log",
+          "unit": "ms"
+        }
+      ],
+      "typeId": 5
     }
   ],
   "format": 1

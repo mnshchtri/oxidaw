@@ -8,7 +8,7 @@
 //! `CMD_EFFECT_ENABLED`.
 
 use oxidaw_dsp::effect::{Effect, ProcessContext};
-use oxidaw_dsp::effects::{self, Eq3, ParametricEq};
+use oxidaw_dsp::effects::{self, Compressor, Eq3, Gate, Limiter, ParametricEq};
 use oxidaw_dsp::smoothing::OnePoleSmoother;
 
 use crate::engine::SampleMemory;
@@ -75,7 +75,7 @@ macro_rules! effect_kinds {
     };
 }
 
-effect_kinds!(Eq3, ParametricEq);
+effect_kinds!(Eq3, ParametricEq, Compressor, Limiter, Gate);
 
 /// One pool entry: the instance plus what the engine tracks about it.
 #[derive(Clone, Copy)]

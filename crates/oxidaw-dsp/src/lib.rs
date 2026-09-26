@@ -28,6 +28,7 @@ pub mod biquad;
 pub mod denormal;
 pub mod effect;
 pub mod effects;
+pub mod envelope;
 pub mod fade;
 pub mod osc;
 pub mod smoothing;

@@ -26,13 +26,18 @@ const param = (id: string): ParamType => {
 // crates/oxidaw-dsp/tests/catalog.rs checks this copy against the one the
 // Rust crates read: both must equal what the descriptors generate.
 describe('effect catalog', () => {
-  it('lists eq3 and parametric_eq with unique ids and type ids', () => {
+  it('lists the effect types with unique ids and type ids', () => {
     expect(EFFECT_TYPES.map((t) => [t.id, t.typeId])).toEqual([
       ['eq3', 1],
       ['parametric_eq', 2],
+      ['compressor', 3],
+      ['limiter', 4],
+      ['gate', 5],
     ]);
     expect(effectType('parametric_eq')!.params[0].options).toContain('Bell');
     expect(memoryLength(effectType('eq3')!, 48_000)).toBe(0);
+    // The limiter's lookahead: five 1.5 ms lines.
+    expect(memoryLength(effectType('limiter')!, 48_000)).toBe(5 * 72);
   });
 
   it('memoryLength matches MemorySpec::len (lines × ceil(seconds × rate))', () => {
@@ -99,6 +104,11 @@ describe('parameter mapping', () => {
     expect(formatParam(param('mid_freq'), 250)).toBe('250 Hz');
     expect(formatParam(param('mid_q'), 0.7)).toBe('0.70');
     expect(formatParam(param('band1_shape'), 1)).toBe('Bell');
+    expect(formatParam(param('ratio'), 4)).toBe('4.0:1');
+    expect(formatParam(param('attack'), 0.05)).toBe('0.05 ms');
+    expect(formatParam(param('attack'), 2.5)).toBe('2.5 ms');
+    expect(formatParam(param('release'), 150)).toBe('150 ms');
+    expect(formatParam(param('release'), 2000)).toBe('2.00 s');
   });
 
   it('parses typed values, with units and a k suffix', () => {

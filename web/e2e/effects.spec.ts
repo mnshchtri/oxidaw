@@ -78,6 +78,32 @@ test('a master EQ changes what the engine plays; bypass and undo restore it', as
   await page.getByTestId('session-play-button').click();
 });
 
+test('a master limiter holds the tone at its ceiling', async ({ page }) => {
+  // The limiter is the one effect with arena memory (its lookahead lines),
+  // so this also checks the worklet hands that memory over.
+  await createProject(page, 'Master limiter');
+  await page.getByTestId('empty-add-audio').click();
+  await page.getByTestId('import-audio-input').setInputFiles({
+    name: 'tone.wav',
+    mimeType: 'audio/wav',
+    buffer: toneWav(),
+  });
+  await expect(page.getByTestId('clip')).toHaveAttribute('data-asset-status', 'ready');
+
+  await page.getByTestId('master-fx-button').click();
+  const rack = page.getByTestId('effect-rack');
+  await rack.getByTestId('add-effect-button').click();
+  await rack.getByTestId('add-effect-limiter').click();
+  await rack.getByTestId('effect-expand-button').click();
+  await typeValue(page, 'input', '12');
+  await typeValue(page, 'ceiling', '-12');
+
+  // +12 dB on a −6 dBFS sine would be +6 dB; the limiter holds it at −12.
+  await page.getByTestId('session-play-button').click();
+  await expectMasterLevel(page, (db) => db < -11.5 && db > -16);
+  await page.getByTestId('session-play-button').click();
+});
+
 test('a track chain reorders by button and keyboard, and survives a reload', async ({ page }) => {
   await createProject(page, 'Track chain');
   await page.getByTestId('empty-add-audio').click();

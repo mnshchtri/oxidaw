@@ -38,8 +38,8 @@ depends on (`+atomics,+bulk-memory`, `--shared-memory`, `--import-memory`,
 `--max-memory=1073741824`). CI (`.github/workflows/rust.yml`'s `wasm-build`
 job) runs this exact invocation as a regression gate.
 
-Verified output (editing E2a, layout v7, nightly 2026-09-26): a
-199,406-byte `.wasm` artifact (R3a's was 198,408 bytes) (20 KB gzipped; M2's was 25,372 bytes — the
+Verified output (M3 phase 3b, layout v7, nightly 2026-09-26): a
+207,811-byte `.wasm` artifact (E2a's was 199,406 bytes; the three dynamics effects added the rest) (24 KB gzipped; M2's was 25,372 bytes — the
 growth is mostly a data segment holding the initial image of the
 `Option<Engine>` static, whose `None` isn't all-zero bytes and so can't go
 in zero-initialised memory) that
