@@ -265,7 +265,7 @@ sequenceDiagram
 
 ## 10. Shared-memory layout (ADR-0001 / ADR-0002)
 
-**Layout version 5 — normative. Frozen as of recording phase R2** ([ADR-0014](adr/0014-recording-timing.md)); v5 is a strict extension of R1's v4: the first `0x29740` bytes are byte-identical to v4 apart from two newly assigned command tags, a meaning for `CMD_TRANSPORT_PLAY`'s previously ignored `target_id` and one new status flag, and v5 appends the click grid tables (§10.10). v4 extended M3's v3, which extended M2's v2, which extended M1's v1: v4's first `0x29680` bytes are byte-identical to v3 apart from two newly assigned command tags and the input meter in a previously unused meters entry, and v4 appends the capture block (§10.9). v3 itself kept the first `0x15580` bytes of v2 apart from one previously reserved header word (`0x003C`) and appended §10.8. This section is the single source of truth for the Rust↔TypeScript shared-memory contract. Rust defines it as `#[repr(C)]` structs with compile-time size/offset assertions; TypeScript mirrors it as a `LAYOUT` constant with a unit test asserting every offset below. Neither side may change a number here without changing this table and bumping `layout_version`.
+**Layout version 6 — normative. Frozen as of recording phase R3a** ([ADR-0015](adr/0015-punch-loop-takes.md)); v6 changes no offset and no size: it gives meaning to two previously reserved words of each arrangement header (the loop region, §10.7) and one previously reserved word of each capture record header (the loop pass, §10.9). v5 was a strict extension of R1's v4: the first `0x29740` bytes are byte-identical to v4 apart from two newly assigned command tags, a meaning for `CMD_TRANSPORT_PLAY`'s previously ignored `target_id` and one new status flag, and v5 appends the click grid tables (§10.10). v4 extended M3's v3, which extended M2's v2, which extended M1's v1: v4's first `0x29680` bytes are byte-identical to v3 apart from two newly assigned command tags and the input meter in a previously unused meters entry, and v4 appends the capture block (§10.9). v3 itself kept the first `0x15580` bytes of v2 apart from one previously reserved header word (`0x003C`) and appended §10.8. This section is the single source of truth for the Rust↔TypeScript shared-memory contract. Rust defines it as `#[repr(C)]` structs with compile-time size/offset assertions; TypeScript mirrors it as a `LAYOUT` constant with a unit test asserting every offset below. Neither side may change a number here without changing this table and bumping `layout_version`.
 
 The `SharedArrayBuffer`-backed WASM linear memory holds three regions:
 
@@ -301,7 +301,7 @@ The control block is a statically reserved, 64-byte-aligned region inside the mo
 | Constant | Value |
 |---|---|
 | `OXIDAW_SHM_MAGIC` | `0x5744584F` (`"OXDW"`, little-endian) |
-| `OXIDAW_LAYOUT_VERSION` | `5` |
+| `OXIDAW_LAYOUT_VERSION` | `6` |
 | `OXIDAW_COMMAND_CAPACITY` | `1024` slots (power of two — required) |
 | `OXIDAW_COMMAND_SLOT_SIZE` | `16` bytes |
 | `OXIDAW_MAX_CHANNELS` | `2` (layout v1) |
@@ -451,12 +451,14 @@ The playhead is split into two `u32` halves rather than an `f64` so that the who
 |---|---|---|---|---|
 | meters | `0x4100` | `0x400` | audio thread | `{ peak_l f32, peak_r f32 }` entries; entry 0 = master, entry `1 + slot` = track, entry `1 + MAX_TRACKS` (65) = the audio input, written every block (v4). Relaxed stores, no seqlock (tearing between tracks is harmless); the engine applies the ballistics (hold, 20 dB/s fall). |
 | buffer table | `0x4500` | `0x1000` | UI thread | `MAX_BUFFERS × 16 B { byte_offset u32, frames u32, channels u32, reserved }` — interleaved `f32` PCM in linear memory. |
-| arrangement A | `0x5500` | `0x8040` | UI thread | `0x40` header `{ clip_count u32 }` + `MAX_CLIPS × 32 B` clip records |
+| arrangement A | `0x5500` | `0x8040` | UI thread | `0x40` header `{ clip_count u32, loop_start_frame u32, loop_end_frame u32 }` (loop words v6; the rest reserved, zero) + `MAX_CLIPS × 32 B` clip records |
 | arrangement B | `0xD540` | `0x8040` | UI thread | same |
 
 Clip record: `buffer_id u32, track_slot u32, start_frame u32, length_frames u32, source_offset_frames u32`, 12 reserved bytes. All frames are at the project sample rate (the session runs its AudioContext at that rate); `start_frame` is the clip's `startBeat` resolved through the tempo map on the main thread (ADR-0010). Records are sorted by `track_slot`.
 
 **Publishing (UI thread).** Write only when the engine has acknowledged the previous generation (`telemetry.arrangement_generation == published`): write any new buffer-table entries and table `(published + 1) & 1`, then push `CMD_ARRANGEMENT_SWAP(published + 1)`. The ring's publish store (§10.5 step 4) orders the plain table writes before the command, and the engine only ever reads the table it last acknowledged, so no table is read and written at once. Track gain/pan commands for a slot are sent before its clips are published.
+
+**Loop region (v6, ADR-0015 §2).** The header's `loop_start_frame` / `loop_end_frame` (end exclusive) are published with the clips and read at the same `CMD_ARRANGEMENT_SWAP`. The engine loops only when `loop_end_frame > loop_start_frame + 128` (`MIN_LOOP_FRAMES`); the UI writes `0, 0` for no loop. While the transport rolls with the playhead before `loop_end_frame`, a chunk ends at the loop end, and the playhead jumps to `loop_start_frame` on the exact frame it reaches the end, mid-block if need be. Clips, the click grid and capture records all follow the jump. A playhead at or past the end (a seek past it, or playing from there) plays on without wrapping. The count-in holds the playhead and never wraps.
 
 **Validation (audio thread).** The engine bounds-checks every clip against the buffer table and every buffer against the current memory size; an invalid entry is skipped (silent), never read out of bounds. `oxidaw_init` zeroes these regions, so the UI rewrites the buffer table on every new engine instance.
 
@@ -507,7 +509,7 @@ Three cache lines, one per writer. It has no header field (the header is full si
 | `+0x84` | `u32` | UI thread | `ring_capacity` — in records |
 | `+0x88`–`+0xBF` | — | | reserved, zero |
 
-**Records** (`1040` B): a 16-byte header `{ timeline_frame u32, frames u32, reserved ×2 }`, then `128` interleaved stereo `f32` frames. One record per rendered chunk (a block split by a command gives two), so every record's `timeline_frame` is exact. `timeline_frame` is `0xFFFFFFFF` while the transport is stopped. A mono input is duplicated to both channels; no input records silence.
+**Records** (`1040` B): a 16-byte header `{ timeline_frame u32, frames u32, pass u32, reserved }` (`pass` v6: loop wraps since Play from a standstill, wrapping; a record never spans a wrap), then `128` interleaved stereo `f32` frames. One record per rendered chunk (a block split by a command gives two), so every record's `timeline_frame` is exact. `timeline_frame` is `0xFFFFFFFF` while the transport is stopped. A mono input is duplicated to both channels; no input records silence.
 
 **Protocol.** The UI thread grows the ring (~4 s) when the session opens and writes its placement into each new engine's block before the first `CMD_CAPTURE`. While capture is on, the engine appends a record if `(write_index − read_index) >>> 0 < ring_capacity`, else increments `dropped`; it never blocks. The Worker stores `read_index` after consuming, which frees the slots; it starts a take by skipping to `write_index`. `oxidaw_init` zeroes the block, and a missing or out-of-bounds ring means nothing is captured.
 
@@ -548,7 +550,7 @@ This unlocks `SharedArrayBuffer` (ADR-0002) and unthrottled `performance.now()`,
 
 ## 12. What's not decided yet
 
-- ~~Exact shared-memory struct layout (byte-level) — finalized at M1.~~ **Decided:** layout v1 froze at M1; v2 (audio sample memory, meters, arrangement tables — ADR-0009), v3 (effects and tempo tables — ADR-0011), v4 (capture — ADR-0012) and v5 (metronome and count-in — ADR-0014) are frozen in §10 above.
+- ~~Exact shared-memory struct layout (byte-level) — finalized at M1.~~ **Decided:** layout v1 froze at M1; v2 (audio sample memory, meters, arrangement tables — ADR-0009), v3 (effects and tempo tables — ADR-0011), v4 (capture — ADR-0012), v5 (metronome and count-in — ADR-0014) and v6 (loop region and pass — ADR-0015) are frozen in §10 above.
 - Reverb algorithm choice (Freeverb vs. FDN) — to be decided and documented in `docs/dsp/reverb.md` at M3, per the brief's request to "pick and justify."
 - OIDC federation — explicitly deferred per [ADR-0006](adr/0006-backend-stack.md); revisit if a concrete identity-provider requirement appears.
 - M8 collaborative-undo design — explicitly deferred per [ADR-0007](adr/0007-project-model-undo-crdt-readiness.md); gets its own ADR if M8 is undertaken.

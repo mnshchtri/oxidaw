@@ -86,7 +86,10 @@ function fakeEngine() {
       return Array.from(u32.subarray(w, w + 5));
     });
   };
-  return { target, log, table, u32, effects, effectParams, tempo, clicks, ring };
+  /** The loop words of table `t`'s header, `[start, end]`. */
+  const loop = (t: number) =>
+    Array.from(u32.subarray(arrangementTableOffset(t) / 4 + 1, arrangementTableOffset(t) / 4 + 3));
+  return { target, log, table, u32, effects, effectParams, tempo, clicks, ring, loop };
 }
 
 /** `frame` as a beat in the default project (120 BPM, 48 kHz): 24 000 frames per beat. */
@@ -102,6 +105,7 @@ function project(): Project {
     offsetFrames: 10,
     lengthFrames: 100,
     muted: false,
+    lane: 0,
   });
   p.tracks[2].clips.push(clip('asset-b', 500));
   p.tracks[0].clips.push(clip('asset-a', 0));
@@ -479,5 +483,61 @@ describe('effectiveGain', () => {
     expect(effectiveGain(p, b.id)).toBe(1);
     b.volumeDb = -60;
     expect(effectiveGain(p, b.id)).toBe(0);
+  });
+});
+
+describe('ArrangementSync loop and punch (ADR-0015)', () => {
+  it('publishes the loop region in frames only while Loop is on', () => {
+    const p = project();
+    p.loop = { startBeat: 1, endBeat: 3 };
+    const engine = fakeEngine();
+    const sync = new ArrangementSync(bankWith(2));
+    sync.sync(p, engine.target, 0, (id) => buffers[id]);
+    expect(engine.loop(1)).toEqual([0, 0]);
+
+    p.loopEnabled = true;
+    sync.sync(p, engine.target, 1, (id) => buffers[id]);
+    expect(engine.log.at(-1)).toBe('swap 2');
+    expect(engine.loop(0)).toEqual([24_000, 72_000]);
+    // Clips are written with it: the table is complete.
+    expect(engine.table(0)).toHaveLength(2);
+
+    // A tempo edit moves the region's frames.
+    p.tempoMap[0].bpm = 60;
+    sync.sync(p, engine.target, 2, (id) => buffers[id]);
+    expect(engine.loop(1)).toEqual([48_000, 144_000]);
+
+    p.loopEnabled = false;
+    sync.sync(p, engine.target, 3, (id) => buffers[id]);
+    expect(engine.log.at(-1)).toBe('swap 4');
+    expect(engine.loop(0)).toEqual([0, 0]);
+    const before = engine.log.length;
+    sync.sync(p, engine.target, 4, (id) => buffers[id]);
+    expect(engine.log.length).toBe(before);
+  });
+
+  it('leaves out clips inside the region on the tracks being recorded', () => {
+    const p = project();
+    // Track 0's clip covers frames 0..100; punch over 40..60 of it.
+    p.loop = { startBeat: beatOf(40), endBeat: beatOf(60) };
+    p.punchEnabled = true;
+    const engine = fakeEngine();
+    const sync = new ArrangementSync(bankWith(2));
+    const recording = new Set([p.tracks[0].id]);
+    sync.sync(p, engine.target, 0, (id) => buffers[id], undefined, recording);
+    expect(engine.table(1)).toEqual([
+      [0, 0, 0, 40, 10],
+      [0, 0, 60, 40, 70],
+      [1, 1, 500, 100, 10],
+    ]);
+    // Punch alone doesn't loop.
+    expect(engine.loop(1)).toEqual([0, 0]);
+
+    // When the recording ends, the clip plays whole again.
+    sync.sync(p, engine.target, 1, (id) => buffers[id]);
+    expect(engine.table(0)).toEqual([
+      [0, 0, 0, 100, 10],
+      [1, 1, 500, 100, 10],
+    ]);
   });
 });

@@ -16,7 +16,7 @@ import { SvelteSet } from 'svelte/reactivity';
 import { importClip, recordTakes, type Take } from '../project/edits';
 import type { Asset, Project, Track, TrackInput } from '../project/model';
 import { sessionStore } from '../project/session-store.svelte';
-import { armedTracks } from './armed.svelte';
+import { armedTracks, punchedTracks } from './armed.svelte';
 import { ArrangementSync, type ArrangementTarget, type SyncStatus } from './arrangement-sync';
 import { audioInput } from './audio-input.svelte';
 import { allocateCaptureRing, type CaptureRingPlacement } from './capture-ring';
@@ -28,6 +28,7 @@ import { engineStore } from './engine-store.svelte';
 import { metronome } from './metronome.svelte';
 import { opfsAvailable } from './opfs';
 import { SampleBank } from './sample-bank';
+import { takeClip } from './take-window';
 import { TempoMap } from '../project/tempo';
 import { METER_FLOATS } from './shared-engine';
 import type { MonitorMode, TransportChannel } from './transport';
@@ -46,6 +47,12 @@ export interface RecordedTake {
   sizeBytes: number;
   /** Timeline frame of the first sample after latency compensation; may be negative. */
   startFrame: number;
+  /**
+   * A punch take's clip plays only this part of the timeline, `end`
+   * exclusive (ADR-0015 §3); the whole take stays in the file. The caller
+   * makes sure the take overlaps it.
+   */
+  window?: { startFrame: number; endFrame: number };
   dropout: boolean;
 }
 
@@ -184,9 +191,7 @@ class SessionAudio {
         const audio = await client.load(project.id, take.assetId, 'wav', project.sampleRate);
         if (this.project !== project) return;
         this.accept(take.assetId, audio);
-        // Compensation can put the first sample before the timeline starts
-        // (a take begun at 0): trim those frames instead.
-        const trim = Math.min(Math.max(0, -take.startFrame), audio.frames - 1);
+        const placed = takeClip(take.startFrame, audio.frames, take.window);
         if (take.dropout) this.dropouts.add(take.assetId);
         edits.push({
           trackId: take.trackId,
@@ -203,10 +208,11 @@ class SessionAudio {
           clip: {
             id: crypto.randomUUID(),
             assetId: take.assetId,
-            startBeat: map.frameToBeat(Math.max(0, take.startFrame), project.sampleRate),
-            offsetFrames: trim,
-            lengthFrames: audio.frames - trim,
+            startBeat: map.frameToBeat(placed.startFrame, project.sampleRate),
+            offsetFrames: placed.offsetFrames,
+            lengthFrames: placed.lengthFrames,
             muted: false,
+            lane: 0,
           },
         });
       } catch (error) {
@@ -264,6 +270,7 @@ class SessionAudio {
           offsetFrames: 0,
           lengthFrames: audio.frames,
           muted: false,
+          lane: 0,
         }),
       );
     } catch (error) {
@@ -322,6 +329,7 @@ class SessionAudio {
       engineStore.telemetry.arrangementGeneration,
       (assetId) => this.bufferIds.get(assetId),
       monitorOf,
+      punchedTracks,
     );
     if (
       status.tracksWithoutSlot !== this.syncStatus.tracksWithoutSlot ||

@@ -1,4 +1,4 @@
-// Shared-memory layout v5 — TypeScript half of the Rust <-> TS ABI contract.
+// Shared-memory layout v6 — TypeScript half of the Rust <-> TS ABI contract.
 //
 // This file is the byte-exact mirror of docs/ARCHITECTURE.md §10
 // ("Shared-memory layout (ADR-0001 / ADR-0002)"): v1 was frozen at M1
@@ -9,7 +9,10 @@
 // (docs/adr/0012-audio-recording.md) appends the capture block after
 // 0x29680 and uses meters entry 65 for the input; v5
 // (docs/adr/0014-recording-timing.md) appends the click grid tables after
-// 0x29740 and adds two global commands. Every number below
+// 0x29740 and adds two global commands; v6
+// (docs/adr/0015-punch-loop-takes.md) fills two reserved words of each
+// arrangement header with the loop region and one reserved word of each
+// capture record header with the loop pass. Every number below
 // must match that table exactly — see
 // layout.test.ts, which asserts each one individually against the doc so a
 // drift is a loud test failure, not a silent runtime bug shared with the
@@ -27,7 +30,7 @@
 /** `"OXDW"`, little-endian u32. */
 export const OXIDAW_SHM_MAGIC = 0x5744584f;
 
-export const OXIDAW_LAYOUT_VERSION = 5;
+export const OXIDAW_LAYOUT_VERSION = 6;
 
 /** Power-of-two command ring capacity (slots). Required for the `index & (capacity - 1)` mask trick in §10.4. */
 export const OXIDAW_COMMAND_CAPACITY = 1024;
@@ -221,11 +224,25 @@ export const INPUT_METER_INDEX = 1 + 64;
 export const BUFFER_TABLE_OFFSET = 0x4500;
 export const BUFFER_ENTRY_SIZE = 16;
 
-/** Arrangement table 0; table 1 follows directly. Each: 0x40 header (`clip_count` u32 at +0) + `MAX_CLIPS` × 32 B clips. */
+/**
+ * Arrangement table 0; table 1 follows directly. Each: 0x40 header
+ * (`clip_count`, `loop_start_frame`, `loop_end_frame` u32s at +0, +4, +8)
+ * + `MAX_CLIPS` × 32 B clips.
+ */
 export const ARRANGEMENT_OFFSET = 0x5500;
 export const ARRANGEMENT_TABLE_SIZE = 0x8040;
 export const ARRANGEMENT_HEADER_SIZE = 0x40;
 export const CLIP_ENTRY_SIZE = 32;
+
+/** Field offsets within an arrangement header; the rest is reserved, zero. */
+export const ARRANGEMENT_HEADER_FIELD_OFFSET = {
+  CLIP_COUNT: 0x00,
+  LOOP_START_FRAME: 0x04,
+  LOOP_END_FRAME: 0x08,
+} as const;
+
+/** The engine loops only when `loop_end_frame > loop_start_frame + MIN_LOOP_FRAMES`. */
+export const MIN_LOOP_FRAMES = 128;
 
 /** Field offsets within a 32-byte clip record; +0x14..0x1F reserved, zero. */
 export const CLIP_FIELD_OFFSET = {
@@ -308,7 +325,7 @@ export const CAPTURE_FIELD_OFFSET = {
 
 /** Frames per capture record: one render quantum at most. */
 export const CAPTURE_RECORD_FRAMES = 128;
-/** `{timeline_frame, frames, 0, 0}` u32s before the PCM. */
+/** `{timeline_frame, frames, pass, 0}` u32s before the PCM; `pass` counts loop wraps since Play. */
 export const CAPTURE_RECORD_HEADER_BYTES = 16;
 /** Header plus `CAPTURE_RECORD_FRAMES` interleaved stereo f32 frames. */
 export const CAPTURE_RECORD_BYTES = CAPTURE_RECORD_HEADER_BYTES + CAPTURE_RECORD_FRAMES * 2 * 4;

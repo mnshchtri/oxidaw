@@ -7,7 +7,8 @@
 // One swap switches four tables together (ADR-0011 §3, ADR-0014 §1):
 // clips, effect chains (built by EffectSync), the tempo table and the
 // click grid. The engine reads all four from table `generation & 1`, so
-// every publish writes all four.
+// every publish writes all four. The loop region (ADR-0015 §2) lives in
+// the arrangement header, so it's published the same way.
 
 import { VOLUME_RANGE_DB, type Project, type Track } from '../project/model';
 import { TempoMap, type ClickSegment } from '../project/tempo';
@@ -21,7 +22,7 @@ import {
 } from './layout';
 import type { SampleBank } from './sample-bank';
 import { visibleSpans } from './visible-spans';
-import type { ClipEntry, TempoEntry } from './shared-engine';
+import type { ClipEntry, LoopFrames, TempoEntry } from './shared-engine';
 import type { MonitorMode, TransportChannel } from './transport';
 
 const U32_MAX = 0xffff_ffff;
@@ -72,6 +73,7 @@ export class ArrangementSync {
   private publishedClips: ClipEntry[] = [];
   private publishedTempo: TempoEntry[] = [];
   private publishedClicks: ClickSegment[] = [];
+  private publishedLoop: LoopFrames | null = null;
   private readonly effects: EffectSync;
 
   constructor(private readonly bank: SampleBank) {
@@ -86,7 +88,10 @@ export class ArrangementSync {
    * `bufferIdOf` maps an asset id to its uploaded buffer (undefined while
    * it's still decoding); `ackedGeneration` is the engine's telemetry;
    * `monitorOf` says what each audio track should monitor right now (it
-   * depends on arming, which isn't in the project).
+   * depends on arming, which isn't in the project). While a punch take
+   * records, `recordingOn` holds the armed tracks: their clips inside the
+   * loop region are left out, so an old take doesn't play under the new
+   * one (ADR-0015 §3).
    */
   sync(
     project: Project,
@@ -94,6 +99,7 @@ export class ArrangementSync {
     ackedGeneration: number,
     bufferIdOf: (assetId: string) => number | undefined,
     monitorOf: (track: Track) => MonitorMode = () => 0,
+    recordingOn: ReadonlySet<string> = new Set(),
   ): SyncStatus {
     if (target !== this.target) this.reset(target);
     const status: SyncStatus = { tracksWithoutSlot: 0, clipsDropped: 0, effectsDropped: 0 };
@@ -127,6 +133,7 @@ export class ArrangementSync {
     // each start is resolved through the current tempo map here. A tempo
     // edit changes the resolved frames, which republishes like any edit.
     const tempo = TempoMap.of(project);
+    const region = loopFrames(project, tempo);
     const clips: ClipEntry[] = [];
     for (const track of audioTracks) {
       const slot = this.slots.get(track.id);
@@ -134,9 +141,20 @@ export class ArrangementSync {
       // The latest clip on top hides what's under it (ADR-0013 §2): each
       // clip becomes one entry per part of it that plays.
       const starts = track.clips.map((c) => tempo.beatToFrame(c.startBeat, project.sampleRate));
-      const spans = visibleSpans(
-        track.clips.map((c, i) => ({ start: starts[i], length: c.lengthFrames, muted: c.muted })),
-      );
+      const stacked = track.clips.map((c, i) => ({
+        start: starts[i],
+        length: c.lengthFrames,
+        muted: c.muted,
+      }));
+      // The hole is a silent clip on top of all the others.
+      if (region && recordingOn.has(track.id)) {
+        stacked.push({
+          start: region.startFrame,
+          length: region.endFrame - region.startFrame,
+          muted: false,
+        });
+      }
+      const spans = visibleSpans(stacked);
       track.clips.forEach((clip, i) => {
         const bufferId = bufferIdOf(clip.assetId);
         if (bufferId === undefined) return; // still loading, or failed
@@ -171,7 +189,9 @@ export class ArrangementSync {
       .clickSegments(project.sampleRate)
       .slice(0, OXIDAW_MAX_CLICK_SEGMENTS);
 
+    const loop = project.loopEnabled ? region : null;
     const changed =
+      !sameLoop(loop, this.publishedLoop) ||
       !sameClips(clips, this.publishedClips) ||
       this.effects.changed(effects) ||
       !sameTempo(tempoSegments, this.publishedTempo) ||
@@ -182,12 +202,14 @@ export class ArrangementSync {
       }
       const generation = (this.published + 1) >>> 0;
       target.shared.writeArrangement(generation & 1, clips);
+      target.shared.writeLoop(generation & 1, loop);
       target.shared.writeEffects(generation & 1, effects.entries);
       target.shared.writeTempo(generation & 1, tempoSegments);
       target.shared.writeClicks(generation & 1, clickSegments);
       target.swapArrangement(generation);
       this.published = generation;
       this.publishedClips = clips;
+      this.publishedLoop = loop;
       this.publishedTempo = tempoSegments;
       this.publishedClicks = clickSegments;
       this.effects.published(effects, generation);
@@ -230,6 +252,7 @@ export class ArrangementSync {
     this.buffersWritten = 0;
     this.published = 0;
     this.publishedClips = [];
+    this.publishedLoop = null;
     this.publishedTempo = [];
     this.publishedClicks = [];
     this.effects.reset();
@@ -248,6 +271,18 @@ export class ArrangementSync {
       used.add(next);
     }
   }
+}
+
+/** The project's loop region in frames; `null` without one or past the u32 range. */
+function loopFrames(project: Project, tempo: TempoMap): LoopFrames | null {
+  if (!project.loop) return null;
+  const startFrame = tempo.beatToFrame(project.loop.startBeat, project.sampleRate);
+  const endFrame = tempo.beatToFrame(project.loop.endBeat, project.sampleRate);
+  return endFrame <= U32_MAX ? { startFrame, endFrame } : null;
+}
+
+function sameLoop(a: LoopFrames | null, b: LoopFrames | null): boolean {
+  return a === b || (!!a && !!b && a.startFrame === b.startFrame && a.endFrame === b.endFrame);
 }
 
 function sameClips(a: ClipEntry[], b: ClipEntry[]): boolean {

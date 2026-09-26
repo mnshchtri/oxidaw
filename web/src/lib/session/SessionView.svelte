@@ -21,7 +21,9 @@
     deleteSelection,
     duplicateSelection,
     splitSelection,
+    toggleLoop,
     toggleMuteSelection,
+    togglePunch,
   } from './actions';
   import { selection } from './selection.svelte';
   import { snap } from './snap.svelte';
@@ -129,10 +131,12 @@
       // Always prevented: Ctrl+D would otherwise bookmark the page.
       event.preventDefault();
       if (!event.repeat) duplicateSelection();
-    } else if (!mod && !event.altKey && !event.repeat && ['s', 'm', 'g'].includes(key)) {
+    } else if (!mod && !event.altKey && !event.repeat && ['s', 'm', 'g', 'l', 'p'].includes(key)) {
       event.preventDefault();
       if (key === 's') splitSelection();
       else if (key === 'm') toggleMuteSelection();
+      else if (key === 'l') toggleLoop();
+      else if (key === 'p') togglePunch();
       else snap.toggle();
     }
   }

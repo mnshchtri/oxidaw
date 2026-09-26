@@ -10,11 +10,16 @@
 // engine has run two more blocks (so its last record is in the ring) →
 // the Worker drains and finishes the files → the takes load as clips,
 // moved earlier by the latency estimate, in one undo step.
+//
+// Punch (ADR-0015 §3, Punch on and Loop off): play from a bar before
+// punch-in (or earlier, from the playhead), record the whole time, keep
+// only `[in, out]` as the clip, and stop a bar after punch-out. Loop
+// recording (Loop on) is R3b; until then Record is blocked while Loop is on.
 
 import { nextTakeName } from '../project/edits';
 import { TempoMap } from '../project/tempo';
 import { sessionStore } from '../project/session-store.svelte';
-import { armedTracks } from './armed.svelte';
+import { armedTracks, punchedTracks } from './armed.svelte';
 import { audioInput } from './audio-input.svelte';
 import { engineStore } from './engine-store.svelte';
 import { metronome } from './metronome.svelte';
@@ -39,6 +44,10 @@ class Recording {
   private takes: PendingTake[] = [];
   /** Frames the takes move earlier, fixed when the recording starts. */
   private compensationFrames = 0;
+  /** A punch take's `[in, out)` in timeline frames; `null` for a plain take. */
+  private punch: { startFrame: number; endFrame: number } | null = null;
+  /** Unsubscribes the punch take's auto-stop. */
+  private stopWatch: (() => void) | null = null;
 
   constructor() {
     audioInput.onLost(() => {
@@ -57,6 +66,7 @@ class Recording {
       return 'Recording needs cross-origin isolation (see the Engine panel)';
     if (metronome.calibrating) return 'Measuring the input latency…';
     if (armedTracks.size === 0) return 'Arm a track to record';
+    if (sessionStore.project?.loopEnabled) return 'Turn Loop off to record';
     if (!audioInput.isOpen) return audioInput.error ?? 'The audio input isn’t open';
     return null;
   }
@@ -117,10 +127,31 @@ class Recording {
       this.compensationFrames = Math.round((audioInput.latency()?.total ?? 0) * target.sampleRate);
       const transport = engineStore.transport;
       if (!transport?.setCapture(true)) throw new Error('the engine’s command queue is full');
+      const tempo = TempoMap.of(project);
+      let playhead = transport.getTelemetry().playheadFrames;
+      if (project.punchEnabled && project.loop) {
+        const rate = target.sampleRate;
+        const punch = {
+          startFrame: tempo.beatToFrame(project.loop.startBeat, rate),
+          endFrame: tempo.beatToFrame(project.loop.endBeat, rate),
+        };
+        const preRoll = tempo.countInFrames(project.loop.startBeat, rate);
+        playhead = Math.max(0, Math.min(playhead, punch.startFrame - preRoll));
+        engineStore.seek(playhead);
+        const stopAt = punch.endFrame + tempo.countInFrames(project.loop.endBeat, rate);
+        // Telemetry can still show the playhead from before the seek, so
+        // it must be seen before `stopAt` once before it counts as past it.
+        let seekSeen = false;
+        this.stopWatch = engineStore.onTick((t) => {
+          const at = t.getTelemetry().playheadFrames;
+          if (at < stopAt) seekSeen = true;
+          else if (seekSeen && this.state === 'recording') void this.stop();
+        });
+        this.punch = punch;
+        for (const track of tracks) punchedTracks.add(track.id);
+      }
       let countIn = 0;
       if (metronome.countIn) {
-        const tempo = TempoMap.of(project);
-        const playhead = transport.getTelemetry().playheadFrames;
         countIn = tempo.countInFrames(
           tempo.frameToBeat(playhead, target.sampleRate),
           target.sampleRate,
@@ -133,6 +164,7 @@ class Recording {
       engineStore.transport?.setCapture(false);
       await this.client?.stop().catch(() => []);
       this.takes = [];
+      this.endPunch();
       this.state = 'idle';
     }
   }
@@ -141,6 +173,8 @@ class Recording {
   async stop(): Promise<void> {
     if (this.state !== 'recording' || !this.client) return;
     this.state = 'stopping';
+    this.stopWatch?.();
+    this.stopWatch = null;
     const transport = engineStore.transport;
     try {
       transport?.setCapture(false);
@@ -152,11 +186,16 @@ class Recording {
       for (const result of results) {
         const take = byAsset.get(result.assetId);
         if (!take || result.startFrame === null || result.frames === 0) continue;
+        const startFrame = result.startFrame - this.compensationFrames;
+        // Stopped before punch-in: nothing to keep. The file is cleaned up
+        // on the next open, like any asset without a clip.
+        if (this.punch && startFrame + result.frames <= this.punch.startFrame) continue;
         recorded.push({
           ...take,
           channels: result.channels,
           sizeBytes: result.sizeBytes,
-          startFrame: result.startFrame - this.compensationFrames,
+          startFrame,
+          window: this.punch ?? undefined,
           dropout: result.dropout,
         });
       }
@@ -169,8 +208,16 @@ class Recording {
       this.error = `Recording failed: ${message(error)}`;
     } finally {
       this.takes = [];
+      this.endPunch();
       this.state = 'idle';
     }
+  }
+
+  private endPunch(): void {
+    this.stopWatch?.();
+    this.stopWatch = null;
+    this.punch = null;
+    punchedTracks.clear();
   }
 
   /** The Record button and R: starts recording, or stops one in progress. */
@@ -194,6 +241,7 @@ class Recording {
     this.client?.terminate();
     this.client = null;
     this.takes = [];
+    this.endPunch();
     this.state = 'idle';
     this.error = null;
     armedTracks.clear();

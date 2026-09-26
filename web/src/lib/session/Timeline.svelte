@@ -5,6 +5,8 @@
   // imports them); MIDI clips come in M7. Clicking the ruler moves the
   // playhead. The grid is one element per stretch of constant tempo and
   // meter, each a repeating CSS gradient — not one element per line.
+  // The loop strip above the ruler sets the loop region (ADR-0015 §1),
+  // which is also shaded across the lanes.
   //
   // Clip editing (ADR-0013): a clip drag is previewed by drawing the clips
   // from a copy of the project with the drag's edit applied; the real
@@ -26,6 +28,7 @@
   import { splitClips } from '../project/edits';
   import AddTrackMenu from './AddTrackMenu.svelte';
   import Clip from './Clip.svelte';
+  import LoopStrip from './LoopStrip.svelte';
   import TrackHeader from './TrackHeader.svelte';
   import {
     addMeterAt,
@@ -36,6 +39,7 @@
     deleteSelection,
     duplicateSelection,
     isAudible,
+    loopSelection,
     renameClipTo,
     splitSelection,
     toggleMuteSelection,
@@ -328,6 +332,7 @@
           run: () => splitSelection(),
         },
         { label: 'Duplicate', shortcut: 'Ctrl+D', disabled: locked, run: duplicateSelection },
+        { label: 'Loop selection', disabled: locked, run: loopSelection },
         {
           label: muted ? 'Unmute' : 'Mute',
           shortcut: 'M',
@@ -378,6 +383,8 @@
   data-testid="timeline"
 >
   <div class="grid">
+    <div class="loop-corner">Loop</div>
+    <LoopStrip {project} {tempo} pxPerSecond={PX_PER_SECOND} />
     <div class="corner">
       <AddTrackMenu onAdd={addTrackOfKind} />
     </div>
@@ -477,6 +484,15 @@
       </div>
     {/each}
 
+    {#if project.loop}
+      <div
+        class="loop-band"
+        class:loop={project.loopEnabled}
+        class:punch={project.punchEnabled}
+        style:left="calc(var(--header-width) + {pxAtBeat(project.loop.startBeat)}px)"
+        style:width="{pxAtBeat(project.loop.endBeat) - pxAtBeat(project.loop.startBeat)}px"
+      ></div>
+    {/if}
     <div class="playhead" style:translate="{playheadPx}px 0" data-testid="playhead"></div>
   </div>
 
@@ -514,6 +530,7 @@
 <style>
   .timeline {
     --header-width: 15rem;
+    --loop-height: 14px;
     --ruler-height: 28px;
     --tempo-lane-height: 36px;
     --row-height: 84px;
@@ -528,7 +545,7 @@
     display: grid;
     grid-template-columns: var(--header-width) var(--lane-width);
     grid-auto-rows: var(--row-height);
-    grid-template-rows: var(--ruler-height) var(--tempo-lane-height);
+    grid-template-rows: var(--loop-height) var(--ruler-height) var(--tempo-lane-height);
     width: max-content;
   }
 
@@ -544,10 +561,25 @@
     border-bottom: 1px solid var(--dw-border-soft);
   }
 
+  .loop-corner {
+    position: sticky;
+    top: 0;
+    left: 0;
+    z-index: 7;
+    background: var(--dw-panel);
+    padding: 0 0.5rem;
+    border-right: 1px solid var(--dw-border);
+    font-size: 0.62rem;
+    line-height: var(--loop-height);
+    color: var(--dw-text-dim);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+
   .corner,
   .ruler {
     position: sticky;
-    top: 0;
+    top: var(--loop-height);
     background: var(--dw-panel);
     border-bottom: 1px solid var(--dw-border);
   }
@@ -555,7 +587,7 @@
   .tempo-header,
   .tempo-lane {
     position: sticky;
-    top: var(--ruler-height);
+    top: calc(var(--loop-height) + var(--ruler-height));
     background: var(--dw-panel);
     border-bottom: 1px solid var(--dw-border);
   }
@@ -669,6 +701,24 @@
   .lane.silenced {
     background-color: var(--dw-bg);
     opacity: 0.5;
+  }
+
+  /* The loop region across the lanes, below the ruler rows. */
+  .loop-band {
+    position: absolute;
+    top: calc(var(--loop-height) + var(--ruler-height) + var(--tempo-lane-height));
+    bottom: 0;
+    z-index: 1;
+    background: color-mix(in srgb, var(--dw-text-dim) 6%, transparent);
+    pointer-events: none;
+  }
+
+  .loop-band.loop {
+    background: color-mix(in srgb, var(--dw-warn) 8%, transparent);
+  }
+
+  .loop-band.punch {
+    background: color-mix(in srgb, var(--dw-danger) 8%, transparent);
   }
 
   .playhead {

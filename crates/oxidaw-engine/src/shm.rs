@@ -4,7 +4,8 @@
 //! frozen v1; v3 adds the effect and tempo tables of
 //! `docs/adr/0011-effects.md`, v4 the capture block of
 //! `docs/adr/0012-audio-recording.md`, v5 the click grid tables of
-//! `docs/adr/0014-recording-timing.md`).
+//! `docs/adr/0014-recording-timing.md`, v6 the loop region and capture
+//! pass of `docs/adr/0015-punch-loop-takes.md`).
 //!
 //! This module is the Rust side of a hand-maintained contract with the
 //! TypeScript main-thread code (ADR-0001/ADR-0002's documented cost: "any
@@ -37,7 +38,7 @@ pub const SHM_MAGIC: u32 = 0x5744_584F;
 /// reading this field back out of the header after `oxidaw_init` returns
 /// and refusing to start if it disagrees — see [`OXIDAW_ERR_LAYOUT_VERSION`]
 /// and `docs/dsp/wasm-abi.md`'s "Deviations from ADR-0001" section.
-pub const LAYOUT_VERSION: u32 = 5;
+pub const LAYOUT_VERSION: u32 = 6;
 /// Must stay a power of two — the SPSC index math (`index & (capacity-1)`)
 /// depends on it.
 pub const COMMAND_CAPACITY: u32 = 1024;
@@ -286,10 +287,16 @@ const BUFFER_TABLE_LEN: usize = 0x1000;
 const BUFFER_ENTRY_SIZE: usize = 16;
 
 /// Byte offset of arrangement table 0; table 1 follows it directly. Each
-/// is a 0x40 header (`clip_count` at +0) and `MAX_CLIPS` 32-byte clips.
+/// is a 0x40 header (`clip_count` at +0; since v6 `loop_start_frame` at
+/// +4 and `loop_end_frame` at +8) and `MAX_CLIPS` 32-byte clips.
 pub const ARRANGEMENT_OFFSET: usize = 0x5500;
 const ARRANGEMENT_TABLE_LEN: usize = 0x8040;
 const ARRANGEMENT_HEADER_LEN: usize = 0x40;
+const OFF_LOOP_START: usize = 0x04;
+const OFF_LOOP_END: usize = 0x08;
+/// The shortest loop the engine plays (v6): a region must be longer than
+/// this many frames, or looping is off.
+pub const MIN_LOOP_FRAMES: u32 = 128;
 const CLIP_SIZE: usize = 32;
 
 const _: () = assert!(METERS_LEN >= (INPUT_METER_INDEX + 1) * METER_ENTRY_SIZE);
@@ -355,8 +362,9 @@ const OFF_CAPTURE_RING_CAPACITY: usize = CAPTURE_OFFSET + 0x84;
 /// Frames per capture record: one render quantum. A chunk split by a
 /// command's sample offset fills fewer.
 pub const CAPTURE_RECORD_FRAMES: usize = RENDER_QUANTUM as usize;
-/// Bytes of a record's header: `timeline_frame u32`, `frames u32`, two
-/// reserved words.
+/// Bytes of a record's header: `timeline_frame u32`, `frames u32`,
+/// `pass u32` (v6: loop wraps since `CMD_TRANSPORT_PLAY`), one reserved
+/// word.
 pub const CAPTURE_RECORD_HEADER_BYTES: usize = 16;
 /// Bytes per capture record: the header, then
 /// [`CAPTURE_RECORD_FRAMES`] interleaved stereo `f32` frames.
@@ -1061,6 +1069,32 @@ impl ShmView {
         })
     }
 
+    /// The loop region `[start, end)` published with table `table & 1`
+    /// (v6), or `None` when looping is off: an end not more than
+    /// [`MIN_LOOP_FRAMES`] after the start.
+    #[must_use]
+    pub fn read_loop(self, table: u32) -> Option<(u32, u32)> {
+        let base = Self::table_offset(table);
+        let (start, end) = (
+            self.load(base + OFF_LOOP_START),
+            self.load(base + OFF_LOOP_END),
+        );
+        // `checked_add` makes a start near `u32::MAX` fail instead of wrap.
+        start
+            .checked_add(MIN_LOOP_FRAMES)
+            .is_some_and(|min| end > min)
+            .then_some((start, end))
+    }
+
+    /// Sets the loop region published with table `table & 1`; `None`
+    /// turns looping off. The main thread's job; used by tests.
+    pub fn write_loop(self, table: u32, region: Option<(u32, u32)>) {
+        let base = Self::table_offset(table);
+        let (start, end) = region.unwrap_or((0, 0));
+        self.store(base + OFF_LOOP_START, start);
+        self.store(base + OFF_LOOP_END, end);
+    }
+
     /// Replaces table `table & 1` with `clips` (truncated to `MAX_CLIPS`).
     /// The main thread's job; used by tests and `oxidaw-render`.
     pub fn write_arrangement(self, table: u32, clips: &[ClipEntry]) {
@@ -1453,7 +1487,7 @@ mod tests {
     #[test]
     fn layout_constants_match_architecture_doc_section_10() {
         assert_eq!(SHM_MAGIC, 0x5744_584F);
-        assert_eq!(LAYOUT_VERSION, 5);
+        assert_eq!(LAYOUT_VERSION, 6);
         assert_eq!(COMMAND_CAPACITY, 1024);
         assert_eq!(COMMAND_SLOT_SIZE, 16);
         assert_eq!(MAX_CHANNELS, 2);
@@ -1509,6 +1543,9 @@ mod tests {
         assert_eq!(BUFFER_TABLE_OFFSET, 0x4500);
         assert_eq!(ARRANGEMENT_OFFSET, 0x5500);
         assert_eq!(ARRANGEMENT_OFFSET + ARRANGEMENT_TABLE_LEN, 0xD540);
+        assert_eq!(ARRANGEMENT_OFFSET + OFF_LOOP_START, 0x5504);
+        assert_eq!(ARRANGEMENT_OFFSET + OFF_LOOP_END, 0x5508);
+        assert_eq!(MIN_LOOP_FRAMES, 128);
         assert_eq!(EFFECT_TABLE_OFFSET, 0x15580);
         assert_eq!(EFFECT_TABLE_OFFSET + EFFECT_TABLE_LEN, 0x1D5C0);
         assert_eq!(TEMPO_TABLE_OFFSET, 0x25600);
@@ -1839,6 +1876,33 @@ mod tests {
         assert_eq!(view.read_buffer(MAX_BUFFERS - 1), Some(entry));
         assert_eq!(view.read_buffer(0), Some(BufferEntry::default()));
         assert_eq!(view.read_buffer(MAX_BUFFERS), None);
+    }
+
+    #[test]
+    fn the_loop_region_is_per_table_and_off_when_too_short() {
+        let mut region = new_region();
+        let view = unsafe { view_of(&mut region) };
+        view.init(48_000);
+        assert_eq!(view.read_loop(0), None, "zeroed means off");
+
+        view.write_loop(1, Some((1000, 5000)));
+        assert_eq!(view.read_loop(1), Some((1000, 5000)));
+        assert_eq!(view.read_loop(0), None);
+        view.write_arrangement(1, &[]);
+        assert_eq!(
+            view.read_loop(1),
+            Some((1000, 5000)),
+            "clips don't touch it"
+        );
+
+        view.write_loop(0, Some((1000, 1000 + MIN_LOOP_FRAMES)));
+        assert_eq!(view.read_loop(0), None);
+        view.write_loop(0, Some((5000, 1000)));
+        assert_eq!(view.read_loop(0), None);
+        view.write_loop(0, Some((u32::MAX - 10, u32::MAX)));
+        assert_eq!(view.read_loop(0), None);
+        view.write_loop(1, None);
+        assert_eq!(view.read_loop(1), None);
     }
 
     #[test]

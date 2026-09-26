@@ -22,11 +22,14 @@ import {
   setEffectEnabled,
   setEffectParam,
   type EditableTrackField,
+  setLoop,
+  type LoopChange,
 } from '../project/edits';
 import { createEffect, MAX_CHAIN_EFFECTS, type EffectType } from '../effects/catalog';
 import {
   createTrack,
   MAX_MAP_ENTRIES,
+  type LoopRegion,
   type MeterChange,
   type Project,
   type TempoPoint,
@@ -193,6 +196,59 @@ export function deleteSelection(): boolean {
       sessionStore.apply(removeMeterChange(project, selected.bar));
       return true;
   }
+}
+
+// The loop region (ADR-0015 §1). Locked while recording: a punch take's
+// window is fixed when it starts, and loop recording is R3b.
+
+/** Why the loop region and its switches can't change now, or `null`. */
+export function loopLockedReason(project: Project): string | null {
+  if (recording.active) return 'Can’t change the loop while recording';
+  if (!project.loop) return 'Drag in the strip above the ruler to set a loop region';
+  return null;
+}
+
+/** Applies a loop change unless recording. Loop and Punch switch only with a region to act on. */
+function applyLoop(change: LoopChange): boolean {
+  const project = sessionStore.project;
+  if (!project || recording.active) return false;
+  if (change.loop === undefined && !project.loop) return false;
+  sessionStore.apply(setLoop(project, change));
+  return true;
+}
+
+export function toggleLoop(): boolean {
+  const project = sessionStore.project;
+  return !!project && applyLoop({ loopEnabled: !project.loopEnabled });
+}
+
+export function togglePunch(): boolean {
+  const project = sessionStore.project;
+  return !!project && applyLoop({ punchEnabled: !project.punchEnabled });
+}
+
+export function setLoopRegionTo(region: LoopRegion | null): boolean {
+  return applyLoop({ loop: region });
+}
+
+/** "Loop selection": the region spans the selected clips, and Loop turns on. */
+export function loopSelection(): boolean {
+  const project = sessionStore.project;
+  if (!project) return false;
+  const ids = new Set(selectedClips(project));
+  const clips = project.tracks.flatMap((t) => t.clips).filter((c) => ids.has(c.id));
+  if (clips.length === 0) return false;
+  const map = TempoMap.of(project);
+  const startBeat = Math.min(...clips.map((c) => c.startBeat));
+  const endBeat = Math.max(
+    ...clips.map((c) =>
+      map.frameToBeat(
+        map.beatToFrame(c.startBeat, project.sampleRate) + c.lengthFrames,
+        project.sampleRate,
+      ),
+    ),
+  );
+  return applyLoop({ loop: { startBeat, endBeat }, loopEnabled: true });
 }
 
 // The playhead is a whole frame, and seeking to a marker rounds the

@@ -1,5 +1,5 @@
-// Project document model, schema v6 — the TypeScript mirror of
-// crates/oxidaw-project/src/lib.rs (docs/adr/0008–0013). The Rust crate
+// Project document model, schema v7 — the TypeScript mirror of
+// crates/oxidaw-project/src/lib.rs (docs/adr/0008–0015). The Rust crate
 // owns the format; this file must stay in step with it. model.test.ts loads
 // the same golden fixtures (crates/oxidaw-project/tests/fixtures/) the Rust
 // tests do, so a change on one side only fails CI.
@@ -8,7 +8,7 @@ import { fillDefaults, validateChain, type EffectInstance } from '../effects/cat
 
 export type { EffectInstance } from '../effects/catalog';
 
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 export const TEMPO_RANGE_BPM = [20, 999] as const;
 /** Maximum entries in each of `tempoMap` and `meterMap`. */
 export const MAX_MAP_ENTRIES = 1024;
@@ -97,6 +97,14 @@ export interface Clip {
   name?: string;
   /** A muted clip doesn't play, and doesn't hide the clips under it. */
   muted: boolean;
+  /** The take lane it's drawn in when its track is expanded (ADR-0015 §4); display only. */
+  lane: number;
+}
+
+/** A stretch of the song in quarter-note beats (ADR-0015 §1). */
+export interface LoopRegion {
+  startBeat: number;
+  endBeat: number;
 }
 
 export interface Project {
@@ -115,6 +123,12 @@ export interface Project {
   assets: Asset[];
   /** The master chain, in processing order (ADR-0011). */
   masterEffects: EffectInstance[];
+  /** The region Loop and Punch use; `null` until one is drawn (ADR-0015). */
+  loop: LoopRegion | null;
+  /** Playback repeats the loop region. */
+  loopEnabled: boolean;
+  /** Recording keeps only what's inside the loop region. */
+  punchEnabled: boolean;
 }
 
 export interface TrackKindInfo {
@@ -180,6 +194,9 @@ export function createProject(options: NewProjectOptions, now = Date.now()): Pro
     tracks: [],
     assets: [],
     masterEffects: [],
+    loop: null,
+    loopEnabled: false,
+    punchEnabled: false,
   };
 }
 
@@ -272,6 +289,20 @@ export function migrateProject(doc: unknown): unknown {
       })),
     };
   }
+  if (p.schemaVersion === 6 && Array.isArray(p.tracks)) {
+    // v7 (ADR-0015): no loop region, Loop and Punch off, every clip on lane 0.
+    p = {
+      ...p,
+      schemaVersion: 7,
+      loop: null,
+      loopEnabled: false,
+      punchEnabled: false,
+      tracks: (p.tracks as { clips?: object[] }[]).map((t) => ({
+        ...t,
+        clips: (t.clips ?? []).map((c) => ({ ...c, lane: 0 })),
+      })),
+    };
+  }
   // A parameter added to an effect since the document was saved takes its
   // default, without a schema bump (ADR-0011 §4).
   if (p.schemaVersion === SCHEMA_VERSION && Array.isArray(p.tracks)) {
@@ -302,6 +333,15 @@ export function validateProject(p: Project): string | null {
     return `sample rate ${p.sampleRate} out of range`;
   }
   if (p.updatedAtMs < p.createdAtMs) return 'updatedAtMs is earlier than createdAtMs';
+  if (typeof p.loopEnabled !== 'boolean') return 'loopEnabled is not a boolean';
+  if (typeof p.punchEnabled !== 'boolean') return 'punchEnabled is not a boolean';
+  if (p.loop !== null) {
+    const { startBeat, endBeat } = p.loop;
+    // Written so NaN fails, as in Rust.
+    if (!(startBeat >= 0 && Number.isFinite(endBeat) && endBeat > startBeat)) {
+      return `loop region ${startBeat}..${endBeat} is not a region`;
+    }
+  }
 
   // One id space for tracks, assets and clips, as in Rust.
   const seen = new Set<string>();
@@ -344,6 +384,8 @@ export function validateProject(p: Project): string | null {
         if (clipNameError) return clipNameError;
       }
       if (typeof c.muted !== 'boolean') return `clip ${c.id} muted is not a boolean`;
+      // Rust's `lane` is a u32.
+      if (!isCount(c.lane) || c.lane > 0xffff_ffff) return `clip ${c.id} lane is not a lane`;
       if (!Number.isFinite(c.startBeat) || c.startBeat < 0) {
         return `clip ${c.id} start ${c.startBeat} is not a position`;
       }
