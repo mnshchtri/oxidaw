@@ -18,3 +18,4 @@ An ADR is immutable once accepted — if a decision changes later, write a new A
 | [0010](0010-tempo-map.md) | Tempo map: clips anchored in beats, schema v3, time-linear timeline, engine stays frame-only | Accepted |
 | [0011](0011-effects.md) | Effects: static-dispatch effect pool, published chains, effect memory arena, schema v4, layout v3 | Accepted |
 | [0012](0012-audio-recording.md) | Audio recording: hardware input through the engine, capture ring drained by a Worker, takes as WAV assets | Accepted |
+| [0013](0013-clip-editing.md) | Clip editing: non-destructive edits, latest clip on top, one undo step per gesture, schema v6 | Proposed |
