@@ -1,7 +1,7 @@
 # ADR-0015: Punch, loop recording and takes — one beat-anchored loop region, engine-side looping, continuous take files, comping on take lanes
 
 ## Status
-Proposed (2026-09-26). Details phase R3 of [ADR-0012](0012-audio-recording.md), which listed punch-in/out, loop recording, take lanes and comping as out of scope for R1. The user asked for all three. Builds on ADR-0010 (beats and frames), ADR-0012 (capture ring, takes), ADR-0013 (latest clip on top, visible spans) and ADR-0014 (count-in). It also takes over the loop region listed under E2 in ADR-0013 §6.
+Accepted (2026-09-26). Details phase R3 of [ADR-0012](0012-audio-recording.md), which listed punch-in/out, loop recording, take lanes and comping as out of scope for R1. The user asked for all three. Builds on ADR-0010 (beats and frames), ADR-0012 (capture ring, takes), ADR-0013 (latest clip on top, visible spans) and ADR-0014 (count-in). It also takes over the loop region listed under E2 in ADR-0013 §6.
 
 ## Context
 
