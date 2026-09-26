@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 // `?raw` imports the file as a string (Vite), so the test parses the same
 // bytes the Rust tests load.
-import fixtureJson from '../../../../crates/oxidaw-project/tests/fixtures/project-v5.json?raw';
+import fixtureJson from '../../../../crates/oxidaw-project/tests/fixtures/project-v6.json?raw';
+import fixtureV5Json from '../../../../crates/oxidaw-project/tests/fixtures/project-v5.json?raw';
 import fixtureV4Json from '../../../../crates/oxidaw-project/tests/fixtures/project-v4.json?raw';
 import fixtureV3Json from '../../../../crates/oxidaw-project/tests/fixtures/project-v3.json?raw';
 import fixtureV2Json from '../../../../crates/oxidaw-project/tests/fixtures/project-v2.json?raw';
@@ -23,7 +24,7 @@ function fixture(): Project {
   return JSON.parse(fixtureJson) as Project;
 }
 
-describe('schema v5 golden fixture (shared with crates/oxidaw-project)', () => {
+describe('schema v6 golden fixture (shared with crates/oxidaw-project)', () => {
   it('is valid', () => {
     expect(validateProject(fixture())).toBeNull();
   });
@@ -43,7 +44,11 @@ describe('schema v5 golden fixture (shared with crates/oxidaw-project)', () => {
       startBeat: 4,
       offsetFrames: 4800,
       lengthFrames: 144000,
+      name: 'Chorus',
+      muted: false,
     });
+    expect(p.tracks[0].clips[1].name).toBeUndefined();
+    expect(p.tracks[0].clips[1].muted).toBe(true);
     expect(p.tracks[0].effects.map((e) => [e.type, e.enabled])).toEqual([
       ['eq3', true],
       ['parametric_eq', false],
@@ -96,6 +101,14 @@ describe('migrateProject', () => {
     expect(validateProject(p)).toBeNull();
   });
 
+  it('upgrades the v5 fixture to unmuted, unnamed clips', () => {
+    const p = migrateProject(JSON.parse(fixtureV5Json)) as Project;
+    expect(p.schemaVersion).toBe(SCHEMA_VERSION);
+    expect(p.tracks[0].clips[0].muted).toBe(false);
+    expect('name' in p.tracks[0].clips[0]).toBe(false);
+    expect(validateProject(p)).toBeNull();
+  });
+
   it('leaves a current document alone, apart from filling in missing effect params', () => {
     const p = fixture();
     expect(migrateProject(p)).toBe(p);
@@ -110,7 +123,9 @@ describe('migrateProject', () => {
 
 describe('validateProject', () => {
   const cases: [string, (p: Project) => void][] = [
-    ['newer schema', (p) => (p.schemaVersion = 6)],
+    ['newer schema', (p) => (p.schemaVersion = 7)],
+    ['blank clip name', (p) => (p.tracks[0].clips[0].name = ' ')],
+    ['non-boolean clip mute', (p) => ((p.tracks[0].clips[0] as { muted: unknown }).muted = 0)],
     ['unknown track input', (p) => ((p.tracks[0] as { input: string }).input = 'in3')],
     ['inherited track input', (p) => ((p.tracks[0] as { input: string }).input = 'toString')],
     ['non-boolean monitor', (p) => ((p.tracks[0] as { monitor: unknown }).monitor = 1)],

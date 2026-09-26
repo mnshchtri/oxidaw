@@ -5,7 +5,12 @@ import {
   addMeterChange,
   addTempoPoint,
   addTrack,
-  removeClip,
+  duplicateClips,
+  removeClips,
+  renameClip,
+  setClipsMuted,
+  splitClips,
+  type ClipTiming,
   removeMeterChange,
   removeTempoPoint,
   removeTrack,
@@ -29,7 +34,10 @@ import {
   type TrackKind,
 } from '../project/model';
 import { TempoMap } from '../project/tempo';
+import type { Edit } from '../project/history.svelte';
 import { sessionStore } from '../project/session-store.svelte';
+import { engineStore } from '../audio/engine-store.svelte';
+import { recording } from '../audio/recording.svelte';
 import { selection } from './selection.svelte';
 
 // Effects: `trackId` null means the master chain.
@@ -84,7 +92,83 @@ export function updateTrack<K extends EditableTrackField>(
   if (project) sessionStore.apply(setTrackField(project, id, field, value));
 }
 
-/** Deletes the selected clip, tempo point or meter change, if any. Returns whether there was one. */
+// Clip editing (ADR-0013). Disabled while recording: the take's clips
+// are added when it stops, against the project as it was.
+
+/** Beats ↔ frames for clip edits, through the project's tempo map. */
+export function clipTiming(project: Project): ClipTiming {
+  const map = TempoMap.of(project);
+  return {
+    beatToFrame: (beat) => map.beatToFrame(beat, project.sampleRate),
+    frameToBeat: (frame) => map.frameToBeat(frame, project.sampleRate),
+  };
+}
+
+/** The open project, when clips may be edited. */
+function editableProject(): Project | null {
+  return recording.active ? null : sessionStore.project;
+}
+
+/** Applies a clip edit; `null` (nothing to change) does nothing. Returns whether it applied. */
+export function applyClipEdit(edit: Edit | null): boolean {
+  if (!edit || !editableProject()) return false;
+  sessionStore.apply(edit);
+  return true;
+}
+
+/** The selected clips that still exist (undo may have removed some). */
+function selectedClips(project: Project): string[] {
+  const all = new Set(project.tracks.flatMap((t) => t.clips.map((c) => c.id)));
+  return selection.clipIds.filter((id) => all.has(id));
+}
+
+/** Splits the selected clips at `beat` (the playhead's by default); both halves stay selected. */
+export function splitSelection(beat?: number): boolean {
+  const project = editableProject();
+  if (!project) return false;
+  const ids = selectedClips(project);
+  const timing = clipTiming(project);
+  const at = beat ?? timing.frameToBeat(engineStore.telemetry.playheadFrames);
+  const result = splitClips(project, ids, at, timing);
+  if (!result) return false;
+  sessionStore.apply(result.edit);
+  selection.selectClips([...ids, ...result.newIds]);
+  return true;
+}
+
+/** Duplicates the selected clips and selects the copies. */
+export function duplicateSelection(): boolean {
+  const project = editableProject();
+  if (!project) return false;
+  const result = duplicateClips(project, selectedClips(project), clipTiming(project));
+  if (!result) return false;
+  sessionStore.apply(result.edit);
+  selection.selectClips(result.newIds);
+  return true;
+}
+
+/** Mutes the selected clips, or unmutes them when they're all muted already. */
+export function toggleMuteSelection(): boolean {
+  const project = editableProject();
+  if (!project) return false;
+  const ids = new Set(selectedClips(project));
+  const clips = project.tracks.flatMap((t) => t.clips).filter((c) => ids.has(c.id));
+  if (clips.length === 0) return false;
+  return applyClipEdit(
+    setClipsMuted(
+      project,
+      [...ids],
+      clips.some((c) => !c.muted),
+    ),
+  );
+}
+
+export function renameClipTo(clipId: string, name: string | undefined): void {
+  const project = editableProject();
+  if (project) applyClipEdit(renameClip(project, clipId, name));
+}
+
+/** Deletes the selected clips, tempo point or meter change, if any. Returns whether there was one. */
 export function deleteSelection(): boolean {
   const project = sessionStore.project;
   const selected = selection.current;
@@ -92,12 +176,9 @@ export function deleteSelection(): boolean {
   if (!project || !selected) return false;
   // Undo may have removed the selected item since it was selected.
   switch (selected.kind) {
-    case 'clip': {
-      const track = project.tracks.find((t) => t.id === selected.trackId);
-      if (!track?.clips.some((c) => c.id === selected.clipId)) return false;
-      sessionStore.apply(removeClip(project, selected.trackId, selected.clipId));
-      return true;
-    }
+    case 'clips':
+      if (recording.active) return false;
+      return applyClipEdit(removeClips(project, selected.ids));
     case 'tempo':
       // The first entry of each map can't be removed (the map would have no start).
       if (selected.beat === 0 || !project.tempoMap.some((t) => t.beat === selected.beat)) {

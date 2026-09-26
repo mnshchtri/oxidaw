@@ -1,4 +1,4 @@
-//! Versioned project document format (schema v5): the JSON a project is
+//! Versioned project document format (schema v6): the JSON a project is
 //! saved as, in the browser today (IndexedDB) and on the server from M5.
 //!
 //! Per `docs/adr/0008-project-sessions-local-persistence.md`, the *live*
@@ -6,8 +6,8 @@
 //! (`web/src/lib/project/`). This crate owns the *document format*: the
 //! serde types, validation, and migrations, so that native code
 //! (`oxidaw-render` at M6, `oxidaw-server` at M5) reads exactly what the
-//! browser writes. `tests/fixtures/project-v5.json` is the golden document
-//! both sides test against; `project-v1.json` to `project-v4.json` are kept
+//! browser writes. `tests/fixtures/project-v6.json` is the golden document
+//! both sides test against; `project-v1.json` to `project-v5.json` are kept
 //! to test migration.
 //!
 //! ADR-0007's CRDT-readiness rules still apply: every addressable entity
@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// The schema version this crate writes, and the newest it can read.
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 6;
 
 /// Inclusive tempo range accepted by validation, in beats per minute.
 pub const TEMPO_RANGE_BPM: (f64, f64) = (20.0, 999.0);
@@ -114,6 +114,11 @@ pub struct Clip {
     pub offset_frames: u64,
     /// Clip length; `offset_frames + length_frames` must not pass the asset's end.
     pub length_frames: u64,
+    /// Label shown on the clip; `None` shows the asset's name (ADR-0013 §3).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// A muted clip doesn't play, and doesn't hide the clips under it.
+    pub muted: bool,
 }
 
 /// A tempo that holds from `beat` until the next point.
@@ -243,6 +248,9 @@ pub fn load(json: &str) -> Result<Project, ProjectError> {
     if version <= 4 {
         value = migrate_v4_to_v5(value)?;
     }
+    if version <= 5 {
+        value = migrate_v5_to_v6(value)?;
+    }
     let mut project: Project = serde_json::from_value(value)?;
     effects::fill_defaults(&mut project.master_effects);
     for track in &mut project.tracks {
@@ -250,6 +258,33 @@ pub fn load(json: &str) -> Result<Project, ProjectError> {
     }
     project.validate()?;
     Ok(project)
+}
+
+/// v6 adds clip mute (ADR-0013): every clip plays, as before. `name` is
+/// optional, so it needs nothing.
+fn migrate_v5_to_v6(mut value: serde_json::Value) -> Result<serde_json::Value, ProjectError> {
+    use serde_json::{json, Value};
+    let malformed =
+        || ProjectError::Invalid("v5 document is not an object with tracks holding clips".into());
+
+    let project = value.as_object_mut().ok_or_else(malformed)?;
+    project.insert("schemaVersion".into(), json!(6));
+    let tracks = project
+        .get_mut("tracks")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(malformed)?;
+    for track in tracks {
+        let clips = track
+            .get_mut("clips")
+            .and_then(Value::as_array_mut)
+            .ok_or_else(malformed)?;
+        for clip in clips {
+            clip.as_object_mut()
+                .ok_or_else(malformed)?
+                .insert("muted".into(), json!(false));
+        }
+    }
+    Ok(value)
 }
 
 /// v5 adds recording settings per track (ADR-0012): `input` `"in1"` and
@@ -432,6 +467,9 @@ impl Project {
                         clip.id, clip.asset_id
                     ));
                 };
+                if let Some(name) = &clip.name {
+                    validate_name("clip name", name)?;
+                }
                 let end = clip.offset_frames.checked_add(clip.length_frames);
                 if clip.length_frames == 0 || end.is_none_or(|end| end > asset.frames) {
                     return invalid(format!(
@@ -571,7 +609,8 @@ fn is_hex_color(s: &str) -> bool {
 mod tests {
     use super::*;
 
-    const FIXTURE: &str = include_str!("../tests/fixtures/project-v5.json");
+    const FIXTURE: &str = include_str!("../tests/fixtures/project-v6.json");
+    const FIXTURE_V5: &str = include_str!("../tests/fixtures/project-v5.json");
     const FIXTURE_V4: &str = include_str!("../tests/fixtures/project-v4.json");
     const FIXTURE_V3: &str = include_str!("../tests/fixtures/project-v3.json");
     const FIXTURE_V2: &str = include_str!("../tests/fixtures/project-v2.json");
@@ -594,6 +633,11 @@ mod tests {
         assert_eq!(project.tracks[0].input, TrackInput::In2);
         assert!(project.tracks[0].monitor);
         assert_eq!(project.tracks[1].input, TrackInput::Stereo);
+        let clips = &project.tracks[0].clips;
+        assert_eq!(clips[0].name.as_deref(), Some("Chorus"));
+        assert!(!clips[0].muted);
+        assert_eq!(clips[1].name, None);
+        assert!(clips[1].muted);
 
         let reserialized = serde_json::to_string(&project).unwrap();
         assert_eq!(load(&reserialized).unwrap(), project);
@@ -609,10 +653,10 @@ mod tests {
 
     #[test]
     fn rejects_newer_schema_version() {
-        let json = FIXTURE.replacen("\"schemaVersion\":5", "\"schemaVersion\":6", 1);
+        let json = FIXTURE.replacen("\"schemaVersion\":6", "\"schemaVersion\":7", 1);
         assert!(matches!(
             load(&json),
-            Err(ProjectError::UnsupportedVersion { found: 6 })
+            Err(ProjectError::UnsupportedVersion { found: 7 })
         ));
     }
 
@@ -679,6 +723,24 @@ mod tests {
             .iter()
             .all(|t| t.input == TrackInput::In1 && !t.monitor));
         assert_eq!(project.tracks[0].effects.len(), 2);
+    }
+
+    #[test]
+    fn migrates_v5_documents_to_unmuted_clips() {
+        let project = load(FIXTURE_V5).expect("v5 fixture migrates");
+        assert_eq!(project.schema_version, SCHEMA_VERSION);
+        let clip = &project.tracks[0].clips[0];
+        assert!(!clip.muted);
+        assert_eq!(clip.name, None);
+        // An absent name stays absent when saved again.
+        assert!(!serde_json::to_string(clip).unwrap().contains("\"name\""));
+    }
+
+    #[test]
+    fn rejects_blank_clip_names() {
+        let mut project = fixture();
+        project.tracks[0].clips[0].name = Some("   ".into());
+        assert!(project.validate().is_err());
     }
 
     #[test]

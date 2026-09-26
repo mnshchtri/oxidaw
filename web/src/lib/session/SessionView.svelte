@@ -17,8 +17,14 @@
   import SessionToolbar from './SessionToolbar.svelte';
   import Timeline from './Timeline.svelte';
   import { TempoMap } from '../project/tempo';
-  import { deleteSelection } from './actions';
+  import {
+    deleteSelection,
+    duplicateSelection,
+    splitSelection,
+    toggleMuteSelection,
+  } from './actions';
   import { selection } from './selection.svelte';
+  import { snap } from './snap.svelte';
   import { playheadSeconds } from './timecode';
 
   let { projectId }: { projectId: string } = $props();
@@ -119,6 +125,15 @@
     } else if (key === 'r' && !mod && !event.altKey && !event.repeat) {
       event.preventDefault();
       recording.toggleRecord();
+    } else if (mod && key === 'd') {
+      // Always prevented: Ctrl+D would otherwise bookmark the page.
+      event.preventDefault();
+      if (!event.repeat) duplicateSelection();
+    } else if (!mod && !event.altKey && !event.repeat && ['s', 'm', 'g'].includes(key)) {
+      event.preventDefault();
+      if (key === 's') splitSelection();
+      else if (key === 'm') toggleMuteSelection();
+      else snap.toggle();
     }
   }
 </script>

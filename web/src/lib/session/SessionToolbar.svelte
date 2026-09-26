@@ -1,6 +1,6 @@
 <script lang="ts">
   // Session toolbar: back to the hub, project name, undo/redo, transport,
-  // timecode, tempo and meter, save state, and the panel toggles. The tempo
+  // snap, timecode, tempo and meter, save state, and the panel toggles. The tempo
   // and meter fields edit the entry in effect at the playhead, or the
   // selected marker (ADR-0010 §6).
   //
@@ -16,6 +16,7 @@
   import { TempoMap } from '../project/tempo';
   import { hubHref } from '../router.svelte';
   import { meterChangeAt, tempoPointAt } from './actions';
+  import { snap } from './snap.svelte';
   import { formatBarsBeats, formatClock } from './timecode';
 
   let {
@@ -105,6 +106,17 @@
       data-testid="redo-button"
     >
       <Icon name="redo" size={16} />
+    </button>
+    <button
+      type="button"
+      class="panel-toggle"
+      class:on={snap.enabled}
+      aria-pressed={snap.enabled}
+      title="Snap clips to the beat grid (G); hold Alt while dragging to ignore it"
+      onclick={() => snap.toggle()}
+      data-testid="snap-toggle"
+    >
+      Snap
     </button>
   </div>
 

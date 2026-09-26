@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { Edit } from './history.svelte';
 import { createEffect, effectType } from '../effects/catalog';
 import {
   addEffect,
@@ -10,9 +11,17 @@ import {
   addTempoPoint,
   addTrack,
   importClip,
+  duplicateClips,
+  MIN_CLIP_FRAMES,
+  moveClips,
   nextTakeName,
   recordTakes,
-  removeClip,
+  removeClips,
+  renameClip,
+  setClipsMuted,
+  splitClips,
+  trimClipEnd,
+  trimClipStart,
   removeMeterChange,
   removeTempoPoint,
   removeTrack,
@@ -28,6 +37,7 @@ import {
   type Asset,
   type Clip,
 } from './model';
+import { TempoMap } from './tempo';
 
 const asset: Asset = {
   id: 'a0000000-0000-4000-8000-000000000001',
@@ -45,6 +55,7 @@ const clip: Clip = {
   startBeat: 0,
   offsetFrames: 0,
   lengthFrames: 48000,
+  muted: false,
 };
 
 function projectWithTracks(n: number) {
@@ -189,18 +200,6 @@ describe('edits', () => {
     expect(nextTakeName(named('Guitar take x', 'Guitar take 2.5'), 'Guitar')).toBe('Guitar take 1');
   });
 
-  it('removeClip keeps the asset and restores the clip on undo', () => {
-    const project = projectWithTracks(1);
-    const trackId = project.tracks[0].id;
-    importClip(asset, trackId, clip).apply(project);
-    const edit = removeClip(project, trackId, clip.id);
-    edit.apply(project);
-    expect(project.tracks[0].clips).toEqual([]);
-    expect(project.assets).toHaveLength(1);
-    edit.revert(project);
-    expect(project.tracks[0].clips).toEqual([clip]);
-  });
-
   it('removeTrack restores the track with its clips', () => {
     const project = projectWithTracks(1);
     const trackId = project.tracks[0].id;
@@ -274,5 +273,137 @@ describe('effect edits', () => {
     expect(project.tracks[0].effects[0].enabled).toBe(false);
     bypass.revert(project);
     expect(project.tracks[0].effects[0].enabled).toBe(true);
+  });
+});
+
+describe('clip edits', () => {
+  // 120 BPM at 48 kHz: 24 000 frames per beat.
+  const timingOf = (project: ReturnType<typeof createProject>) => {
+    const map = TempoMap.of(project);
+    return {
+      beatToFrame: (beat: number) => map.beatToFrame(beat, project.sampleRate),
+      frameToBeat: (frame: number) => map.frameToBeat(frame, project.sampleRate),
+    };
+  };
+  const long: Asset = { ...asset, frames: 480_000 };
+
+  /** Audio tracks `a` and `b`, a clip on `a` at beat 4, offset 24 000, 4 beats long. */
+  function setup() {
+    const project = projectWithTracks(2);
+    const [a, b] = project.tracks.map((t) => t.id);
+    const placed: Clip = {
+      ...clip,
+      assetId: long.id,
+      startBeat: 4,
+      offsetFrames: 24_000,
+      lengthFrames: 96_000,
+    };
+    importClip(long, a, placed).apply(project);
+    return { project, a, b, timing: timingOf(project), id: placed.id };
+  }
+
+  /** Applies, checks, reverts and checks that the project is back as it was. */
+  function roundTrip(
+    project: ReturnType<typeof createProject>,
+    edit: Edit | null,
+    check: () => void,
+  ) {
+    const before = JSON.stringify(project);
+    expect(edit).not.toBeNull();
+    edit!.apply(project);
+    expect(validateProject(project)).toBeNull();
+    check();
+    edit!.revert(project);
+    expect(JSON.stringify(project)).toBe(before);
+  }
+
+  it('moveClips moves in beats and across tracks, clamped to the start and the audio tracks', () => {
+    const { project, a, b, id } = setup();
+    roundTrip(project, moveClips(project, [id], -10, 5), () => {
+      expect(project.tracks.find((t) => t.id === a)!.clips).toEqual([]);
+      expect(project.tracks.find((t) => t.id === b)!.clips[0]).toMatchObject({ id, startBeat: 0 });
+    });
+    expect(moveClips(project, [id], 0, 0)).toBeNull();
+  });
+
+  it('moveClips puts the moved clip on top of its track', () => {
+    const { project, a, id } = setup();
+    const other = { ...clip, id: 'c0000000-0000-4000-8000-00000000000f', assetId: long.id };
+    importClip(long, a, other).apply(project);
+    roundTrip(project, moveClips(project, [id], 1, 0), () => {
+      expect(project.tracks[0].clips.map((c) => c.id)).toEqual([other.id, id]);
+    });
+  });
+
+  it('trimClipStart keeps the audio in place and stops at the asset start', () => {
+    const { project, id, timing } = setup();
+    roundTrip(project, trimClipStart(project, id, 5, timing), () => {
+      expect(project.tracks[0].clips[0]).toMatchObject({
+        startBeat: 5,
+        offsetFrames: 48_000,
+        lengthFrames: 72_000,
+      });
+    });
+    roundTrip(project, trimClipStart(project, id, 0, timing), () => {
+      // Offset 24 000 = one beat of audio before the clip's start.
+      expect(project.tracks[0].clips[0]).toMatchObject({
+        startBeat: 3,
+        offsetFrames: 0,
+        lengthFrames: 120_000,
+      });
+    });
+  });
+
+  it('trimClipEnd stops at the asset end and the minimum length', () => {
+    const { project, id, timing } = setup();
+    roundTrip(project, trimClipEnd(project, id, 100, timing), () => {
+      expect(project.tracks[0].clips[0].lengthFrames).toBe(long.frames - 24_000);
+    });
+    roundTrip(project, trimClipEnd(project, id, 2, timing), () => {
+      expect(project.tracks[0].clips[0].lengthFrames).toBe(MIN_CLIP_FRAMES);
+    });
+  });
+
+  it('splitClips cuts on the exact frame, even after a tempo change', () => {
+    const { project, id } = setup();
+    addTempoPoint({ beat: 5, bpm: 90 }).apply(project);
+    const timing = timingOf(project);
+    const result = splitClips(project, [id], 6, timing);
+    // Beat 4 → 5 at 120 BPM is 24 000 frames; 5 → 6 at 90 BPM is 32 000.
+    roundTrip(project, result!.edit, () => {
+      const [left, right] = project.tracks[0].clips;
+      expect(left).toMatchObject({ id, startBeat: 4, offsetFrames: 24_000, lengthFrames: 56_000 });
+      expect(right).toMatchObject({
+        id: result!.newIds[0],
+        startBeat: 6,
+        offsetFrames: 80_000,
+        lengthFrames: 40_000,
+      });
+    });
+    expect(splitClips(project, [id], 4, timing)).toBeNull(); // at its start: nothing to cut
+  });
+
+  it('duplicateClips places copies right after the selection, on top', () => {
+    const { project, id, timing } = setup();
+    const result = duplicateClips(project, [id], timing);
+    roundTrip(project, result!.edit, () => {
+      expect(project.tracks[0].clips[1]).toMatchObject({ id: result!.newIds[0], startBeat: 8 });
+    });
+  });
+
+  it('removeClips, renameClip and setClipsMuted undo exactly', () => {
+    const { project, id } = setup();
+    roundTrip(project, removeClips(project, [id]), () => {
+      expect(project.tracks[0].clips).toEqual([]);
+      expect(project.assets).toHaveLength(1);
+    });
+    roundTrip(project, renameClip(project, id, 'Solo'), () => {
+      expect(project.tracks[0].clips[0].name).toBe('Solo');
+    });
+    // The asset's own name means "no name of its own".
+    expect(renameClip(project, id, long.name)).toBeNull();
+    roundTrip(project, setClipsMuted(project, [id], true), () => {
+      expect(project.tracks[0].clips[0].muted).toBe(true);
+    });
   });
 });
