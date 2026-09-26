@@ -205,6 +205,7 @@ class SessionAudio {
             startBeat: map.frameToBeat(Math.max(0, take.startFrame), project.sampleRate),
             offsetFrames: trim,
             lengthFrames: audio.frames - trim,
+            muted: false,
           },
         });
       } catch (error) {
@@ -261,6 +262,7 @@ class SessionAudio {
           startBeat: Math.max(0, startBeat),
           offsetFrames: 0,
           lengthFrames: audio.frames,
+          muted: false,
         }),
       );
     } catch (error) {

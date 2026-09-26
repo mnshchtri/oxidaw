@@ -1,5 +1,5 @@
-// Project document model, schema v5 — the TypeScript mirror of
-// crates/oxidaw-project/src/lib.rs (docs/adr/0008–0012). The Rust crate
+// Project document model, schema v6 — the TypeScript mirror of
+// crates/oxidaw-project/src/lib.rs (docs/adr/0008–0013). The Rust crate
 // owns the format; this file must stay in step with it. model.test.ts loads
 // the same golden fixtures (crates/oxidaw-project/tests/fixtures/) the Rust
 // tests do, so a change on one side only fails CI.
@@ -8,7 +8,7 @@ import { fillDefaults, validateChain, type EffectInstance } from '../effects/cat
 
 export type { EffectInstance } from '../effects/catalog';
 
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 export const TEMPO_RANGE_BPM = [20, 999] as const;
 /** Maximum entries in each of `tempoMap` and `meterMap`. */
 export const MAX_MAP_ENTRIES = 1024;
@@ -93,6 +93,10 @@ export interface Clip {
   startBeat: number;
   offsetFrames: number;
   lengthFrames: number;
+  /** Label shown on the clip; absent shows the asset's name (ADR-0013 §3). */
+  name?: string;
+  /** A muted clip doesn't play, and doesn't hide the clips under it. */
+  muted: boolean;
 }
 
 export interface Project {
@@ -257,6 +261,17 @@ export function migrateProject(doc: unknown): unknown {
       tracks: p.tracks.map((t: object) => ({ ...t, input: 'in1', monitor: false })),
     };
   }
+  if (p.schemaVersion === 5 && Array.isArray(p.tracks)) {
+    // v6 (ADR-0013): every clip plays; `name` is optional.
+    p = {
+      ...p,
+      schemaVersion: 6,
+      tracks: (p.tracks as { clips?: object[] }[]).map((t) => ({
+        ...t,
+        clips: (t.clips ?? []).map((c) => ({ ...c, muted: false })),
+      })),
+    };
+  }
   // A parameter added to an effect since the document was saved takes its
   // default, without a schema bump (ADR-0011 §4).
   if (p.schemaVersion === SCHEMA_VERSION && Array.isArray(p.tracks)) {
@@ -324,6 +339,11 @@ export function validateProject(p: Project): string | null {
       seen.add(c.id);
       const asset = assets.get(c.assetId);
       if (!asset) return `clip ${c.id} references missing asset ${c.assetId}`;
+      if (c.name !== undefined) {
+        const clipNameError = validateName('clip name', c.name);
+        if (clipNameError) return clipNameError;
+      }
+      if (typeof c.muted !== 'boolean') return `clip ${c.id} muted is not a boolean`;
       if (!Number.isFinite(c.startBeat) || c.startBeat < 0) {
         return `clip ${c.id} start ${c.startBeat} is not a position`;
       }

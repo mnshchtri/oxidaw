@@ -90,6 +90,7 @@ function project(): Project {
     startBeat: beatOf(startFrame),
     offsetFrames: 10,
     lengthFrames: 100,
+    muted: false,
   });
   p.tracks[2].clips.push(clip('asset-b', 500));
   p.tracks[0].clips.push(clip('asset-a', 0));
@@ -118,6 +119,20 @@ describe('ArrangementSync', () => {
       [1, 1, 500, 100, 10],
     ]);
     expect(engine.u32[BUFFER_TABLE_OFFSET / 4 + 4]).toBe(2 * 65_536); // buffer 1's byte offset
+  });
+
+  it('plays only the uncovered parts of a clip under a later one, and skips muted clips', () => {
+    const p = project();
+    const [under] = p.tracks[0].clips;
+    // A second clip on top, over frames 40..140 of the first (0..100).
+    p.tracks[0].clips.push({ ...under, id: crypto.randomUUID(), startBeat: beatOf(40) });
+    p.tracks[2].clips[0].muted = true;
+    const engine = fakeEngine();
+    new ArrangementSync(bankWith(2)).sync(p, engine.target, 0, (id) => buffers[id]);
+    expect(engine.table(1)).toEqual([
+      [0, 0, 0, 40, 10],
+      [0, 0, 40, 100, 10],
+    ]);
   });
 
   it('waits for the ack before writing the other table', () => {

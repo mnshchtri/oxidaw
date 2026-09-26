@@ -119,22 +119,282 @@ export function nextTakeName(project: Pick<Project, 'assets'>, trackName: string
   return `${prefix}${highest + 1}`;
 }
 
-/** Deletes a clip. Its asset stays in the project, so undo can bring the clip back. */
-export function removeClip(project: Project, trackId: string, clipId: string): Edit {
-  const track = trackById(project, trackId);
-  const index = track.clips.findIndex((c) => c.id === clipId);
-  if (index < 0) throw new Error(`no clip ${clipId} on track ${trackId}`);
-  const snapshot = copy(track.clips[index]);
-  return {
-    label: 'Delete clip',
-    apply: (p) => {
-      const t = trackById(p, trackId);
-      t.clips = t.clips.filter((c) => c.id !== clipId);
-    },
-    revert: (p) => {
-      trackById(p, trackId).clips.splice(index, 0, copy(snapshot));
-    },
+// Clip editing (ADR-0013 §1). Each edit snapshots the clip lists of the
+// tracks it changes, before and after, so undo restores clips *and* their
+// stacking order exactly: a track's clips are in stacking order, the last
+// on top. Moved, trimmed and duplicated clips go to the end, on top.
+
+/** The shortest clip a trim or split may leave, in frames. */
+export const MIN_CLIP_FRAMES = 64;
+
+/** Converts between a clip's beats and frames (a `TempoMap` at the project rate). */
+export interface ClipTiming {
+  beatToFrame(beat: number): number;
+  frameToBeat(frame: number): number;
+}
+
+/** Where a clip is: its track and index there. */
+function findClip(project: Project, clipId: string): { track: Track; index: number } | null {
+  for (const track of project.tracks) {
+    const index = track.clips.findIndex((c) => c.id === clipId);
+    if (index >= 0) return { track, index };
+  }
+  return null;
+}
+
+/**
+ * Builds an edit from `change`, which rewrites copies of the audio tracks'
+ * clip lists (keyed by track id). Only the tracks whose lists changed are
+ * stored. `null` when nothing changed.
+ */
+function clipEdit(
+  project: Project,
+  label: string,
+  change: (clips: Map<string, Clip[]>) => void,
+): Edit | null {
+  const audio = project.tracks.filter((t) => t.kind === 'audio');
+  const before = new Map(audio.map((t) => [t.id, copy(t.clips)]));
+  const after = new Map(audio.map((t) => [t.id, copy(t.clips)]));
+  change(after);
+  const changed = [...after.keys()].filter(
+    (id) => JSON.stringify(after.get(id)) !== JSON.stringify(before.get(id)),
+  );
+  if (changed.length === 0) return null;
+  const set = (p: Project, lists: Map<string, Clip[]>) => {
+    for (const id of changed) trackById(p, id).clips = copy(lists.get(id)!);
   };
+  return { label, apply: (p) => set(p, after), revert: (p) => set(p, before) };
+}
+
+/** Takes the clip out of whichever list holds it. */
+function takeClip(lists: Map<string, Clip[]>, clipId: string): [string, Clip] | null {
+  for (const [trackId, clips] of lists) {
+    const index = clips.findIndex((c) => c.id === clipId);
+    if (index >= 0) return [trackId, clips.splice(index, 1)[0]];
+  }
+  return null;
+}
+
+function plural(n: number, one: string): string {
+  return n === 1 ? one : `${one}s`;
+}
+
+/**
+ * Moves clips by `deltaBeats` and `trackDelta` audio tracks (0 stays on
+ * the same track). Both are clamped so that no clip starts before beat 0
+ * or leaves the audio tracks; the clips keep their spacing.
+ */
+export function moveClips(
+  project: Project,
+  clipIds: readonly string[],
+  deltaBeats: number,
+  trackDelta: number,
+): Edit | null {
+  const audio = project.tracks.filter((t) => t.kind === 'audio').map((t) => t.id);
+  const found = clipIds.flatMap((id) => {
+    const at = findClip(project, id);
+    return at ? [{ clip: at.track.clips[at.index], row: audio.indexOf(at.track.id) }] : [];
+  });
+  if (found.length === 0) return null;
+  const earliest = Math.min(...found.map((f) => f.clip.startBeat));
+  const beats = Math.max(deltaBeats, -earliest);
+  const rows = found.map((f) => f.row);
+  const tracks = Math.min(
+    Math.max(trackDelta, -Math.min(...rows)),
+    audio.length - 1 - Math.max(...rows),
+  );
+  const moved = new Set(found.map((f) => f.clip.id));
+  return clipEdit(project, `Move ${plural(found.length, 'clip')}`, (lists) => {
+    // Take them all out first, then add them in their current stacking
+    // order, so they stay in that order, on top.
+    const taken: [string, Clip][] = [];
+    for (const [trackId, clips] of lists) {
+      for (const clip of clips) if (moved.has(clip.id)) taken.push([trackId, clip]);
+      lists.set(
+        trackId,
+        clips.filter((c) => !moved.has(c.id)),
+      );
+    }
+    for (const [trackId, clip] of taken) {
+      const to = audio[audio.indexOf(trackId) + tracks];
+      lists.get(to)!.push({ ...clip, startBeat: clip.startBeat + beats });
+    }
+  });
+}
+
+/**
+ * Moves a clip's start to `beat`, keeping its audio where it is on the
+ * timeline: offset and length change with it. Clamped to the asset's
+ * start and a minimum length.
+ */
+export function trimClipStart(
+  project: Project,
+  clipId: string,
+  beat: number,
+  timing: ClipTiming,
+): Edit | null {
+  const at = findClip(project, clipId);
+  if (!at) return null;
+  const clip = at.track.clips[at.index];
+  const start = timing.beatToFrame(clip.startBeat);
+  const end = start + clip.lengthFrames;
+  let frame = timing.beatToFrame(Math.max(0, beat));
+  let newBeat = Math.max(0, beat);
+  const earliest = start - clip.offsetFrames;
+  const latest = end - MIN_CLIP_FRAMES;
+  if (frame < earliest || frame > latest) {
+    frame = Math.min(Math.max(frame, earliest), latest);
+    newBeat = timing.frameToBeat(frame);
+  }
+  const delta = frame - start;
+  return clipEdit(project, 'Trim clip', (lists) => {
+    const [trackId, c] = takeClip(lists, clipId)!;
+    lists.get(trackId)!.push({
+      ...c,
+      startBeat: newBeat,
+      offsetFrames: c.offsetFrames + delta,
+      lengthFrames: c.lengthFrames - delta,
+    });
+  });
+}
+
+/** Moves a clip's end to `beat`. Clamped to the asset's end and a minimum length. */
+export function trimClipEnd(
+  project: Project,
+  clipId: string,
+  beat: number,
+  timing: ClipTiming,
+): Edit | null {
+  const at = findClip(project, clipId);
+  if (!at) return null;
+  const clip = at.track.clips[at.index];
+  const asset = project.assets.find((a) => a.id === clip.assetId);
+  if (!asset) return null;
+  const start = timing.beatToFrame(clip.startBeat);
+  const length = Math.min(
+    Math.max(timing.beatToFrame(beat) - start, MIN_CLIP_FRAMES),
+    asset.frames - clip.offsetFrames,
+  );
+  return clipEdit(project, 'Trim clip', (lists) => {
+    const [trackId, c] = takeClip(lists, clipId)!;
+    lists.get(trackId)!.push({ ...c, lengthFrames: length });
+  });
+}
+
+/**
+ * Splits each of the clips that `beat` falls inside into two. The left
+ * part keeps the clip's id; the right part is a new clip starting exactly
+ * at `beat`. Clips it would leave shorter than `MIN_CLIP_FRAMES` are
+ * skipped. Returns the edit and the right parts' ids.
+ */
+export function splitClips(
+  project: Project,
+  clipIds: readonly string[],
+  beat: number,
+  timing: ClipTiming,
+): { edit: Edit; newIds: string[] } | null {
+  const at = timing.beatToFrame(beat);
+  const newIds: string[] = [];
+  const edit = clipEdit(project, 'Split clip', (lists) => {
+    for (const clips of lists.values()) {
+      for (let i = 0; i < clips.length; i++) {
+        const clip = clips[i];
+        if (!clipIds.includes(clip.id)) continue;
+        const cut = at - timing.beatToFrame(clip.startBeat);
+        if (cut < MIN_CLIP_FRAMES || cut > clip.lengthFrames - MIN_CLIP_FRAMES) continue;
+        const right: Clip = {
+          ...clip,
+          id: crypto.randomUUID(),
+          startBeat: beat,
+          offsetFrames: clip.offsetFrames + cut,
+          lengthFrames: clip.lengthFrames - cut,
+        };
+        clips[i] = { ...clip, lengthFrames: cut };
+        clips.splice(i + 1, 0, right);
+        newIds.push(right.id);
+        i += 1;
+      }
+    }
+  });
+  if (!edit) return null;
+  if (newIds.length > 1) edit.label = `Split ${newIds.length} clips`;
+  return { edit, newIds };
+}
+
+/**
+ * Copies the clips to just after the selection, on the same tracks: the
+ * copies move by the selection's length in beats, so they keep their
+ * place in the bar. Returns the edit and the copies' ids.
+ */
+export function duplicateClips(
+  project: Project,
+  clipIds: readonly string[],
+  timing: ClipTiming,
+): { edit: Edit; newIds: string[] } | null {
+  const found = clipIds.flatMap((id) => {
+    const at = findClip(project, id);
+    return at ? [{ clip: at.track.clips[at.index], trackId: at.track.id }] : [];
+  });
+  if (found.length === 0) return null;
+  const first = Math.min(...found.map((f) => f.clip.startBeat));
+  const last = Math.max(
+    ...found.map((f) =>
+      timing.frameToBeat(timing.beatToFrame(f.clip.startBeat) + f.clip.lengthFrames),
+    ),
+  );
+  const shift = last - first;
+  const copies = found.map((f) => ({
+    trackId: f.trackId,
+    clip: { ...copy(f.clip), id: crypto.randomUUID(), startBeat: f.clip.startBeat + shift },
+  }));
+  const edit = clipEdit(project, `Duplicate ${plural(found.length, 'clip')}`, (lists) => {
+    for (const { trackId, clip } of copies) lists.get(trackId)!.push(clip);
+  });
+  return edit && { edit, newIds: copies.map((c) => c.clip.id) };
+}
+
+/** Deletes clips. Their assets stay in the project, so undo can bring them back. */
+export function removeClips(project: Project, clipIds: readonly string[]): Edit | null {
+  const ids = new Set(clipIds);
+  const count = clipIds.filter((id) => findClip(project, id)).length;
+  return clipEdit(project, `Delete ${plural(count, 'clip')}`, (lists) => {
+    for (const [trackId, clips] of lists)
+      lists.set(
+        trackId,
+        clips.filter((c) => !ids.has(c.id)),
+      );
+  });
+}
+
+/** Renames a clip; `undefined` (or the asset's own name) goes back to showing the asset's name. */
+export function renameClip(
+  project: Project,
+  clipId: string,
+  name: string | undefined,
+): Edit | null {
+  const at = findClip(project, clipId);
+  if (!at) return null;
+  const assetName = project.assets.find((a) => a.id === at.track.clips[at.index].assetId)?.name;
+  const label = name === assetName ? undefined : name;
+  return clipEdit(project, 'Rename clip', (lists) => {
+    const clip = lists.get(at.track.id)![at.index];
+    if (label === undefined) delete clip.name;
+    else clip.name = label;
+  });
+}
+
+/** Mutes or unmutes clips. */
+export function setClipsMuted(
+  project: Project,
+  clipIds: readonly string[],
+  muted: boolean,
+): Edit | null {
+  const ids = new Set(clipIds);
+  return clipEdit(project, `${muted ? 'Mute' : 'Unmute'} ${plural(ids.size, 'clip')}`, (lists) => {
+    for (const clips of lists.values()) {
+      for (const clip of clips) if (ids.has(clip.id)) clip.muted = muted;
+    }
+  });
 }
 
 /** Fields a track edit may change. `id` and `kind` are fixed for a track's lifetime; clips and effects have their own edits. */

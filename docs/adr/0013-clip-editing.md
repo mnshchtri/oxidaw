@@ -127,6 +127,15 @@ Each phase ends green and is reported before the next one starts. Tests:
 - A zoom-dependent finer grid (snap uses the time signature's beat for now).
 - Editing MIDI clips (M7).
 
+## Amendments during E1 (2026-09-26)
+
+- **Window listeners, not pointer capture.** A clip moved to another track is a new element in another lane (its `{#each}` block is keyed per lane), and pointer capture ends when its element is removed. The drag listens for `pointermove`/`pointerup`/`pointercancel` on the window from the press to the release instead, which also keeps working outside the clip.
+- **`muted` is required in v6, not a serde default.** The v5 → v6 migration adds it (in Rust and TypeScript), so a v6 document without it is invalid, like every other field. `name` is optional and is dropped when a rename sets it back to the asset's name.
+- **A split selects both halves,** so S twice at different playhead positions keeps cutting the same material.
+- **"Split here" is disabled** when the pointer isn't inside a clip by more than the minimum length (64 frames), and when the menu was opened from the keyboard, since there's no pointer position then. "Split at playhead" is always there.
+- **The keyboard-opened menu** appears under the clip: the Menu key and Shift+F10 fire `contextmenu` at (0, 0) in Chromium.
+- **Duplicate selects the copies,** so Ctrl+D repeated lays out copies end to end.
+
 ## Consequences
 
 - **Good:**

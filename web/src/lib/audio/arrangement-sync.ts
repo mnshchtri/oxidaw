@@ -18,6 +18,7 @@ import {
   OXIDAW_MAX_TRACKS,
 } from './layout';
 import type { SampleBank } from './sample-bank';
+import { visibleSpans } from './visible-spans';
 import type { ClipEntry, TempoEntry } from './shared-engine';
 import type { MonitorMode, TransportChannel } from './transport';
 
@@ -127,22 +128,29 @@ export class ArrangementSync {
     for (const track of audioTracks) {
       const slot = this.slots.get(track.id);
       if (slot === undefined) continue;
-      for (const clip of track.clips) {
+      // The latest clip on top hides what's under it (ADR-0013 §2): each
+      // clip becomes one entry per part of it that plays.
+      const starts = track.clips.map((c) => tempo.beatToFrame(c.startBeat, project.sampleRate));
+      const spans = visibleSpans(
+        track.clips.map((c, i) => ({ start: starts[i], length: c.lengthFrames, muted: c.muted })),
+      );
+      track.clips.forEach((clip, i) => {
         const bufferId = bufferIdOf(clip.assetId);
-        if (bufferId === undefined) continue; // still loading, or failed
-        const startFrame = tempo.beatToFrame(clip.startBeat, project.sampleRate);
-        if (startFrame + clip.lengthFrames > U32_MAX) {
+        if (bufferId === undefined) return; // still loading, or failed
+        if (starts[i] + clip.lengthFrames > U32_MAX) {
           status.clipsDropped += 1;
-          continue;
+          return;
         }
-        clips.push({
-          bufferId,
-          trackSlot: slot,
-          startFrame,
-          lengthFrames: clip.lengthFrames,
-          sourceOffsetFrames: clip.offsetFrames,
-        });
-      }
+        for (const span of spans[i]) {
+          clips.push({
+            bufferId,
+            trackSlot: slot,
+            startFrame: span.start,
+            lengthFrames: span.end - span.start,
+            sourceOffsetFrames: clip.offsetFrames + (span.start - starts[i]),
+          });
+        }
+      });
     }
     // The engine indexes each slot's clips as one contiguous run.
     clips.sort((a, b) => a.trackSlot - b.trackSlot);

@@ -5,7 +5,14 @@
   // imports them); MIDI clips come in M7. Clicking the ruler moves the
   // playhead. The grid is one element per stretch of constant tempo and
   // meter, each a repeating CSS gradient — not one element per line.
+  //
+  // Clip editing (ADR-0013): a clip drag is previewed by drawing the clips
+  // from a copy of the project with the drag's edit applied; the real
+  // project, the engine and the history change once, on release.
+  import ContextMenu, { type MenuItem } from '../ui/ContextMenu.svelte';
   import Icon from '../ui/Icon.svelte';
+  import { recording } from '../audio/recording.svelte';
+  import type { Edit } from '../project/history.svelte';
   import { engineStore } from '../audio/engine-store.svelte';
   import { sessionAudio } from '../audio/session-audio.svelte';
   import {
@@ -16,11 +23,26 @@
     type TrackKind,
   } from '../project/model';
   import { TempoMap } from '../project/tempo';
+  import { splitClips } from '../project/edits';
   import AddTrackMenu from './AddTrackMenu.svelte';
   import Clip from './Clip.svelte';
   import TrackHeader from './TrackHeader.svelte';
-  import { addMeterAt, addTempoAt, addTrackOfKind, isAudible } from './actions';
+  import {
+    addMeterAt,
+    addTempoAt,
+    addTrackOfKind,
+    applyClipEdit,
+    clipTiming,
+    deleteSelection,
+    duplicateSelection,
+    isAudible,
+    renameClipTo,
+    splitSelection,
+    toggleMuteSelection,
+  } from './actions';
+  import { dragEdit, type ClipDrag, type ClipZone } from './clip-drag';
   import { selection } from './selection.svelte';
+  import { snap } from './snap.svelte';
   import { TRACK_KIND_ICONS } from './track-kind-icons';
 
   let { project, playheadSec }: { project: Project; playheadSec: number } = $props();
@@ -31,12 +53,43 @@
   /** Bar numbers closer than this to the previous shown one are skipped. */
   const MIN_LABEL_GAP_PX = 28;
 
+  /** Pointer travel before a press becomes a drag, so a click still just selects. */
+  const DRAG_THRESHOLD_PX = 4;
+
+  interface ActiveDrag extends ClipDrag {
+    x: number;
+    y: number;
+    started: boolean;
+    cancelled: boolean;
+    /** Plain click on a clip that was already selected: select just it, unless it turns into a drag. */
+    selectOnClick: boolean;
+    row: number;
+    edit: Edit | null;
+  }
+
+  // `.raw`: replaced whole on every move, and it holds an Edit (functions).
+  let drag = $state.raw<ActiveDrag | null>(null);
+  /** Set from a drag's release until its click has passed, so the lane doesn't clear the selection. */
+  let suppressClick = false;
+  let menu = $state<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  let renamingId = $state<string | null>(null);
+  let timelineEl = $state<HTMLDivElement>();
+
   const tempo = $derived(TempoMap.of(project));
+  const audioTrackIds = $derived(project.tracks.filter((t) => t.kind === 'audio').map((t) => t.id));
+  // What the lanes draw: the project, or during a drag, a copy with the drag's edit applied.
+  const view = $derived.by(() => {
+    if (!drag?.edit) return project;
+    const copy = JSON.parse(JSON.stringify(project)) as Project;
+    drag.edit.apply(copy);
+    return copy;
+  });
+  const clipsByTrack = $derived(new Map(view.tracks.map((t) => [t.id, t.clips])));
   const pxPerFrame = $derived(PX_PER_SECOND / project.sampleRate);
   const playheadPx = $derived(playheadSec * PX_PER_SECOND);
   const startFrames = $derived(
     new Map(
-      project.tracks.flatMap((t) =>
+      view.tracks.flatMap((t) =>
         t.clips.map((c) => [c.id, tempo.beatToFrame(c.startBeat, project.sampleRate)] as const),
       ),
     ),
@@ -44,7 +97,7 @@
   const lastClipEndSec = $derived(
     Math.max(
       0,
-      ...project.tracks.flatMap((t) =>
+      ...view.tracks.flatMap((t) =>
         t.clips.map((c) => ((startFrames.get(c.id) ?? 0) + c.lengthFrames) / project.sampleRate),
       ),
     ),
@@ -135,6 +188,173 @@
     }
   }
   const kinds = Object.keys(TRACK_KINDS) as TrackKind[];
+
+  // ── Clip editing ────────────────────────────────────────────────────
+
+  function onClipPress(event: PointerEvent, clipId: string, trackId: string, zone: ClipZone): void {
+    menu = null;
+    const additive = event.shiftKey || event.ctrlKey || event.metaKey;
+    const wasSelected = selection.hasClip(clipId);
+    if (additive) selection.toggleClip(clipId);
+    else if (!wasSelected || zone !== 'move') selection.selectClips([clipId]);
+    if (recording.active || !selection.hasClip(clipId)) return;
+    const row = audioTrackIds.indexOf(trackId);
+    drag = {
+      zone,
+      anchorId: clipId,
+      ids: zone === 'move' ? selection.clipIds : [clipId],
+      fromRow: row,
+      x: event.clientX,
+      y: event.clientY,
+      started: false,
+      cancelled: false,
+      selectOnClick: wasSelected && !additive && zone === 'move',
+      row,
+      edit: null,
+    };
+    addEventListener('pointermove', onDragMove);
+    addEventListener('pointerup', onDragEnd);
+    addEventListener('pointercancel', onDragCancel);
+    addEventListener('keydown', onDragKey, true);
+  }
+
+  /** The audio-track row whose lane spans `clientY`, or `null` over anything else. */
+  function rowAt(clientY: number): number | null {
+    for (const lane of timelineEl?.querySelectorAll<HTMLElement>('[data-track-id]') ?? []) {
+      const { top, bottom } = lane.getBoundingClientRect();
+      if (clientY >= top && clientY < bottom) {
+        const row = audioTrackIds.indexOf(lane.dataset.trackId!);
+        return row >= 0 ? row : null;
+      }
+    }
+    return null;
+  }
+
+  function onDragMove(event: PointerEvent): void {
+    if (!drag || drag.cancelled) return;
+    const dx = event.clientX - drag.x;
+    const dy = event.clientY - drag.y;
+    if (!drag.started && Math.hypot(dx, dy) < DRAG_THRESHOLD_PX) return;
+    const row = drag.zone === 'move' ? (rowAt(event.clientY) ?? drag.row) : drag.fromRow;
+    const snapping = snap.enabled && !event.altKey;
+    const edit = dragEdit(
+      project,
+      drag,
+      { dx, row, pxPerFrame, snapBeat: snapping ? (b) => tempo.snapBeat(b) : null },
+      clipTiming(project),
+    );
+    drag = { ...drag, started: true, row, edit };
+  }
+
+  function onDragEnd(): void {
+    const ended = drag;
+    stopDragging();
+    if (!ended) return;
+    if (ended.started) {
+      if (!ended.cancelled) applyClipEdit(ended.edit);
+      // The click that follows the release must not reach the lane.
+      suppressClick = true;
+      setTimeout(() => (suppressClick = false));
+    } else if (ended.selectOnClick) {
+      selection.selectClips([ended.anchorId]);
+    }
+  }
+
+  function onDragCancel(): void {
+    stopDragging();
+  }
+
+  /** Escape cancels the drag; the release that follows then does nothing. */
+  function onDragKey(event: KeyboardEvent): void {
+    if (event.key !== 'Escape' || !drag) return;
+    event.stopPropagation();
+    event.preventDefault();
+    drag = { ...drag, cancelled: true, started: true, edit: null };
+  }
+
+  function stopDragging(): void {
+    drag = null;
+    removeEventListener('pointermove', onDragMove);
+    removeEventListener('pointerup', onDragEnd);
+    removeEventListener('pointercancel', onDragCancel);
+    removeEventListener('keydown', onDragKey, true);
+  }
+
+  $effect(() => stopDragging); // on unmount
+
+  function onLaneClick(): void {
+    if (!suppressClick) selection.current = null;
+  }
+
+  function onClipSelect(clipId: string, additive: boolean): void {
+    if (additive) selection.toggleClip(clipId);
+    else selection.selectClips([clipId]);
+  }
+
+  function onClipMenu(event: MouseEvent, clipId: string): void {
+    if (!selection.hasClip(clipId)) selection.selectClips([clipId]);
+    const clipEl = event.currentTarget as HTMLElement;
+    const rect = clipEl.getBoundingClientRect();
+    // The Menu key and Shift+F10 may report no position: open at the clip.
+    const fromKeyboard = event.clientX === 0 && event.clientY === 0;
+    const x = fromKeyboard ? rect.left : event.clientX;
+    const y = fromKeyboard ? rect.bottom : event.clientY;
+    const lane = clipEl.parentElement!;
+    const frame = frameAt(lane, x);
+    let beat = tempo.frameToBeat(frame, project.sampleRate);
+    if (snap.enabled && !event.altKey) beat = tempo.snapBeat(beat);
+    // Asks the edit itself, so the item is enabled exactly when there's something to cut.
+    const canSplitHere =
+      !fromKeyboard && splitClips(project, selection.clipIds, beat, clipTiming(project)) !== null;
+    const count = selection.clipIds.length;
+    const muted = project.tracks
+      .flatMap((t) => t.clips)
+      .filter((c) => selection.hasClip(c.id))
+      .every((c) => c.muted);
+    const locked = recording.active;
+    menu = {
+      x,
+      y,
+      items: [
+        {
+          label: 'Split here',
+          disabled: locked || !canSplitHere,
+          run: () => splitSelection(beat),
+        },
+        {
+          label: 'Split at playhead',
+          shortcut: 'S',
+          disabled: locked,
+          run: () => splitSelection(),
+        },
+        { label: 'Duplicate', shortcut: 'Ctrl+D', disabled: locked, run: duplicateSelection },
+        {
+          label: muted ? 'Unmute' : 'Mute',
+          shortcut: 'M',
+          disabled: locked,
+          run: toggleMuteSelection,
+        },
+        {
+          label: 'Rename…',
+          disabled: locked || count !== 1,
+          run: () => (renamingId = clipId),
+        },
+        {
+          label: count === 1 ? 'Delete' : `Delete ${count} clips`,
+          shortcut: 'Del',
+          disabled: locked,
+          danger: true,
+          run: deleteSelection,
+        },
+      ],
+    };
+  }
+
+  function onClipRename(clipId: string, name: string | undefined | null): void {
+    if (renamingId !== clipId) return; // the blur after Enter or Escape
+    renamingId = null;
+    if (name !== null) renameClipTo(clipId, name);
+  }
 </script>
 
 {#snippet gridLines()}
@@ -150,7 +370,13 @@
   {/each}
 {/snippet}
 
-<div class="timeline" style:--lane-width="{laneWidthPx}px" data-testid="timeline">
+<div
+  bind:this={timelineEl}
+  class="timeline"
+  class:dragging={drag?.started}
+  style:--lane-width="{laneWidthPx}px"
+  data-testid="timeline"
+>
   <div class="grid">
     <div class="corner">
       <AddTrackMenu onAdd={addTrackOfKind} />
@@ -226,20 +452,26 @@
         class:silenced={!isAudible(track, project.tracks)}
         class:drop-target={dropTarget === track.id}
         style:--track-color={track.color}
-        onclick={() => (selection.current = null)}
+        onclick={onLaneClick}
         ondragover={(e) => onDragOver(e, track)}
         ondragleave={() => (dropTarget = null)}
         ondrop={(e) => onDrop(e, track)}
         data-testid="track-lane"
+        data-track-id={track.id}
       >
         {@render gridLines()}
-        {#each track.clips as clip (clip.id)}
+        {#each clipsByTrack.get(track.id) ?? [] as clip (clip.id)}
           <Clip
             {clip}
-            trackId={track.id}
             asset={assetsById.get(clip.assetId)}
             startFrame={startFrames.get(clip.id) ?? 0}
             {pxPerFrame}
+            selected={selection.hasClip(clip.id)}
+            renaming={renamingId === clip.id}
+            onpress={(event, zone) => onClipPress(event, clip.id, track.id, zone)}
+            onselect={(additive) => onClipSelect(clip.id, additive)}
+            onmenu={(event) => onClipMenu(event, clip.id)}
+            onrename={(name) => onClipRename(clip.id, name)}
           />
         {/each}
       </div>
@@ -247,6 +479,16 @@
 
     <div class="playhead" style:translate="{playheadPx}px 0" data-testid="playhead"></div>
   </div>
+
+  {#if menu}
+    <ContextMenu
+      x={menu.x}
+      y={menu.y}
+      items={menu.items}
+      label="Clip"
+      onclose={() => (menu = null)}
+    />
+  {/if}
 
   {#if project.tracks.length === 0}
     <div class="empty" data-testid="empty-session">
@@ -405,6 +647,12 @@
     font-family: var(--dw-mono);
     font-size: 0.68rem;
     color: var(--dw-text-dim);
+  }
+
+  /* While dragging, the whole timeline shows the drag's cursor. */
+  .timeline.dragging,
+  .timeline.dragging :global(*) {
+    cursor: grabbing !important;
   }
 
   .lane {

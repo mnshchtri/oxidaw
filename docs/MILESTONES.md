@@ -10,7 +10,8 @@ Status legend: ✅ done · 🔄 in progress · ⬜ not started
 | M2 — Engine core: transport, tempo, tracks, mixer, metering | ✅ ([ADR-0009](adr/0009-audio-tracks.md), [ADR-0010](adr/0010-tempo-map.md)) |
 | M3 — DSP effects + preset system + effects rack UI | 🔄 phase 3a done ([ADR-0011](adr/0011-effects.md)); 3b–3d after R |
 | R — Recording from an audio interface, pulled ahead of M3 3b ([ADR-0012](adr/0012-audio-recording.md)) | 🔄 R1 (record) done; R2 (calibration, metronome) next |
-| M4 — Timeline editing, undo/redo, recording | ⬜ |
+| E — Clip editing, pulled ahead of R2 ([ADR-0013](adr/0013-clip-editing.md)) | 🔄 E1 (basic editing) done; E2 (fades, crossfades, clip gain) later |
+| M4 — Timeline editing, undo/redo, recording | ⬜ (most of it moved to R and E) |
 | M5 — Backend: auth, project save/load, uploads, presets | ⬜ |
 | M6 — Offline export + WASM/native parity test | ⬜ |
 | M7 — MIDI, synth, drum machine, piano roll, automation | ⬜ |
@@ -193,13 +194,20 @@ Pulled ahead of M3 3b–3d at the user's request (record a guitar through a Focu
 - [x] **R1 — record:** input device picker and permission (voice processing off, unplug handling), engine input path (Firefox rate bridge), input meter, layout v4 capture block and ring (ARCHITECTURE §10.9), `CMD_CAPTURE`/`CMD_TRACK_MONITOR`, recorder Worker writing float WAV takes to OPFS, schema v5 (`Track.input`, `Track.monitor`), arm/input/monitor in the track header, Record (R), Input drawer with the latency estimate and manual offset, takes as one undo step, dropout marking. Firefox and Safari checked by hand only.
 - [ ] **R2 — timing:** loopback latency calibration, metronome with count-in.
 
+## E — Clip editing ([ADR-0013](adr/0013-clip-editing.md))
+
+Pulled ahead of R2 at the user's request: recorded takes need to be moved, trimmed and split like in any DAW.
+
+- [x] **E1 — basic editing:** move (also across audio tracks), trim either edge, split (S, or at the pointer from the menu), duplicate (Ctrl/Cmd+D), delete, multi-select (Shift/Ctrl-click), snap to the beat (G, Alt bypasses), Escape cancels a drag, a clip context menu (also on the Menu key and Shift+F10), clip mute (M) and rename, latest-clip-on-top playback through visible spans, schema v6 (`Clip.name`, `Clip.muted`), one undo step per gesture, editing locked while recording.
+- [ ] **E2 — finishing touches:** fade handles, automatic crossfades, clip gain (engine side: layout v5, schema v7), copy/paste, marquee selection, loop region. Needs its own ADR amendment first.
+
 ## M4 — Timeline editing, undo/redo, recording
 
-- Move/trim/split/duplicate clips, snap to grid, fades, loop region.
-- Undo/redo for clip edits, on the history built in the S phase above ([ADR-0008](adr/0008-project-sessions-local-persistence.md), which supersedes ADR-0007's stack location).
+- ~~Move/trim/split/duplicate clips, snap to grid~~ Moved to phase E1 ([ADR-0013](adr/0013-clip-editing.md)). Fades and the loop region are in E2.
+- ~~Undo/redo for clip edits~~ Done in E1: one undo step per gesture, on the history from the S phase ([ADR-0008](adr/0008-project-sessions-local-persistence.md)).
 - ~~Recording: `getUserMedia` with echo cancellation/noise suppression/AGC explicitly disabled, input monitoring, latency compensation.~~ Moved ahead as phase R ([ADR-0012](adr/0012-audio-recording.md)), R1.
 - ~~Round-trip latency calibration tool (adjustment #3 above).~~ Moved to phase R2.
-- Keyboard shortcuts for editing (undo/redo and Space for play/pause already exist).
+- ~~Keyboard shortcuts for editing~~ E1 added S, M, G, Ctrl/Cmd+D and Delete, next to undo/redo, Space and R.
 
 ## M5 — Backend
 
