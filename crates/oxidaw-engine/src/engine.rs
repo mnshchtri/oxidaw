@@ -330,6 +330,10 @@ pub struct Engine {
     count_in_remaining: u64,
     /// Length of the count-in in progress, which positions its clicks.
     count_in_total: u64,
+    /// The loop region `[start, end)` of the active table (v6), if on.
+    loop_region: Option<(u64, u64)>,
+    /// Loop wraps since `CMD_TRANSPORT_PLAY`, stamped on capture records.
+    pass: u32,
 }
 
 impl Engine {
@@ -374,6 +378,8 @@ impl Engine {
             metronome: Metronome::new(sample_rate),
             count_in_remaining: 0,
             count_in_total: 0,
+            loop_region: None,
+            pass: 0,
         }
     }
 
@@ -395,6 +401,7 @@ impl Engine {
                 if !self.playing {
                     self.count_in_total = u64::from(cmd.target_id);
                     self.count_in_remaining = self.count_in_total;
+                    self.pass = 0;
                 }
                 self.playing = true;
             }
@@ -408,6 +415,9 @@ impl Engine {
             CMD_ARRANGEMENT_SWAP => {
                 self.arrangement_generation = cmd.target_id;
                 self.index_arrangement(shm);
+                self.loop_region = shm
+                    .read_loop(cmd.target_id)
+                    .map(|(start, end)| (u64::from(start), u64::from(end)));
                 self.effects.rebuild(shm, cmd.target_id);
             }
             CMD_EFFECT_PARAM => self.effects.set_param(cmd.target_id, cmd.value),
@@ -502,6 +512,10 @@ impl Engine {
             if self.count_in_remaining > 0 {
                 end = end.min(start + self.count_in_remaining as usize);
             }
+            // Nor does one cross the loop end, so the wrap lands on its frame.
+            if let Some(left) = self.frames_to_loop_end() {
+                end = end.min(start + left as usize);
+            }
             let range = start * NUM_CHANNELS..end * NUM_CHANNELS;
             // An empty input stays empty: silence, without a copy.
             let input = input.get(range.clone()).unwrap_or(&[]);
@@ -547,7 +561,7 @@ impl Engine {
         let (header, pcm) = record.split_at_mut(CAPTURE_RECORD_HEADER_BYTES / size_of::<f32>());
         header[0] = f32::from_bits(timeline_frame);
         header[1] = f32::from_bits(frames as u32);
-        header[2] = 0.0;
+        header[2] = f32::from_bits(self.pass);
         header[3] = 0.0;
         let pcm = &mut pcm[..frames * NUM_CHANNELS];
         if input.len() == pcm.len() {
@@ -693,8 +707,25 @@ impl Engine {
         if self.count_in_remaining > 0 {
             self.count_in_remaining = self.count_in_remaining.saturating_sub(frames as u64);
         } else if self.playing {
+            let before_end = self.frames_to_loop_end().is_some();
             self.playhead = self.playhead.wrapping_add(frames as u64);
+            // `render_range` stops the chunk at the loop end, so a playhead
+            // that was before it is now exactly on it.
+            if let (true, Some((start, end))) = (before_end, self.loop_region) {
+                if self.playhead == end {
+                    self.playhead = start;
+                    self.pass = self.pass.wrapping_add(1);
+                }
+            }
         }
+    }
+
+    /// Frames until the song reaches the loop end, or `None` when it won't:
+    /// not rolling, no loop, or the playhead already at or past the end
+    /// (playback started there plays on).
+    fn frames_to_loop_end(&self) -> Option<u64> {
+        let (_, end) = self.loop_region?;
+        (self.rolling() && self.playhead < end).then(|| end - self.playhead)
     }
 
     /// Whether the song is playing: the transport runs and no count-in is
@@ -2115,5 +2146,131 @@ mod tests {
         let t = view.read_telemetry().unwrap();
         assert_eq!(t.status_flags & COUNTING_IN, 0);
         assert_eq!(t.playhead, 128, "no count-in left over");
+    }
+
+    // -- v6: loop ------------------------------------------------------
+
+    /// Publishes table `generation` with `clips` and the loop `region`.
+    fn publish_loop(
+        view: ShmView,
+        generation: u32,
+        clips: &[shm::ClipEntry],
+        region: Option<(u32, u32)>,
+    ) {
+        view.write_loop(generation, region);
+        publish(view, generation, clips);
+    }
+
+    fn playhead(view: ShmView) -> u64 {
+        view.read_telemetry().unwrap().playhead
+    }
+
+    #[test]
+    fn the_loop_wraps_on_its_exact_frame_mid_block_and_clips_follow() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = Vec::new();
+        let pcm: Vec<f32> = (0..2000).map(|i| (i / 2) as f32 / 1000.0).collect();
+        add_buffer(view, &mut memory, 0, &pcm, 2);
+        publish_loop(view, 1, &[clip(0, 0, 0, 1000)], Some((100, 300)));
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+
+        // 512 frames: 0..300, then 100..300, then 100..112.
+        let out = left(&render(&mut engine, view, &memory, 512));
+        let source = |frame: usize| pcm[frame * 2];
+        assert!(
+            close(out[299], source(299)),
+            "the last frame before the end"
+        );
+        assert!(close(out[300], source(100)), "the wrap");
+        assert!(close(out[499], source(299)));
+        assert!(close(out[500], source(100)), "the second wrap");
+        assert!(close(out[511], source(111)));
+        assert_eq!(playhead(view), 112);
+    }
+
+    #[test]
+    fn no_wrap_from_past_the_end_or_with_a_region_too_short() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        publish_loop(view, 1, &[], Some((100, 300)));
+        view.push_command(cmd(CMD_TRANSPORT_SEEK, 300, 0.0))
+            .unwrap();
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+        render(&mut engine, view, &[], 256);
+        assert_eq!(playhead(view), 556, "started on the end: plays on");
+
+        publish_loop(view, 2, &[], Some((0, shm::MIN_LOOP_FRAMES)));
+        view.push_command(cmd(CMD_TRANSPORT_SEEK, 0, 0.0)).unwrap();
+        render(&mut engine, view, &[], 256);
+        assert_eq!(playhead(view), 256, "too short: off");
+
+        publish_loop(view, 3, &[], None);
+        render(&mut engine, view, &[], 128);
+        assert_eq!(playhead(view), 384);
+    }
+
+    #[test]
+    fn capture_records_carry_the_pass_and_never_span_a_wrap() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        let mut memory = capture_memory(view, 16);
+        publish_loop(view, 1, &[], Some((0, 200)));
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+        view.push_command(cmd(CMD_CAPTURE, 0, 1.0)).unwrap();
+        for block in 0..4 {
+            let input = ramp(128, block as f32 * 1000.0);
+            render_input(&mut engine, view, &mut memory, &input);
+        }
+
+        // A function, not a closure: a closure would keep `memory` borrowed
+        // across the `&mut memory` render below.
+        fn pass(memory: &[f32], index: usize) -> u32 {
+            memory[PAD + index * RECORD_WORDS + 2].to_bits()
+        }
+        let records: Vec<(u32, u32, u32)> = (0..6)
+            .map(|i| {
+                let (frame, frames, _) = record(&memory, i);
+                (frame, frames, pass(&memory, i))
+            })
+            .collect();
+        assert_eq!(
+            records,
+            [
+                (0, 128, 0),
+                (128, 72, 0),
+                (0, 56, 1),
+                (56, 128, 1),
+                (184, 16, 1),
+                (0, 112, 2),
+            ]
+        );
+
+        // Play from a standstill starts counting again.
+        view.push_command(cmd(CMD_TRANSPORT_STOP, 0, 0.0)).unwrap();
+        view.push_command(cmd(CMD_TRANSPORT_SEEK, 0, 0.0)).unwrap();
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+        render_input(&mut engine, view, &mut memory, &ramp(128, 0.0));
+        assert_eq!(pass(&memory, 6), 0);
+    }
+
+    #[test]
+    fn the_click_follows_the_wrap() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        click_grid(view, 300);
+        publish_loop(view, 0, &[], Some((0, 9000)));
+        view.push_command(cmd(CMD_METRONOME, 0, 1.0)).unwrap();
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+        let mut samples = Vec::new();
+        for _ in 0..120 {
+            samples.extend(left(&render(&mut engine, view, &[], 128)));
+        }
+        // Grid clicks at 300 and 5100; the wrap at 9000 comes before the
+        // grid's third (9900), and clicks 300 and 5100 again.
+        let starts: Vec<usize> = (8..samples.len() - 1)
+            .filter(|&i| click_starts_at(&samples, i))
+            .collect();
+        assert_eq!(starts, [300, 5100, 9300, 14_100]);
     }
 }

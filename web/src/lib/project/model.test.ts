@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 // `?raw` imports the file as a string (Vite), so the test parses the same
 // bytes the Rust tests load.
-import fixtureJson from '../../../../crates/oxidaw-project/tests/fixtures/project-v6.json?raw';
+import fixtureJson from '../../../../crates/oxidaw-project/tests/fixtures/project-v7.json?raw';
+import fixtureV6Json from '../../../../crates/oxidaw-project/tests/fixtures/project-v6.json?raw';
 import fixtureV5Json from '../../../../crates/oxidaw-project/tests/fixtures/project-v5.json?raw';
 import fixtureV4Json from '../../../../crates/oxidaw-project/tests/fixtures/project-v4.json?raw';
 import fixtureV3Json from '../../../../crates/oxidaw-project/tests/fixtures/project-v3.json?raw';
@@ -24,7 +25,7 @@ function fixture(): Project {
   return JSON.parse(fixtureJson) as Project;
 }
 
-describe('schema v6 golden fixture (shared with crates/oxidaw-project)', () => {
+describe('schema v7 golden fixture (shared with crates/oxidaw-project)', () => {
   it('is valid', () => {
     expect(validateProject(fixture())).toBeNull();
   });
@@ -49,6 +50,9 @@ describe('schema v6 golden fixture (shared with crates/oxidaw-project)', () => {
     });
     expect(p.tracks[0].clips[1].name).toBeUndefined();
     expect(p.tracks[0].clips[1].muted).toBe(true);
+    expect(p.tracks[0].clips.map((c) => c.lane)).toEqual([0, 2]);
+    expect(p.loop).toEqual({ startBeat: 8, endBeat: 24 });
+    expect([p.loopEnabled, p.punchEnabled]).toEqual([true, false]);
     expect(p.tracks[0].effects.map((e) => [e.type, e.enabled])).toEqual([
       ['eq3', true],
       ['parametric_eq', false],
@@ -109,6 +113,14 @@ describe('migrateProject', () => {
     expect(validateProject(p)).toBeNull();
   });
 
+  it('upgrades the v6 fixture to no loop region and clips on lane 0', () => {
+    const p = migrateProject(JSON.parse(fixtureV6Json)) as Project;
+    expect(p.schemaVersion).toBe(SCHEMA_VERSION);
+    expect([p.loop, p.loopEnabled, p.punchEnabled]).toEqual([null, false, false]);
+    expect(p.tracks[0].clips.every((c) => c.lane === 0)).toBe(true);
+    expect(validateProject(p)).toBeNull();
+  });
+
   it('leaves a current document alone, apart from filling in missing effect params', () => {
     const p = fixture();
     expect(migrateProject(p)).toBe(p);
@@ -123,7 +135,14 @@ describe('migrateProject', () => {
 
 describe('validateProject', () => {
   const cases: [string, (p: Project) => void][] = [
-    ['newer schema', (p) => (p.schemaVersion = 7)],
+    ['newer schema', (p) => (p.schemaVersion = 8)],
+    ['empty loop region', (p) => (p.loop = { startBeat: 8, endBeat: 8 })],
+    ['backwards loop region', (p) => (p.loop = { startBeat: 8, endBeat: 4 })],
+    ['loop region before the start', (p) => (p.loop = { startBeat: -1, endBeat: 4 })],
+    ['loop region to NaN', (p) => (p.loop = { startBeat: 0, endBeat: Number.NaN })],
+    ['non-boolean loopEnabled', (p) => ((p as { loopEnabled: unknown }).loopEnabled = 1)],
+    ['fractional lane', (p) => (p.tracks[0].clips[0].lane = 0.5)],
+    ['negative lane', (p) => (p.tracks[0].clips[0].lane = -1)],
     ['blank clip name', (p) => (p.tracks[0].clips[0].name = ' ')],
     ['non-boolean clip mute', (p) => ((p.tracks[0].clips[0] as { muted: unknown }).muted = 0)],
     ['unknown track input', (p) => ((p.tracks[0] as { input: string }).input = 'in3')],

@@ -6,7 +6,7 @@
   //
   // Return to start (Home), Play/Pause (Space) and Record (R); clicking
   // the ruler seeks anywhere. The metronome and count-in toggles sit next
-  // to Record (ADR-0014 §2).
+  // to Record (ADR-0014 §2), then Loop (L) and Punch (P) (ADR-0015 §1).
   import Icon from '../ui/Icon.svelte';
   import NameInput from '../ui/NameInput.svelte';
   import { engineStore } from '../audio/engine-store.svelte';
@@ -17,7 +17,13 @@
   import { sessionStore } from '../project/session-store.svelte';
   import { TempoMap } from '../project/tempo';
   import { hubHref } from '../router.svelte';
-  import { meterChangeAt, tempoPointAt } from './actions';
+  import {
+    loopLockedReason,
+    meterChangeAt,
+    tempoPointAt,
+    toggleLoop,
+    togglePunch,
+  } from './actions';
   import { snap } from './snap.svelte';
   import { formatBarsBeats, formatClock } from './timecode';
 
@@ -39,6 +45,7 @@
   const tempo = $derived(TempoMap.of(project));
   const tempoPoint = $derived(tempoPointAt(project, engineStore.telemetry.playheadFrames));
   const meter = $derived(meterChangeAt(project, engineStore.telemetry.playheadFrames));
+  const loopLocked = $derived(loopLockedReason(project));
 
   const SAVE_LABELS = {
     saved: 'Saved',
@@ -189,6 +196,30 @@
       data-testid="count-in-toggle"
     >
       Count-in
+    </button>
+    <button
+      type="button"
+      class="panel-toggle loop"
+      class:on={project.loopEnabled}
+      aria-pressed={project.loopEnabled}
+      disabled={loopLocked !== null}
+      title={loopLocked ?? 'Loop: play the loop region over and over (L)'}
+      onclick={toggleLoop}
+      data-testid="loop-toggle"
+    >
+      Loop
+    </button>
+    <button
+      type="button"
+      class="panel-toggle punch"
+      class:on={project.punchEnabled}
+      aria-pressed={project.punchEnabled}
+      disabled={loopLocked !== null}
+      title={loopLocked ?? 'Punch: record only inside the loop region (P)'}
+      onclick={togglePunch}
+      data-testid="punch-toggle"
+    >
+      Punch
     </button>
     <output class="timecode" data-testid="session-timecode">
       <span class="bars">{formatBarsBeats(playheadSec, tempo)}</span>
@@ -443,5 +474,16 @@
   .panel-toggle.on {
     border-color: var(--dw-accent);
     color: var(--dw-accent);
+  }
+
+  /* The loop region's own colours: orange for Loop, red for Punch. */
+  .panel-toggle.loop.on {
+    border-color: var(--dw-warn);
+    color: var(--dw-warn);
+  }
+
+  .panel-toggle.punch.on {
+    border-color: var(--dw-danger);
+    color: var(--dw-danger);
   }
 </style>

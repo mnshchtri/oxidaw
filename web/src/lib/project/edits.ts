@@ -8,6 +8,7 @@ import type {
   Asset,
   Clip,
   EffectInstance,
+  LoopRegion,
   MeterChange,
   Project,
   TempoPoint,
@@ -442,6 +443,46 @@ export function renameProject(project: Project, name: string): Edit {
     revert: (p) => {
       p.name = before;
     },
+  };
+}
+
+// The loop region and its two switches (ADR-0015 §1). Drawing, moving or
+// resizing the region ends in one edit; "Loop selection" sets the region
+// and turns Loop on in the same one.
+
+export interface LoopChange {
+  loop?: LoopRegion | null;
+  loopEnabled?: boolean;
+  punchEnabled?: boolean;
+}
+
+function loopState(p: Project): Required<LoopChange> {
+  return {
+    loop: p.loop && { ...p.loop },
+    loopEnabled: p.loopEnabled,
+    punchEnabled: p.punchEnabled,
+  };
+}
+
+function loopLabel(change: LoopChange): string {
+  if (change.loop !== undefined) return change.loop ? 'Set loop region' : 'Clear loop region';
+  if (change.loopEnabled !== undefined)
+    return change.loopEnabled ? 'Turn loop on' : 'Turn loop off';
+  return change.punchEnabled ? 'Turn punch on' : 'Turn punch off';
+}
+
+export function setLoop(project: Project, change: LoopChange): Edit {
+  const before = loopState(project);
+  const after = { ...before, ...change };
+  const assign = (p: Project, state: Required<LoopChange>) => {
+    p.loop = state.loop && { ...state.loop };
+    p.loopEnabled = state.loopEnabled;
+    p.punchEnabled = state.punchEnabled;
+  };
+  return {
+    label: loopLabel(change),
+    apply: (p) => assign(p, after),
+    revert: (p) => assign(p, before),
   };
 }
 

@@ -19,6 +19,7 @@ import {
   TELEMETRY_FIELD_OFFSET,
   TELEMETRY_OFFSET,
   TELEMETRY_READ_MAX_RETRIES,
+  ARRANGEMENT_HEADER_FIELD_OFFSET,
   ARRANGEMENT_HEADER_SIZE,
   ARRANGEMENT_OFFSET,
   ARRANGEMENT_TABLE_SIZE,
@@ -27,6 +28,7 @@ import {
   CLIP_ENTRY_SIZE,
   CLIP_FIELD_OFFSET,
   METER_ENTRY_SIZE,
+  MIN_LOOP_FRAMES,
   METERS_OFFSET,
   OXIDAW_MAX_BUFFERS,
   OXIDAW_MAX_CLIPS,
@@ -79,7 +81,7 @@ describe('§10.2 constants', () => {
   });
 
   it('matches the doc table exactly', () => {
-    expect(OXIDAW_LAYOUT_VERSION).toBe(5);
+    expect(OXIDAW_LAYOUT_VERSION).toBe(6);
     expect(OXIDAW_COMMAND_CAPACITY).toBe(1024);
     expect(OXIDAW_COMMAND_SLOT_SIZE).toBe(16);
     expect(OXIDAW_MAX_CHANNELS).toBe(2);
@@ -245,6 +247,15 @@ describe('v2 regions (ADR-0009)', () => {
       LENGTH_FRAMES: 0x0c,
       SOURCE_OFFSET_FRAMES: 0x10,
     });
+  });
+
+  it('v6 header words: clip count and the loop region (ADR-0015 §2)', () => {
+    expect(ARRANGEMENT_HEADER_FIELD_OFFSET).toEqual({
+      CLIP_COUNT: 0x00,
+      LOOP_START_FRAME: 0x04,
+      LOOP_END_FRAME: 0x08,
+    });
+    expect(MIN_LOOP_FRAMES).toBe(128);
   });
 
   it('table 1 follows table 0 and ends where v3 begins', () => {

@@ -19,6 +19,7 @@ import {
   removeClips,
   renameClip,
   setClipsMuted,
+  setLoop,
   splitClips,
   trimClipEnd,
   trimClipStart,
@@ -56,6 +57,7 @@ const clip: Clip = {
   offsetFrames: 0,
   lengthFrames: 48000,
   muted: false,
+  lane: 0,
 };
 
 function projectWithTracks(n: number) {
@@ -208,6 +210,47 @@ describe('edits', () => {
     edit.apply(project);
     edit.revert(project);
     expect(project.tracks[0].clips).toEqual([clip]);
+  });
+});
+
+describe('loop edits', () => {
+  it('set, move and clear the region, each undoable, without sharing objects', () => {
+    const project = projectWithTracks(0);
+    const set = setLoop(project, { loop: { startBeat: 4, endBeat: 8 } });
+    set.apply(project);
+    expect(project.loop).toEqual({ startBeat: 4, endBeat: 8 });
+    const move = setLoop(project, { loop: { startBeat: 8, endBeat: 12 } });
+    const kept = project.loop;
+    move.apply(project);
+    expect(kept).toEqual({ startBeat: 4, endBeat: 8 });
+    move.revert(project);
+    expect(project.loop).toEqual({ startBeat: 4, endBeat: 8 });
+    const clear = setLoop(project, { loop: null });
+    expect(clear.label).toBe('Clear loop region');
+    clear.apply(project);
+    expect(project.loop).toBeNull();
+    clear.revert(project);
+    set.revert(project);
+    expect(project.loop).toBeNull();
+    expect(validateProject(project)).toBeNull();
+  });
+
+  it('switches Loop and Punch, and sets a region with Loop on in one step', () => {
+    const project = projectWithTracks(0);
+    const punch = setLoop(project, { punchEnabled: true });
+    expect(punch.label).toBe('Turn punch on');
+    punch.apply(project);
+    const both = setLoop(project, { loop: { startBeat: 0, endBeat: 4 }, loopEnabled: true });
+    both.apply(project);
+    expect(project).toMatchObject({
+      loop: { startBeat: 0, endBeat: 4 },
+      loopEnabled: true,
+      punchEnabled: true,
+    });
+    both.revert(project);
+    expect([project.loop, project.loopEnabled, project.punchEnabled]).toEqual([null, false, true]);
+    punch.revert(project);
+    expect(project.punchEnabled).toBe(false);
   });
 });
 

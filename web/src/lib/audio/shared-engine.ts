@@ -31,6 +31,7 @@ import {
   CAPTURE_FIELD_OFFSET,
   CAPTURE_OFFSET,
   INPUT_METER_INDEX,
+  ARRANGEMENT_HEADER_FIELD_OFFSET,
   ARRANGEMENT_HEADER_SIZE,
   BUFFER_ENTRY_SIZE,
   BUFFER_TABLE_OFFSET,
@@ -54,6 +55,12 @@ export interface ClipEntry {
   startFrame: number;
   lengthFrames: number;
   sourceOffsetFrames: number;
+}
+
+/** A loop region in timeline frames, `endFrame` exclusive. */
+export interface LoopFrames {
+  startFrame: number;
+  endFrame: number;
 }
 
 export interface EffectEntry {
@@ -125,6 +132,18 @@ export class SharedEngineView {
       this.u32[word + CLIP_FIELD_OFFSET.SOURCE_OFFSET_FRAMES / 4] = clip.sourceOffsetFrames;
     });
     this.u32[base / 4] = clips.length;
+  }
+
+  /**
+   * Sets the loop region of arrangement table `table & 1`, in frames
+   * (ADR-0015 §2); `null` turns looping off. Written with the table it
+   * belongs to, before the swap.
+   */
+  writeLoop(table: number, region: LoopFrames | null): void {
+    const base = arrangementTableOffset(table);
+    this.u32[(base + ARRANGEMENT_HEADER_FIELD_OFFSET.LOOP_START_FRAME) / 4] =
+      region?.startFrame ?? 0;
+    this.u32[(base + ARRANGEMENT_HEADER_FIELD_OFFSET.LOOP_END_FRAME) / 4] = region?.endFrame ?? 0;
   }
 
   /** Replaces effect table `table & 1`. Only a new instance reads `enabled` and `params`; later changes are commands. */

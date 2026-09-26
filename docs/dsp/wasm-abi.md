@@ -1,4 +1,4 @@
-# `oxidaw-wasm` ABI reference (M1, layout v2 at M2, v3 at M3, v4 at R1, v5 at R2)
+# `oxidaw-wasm` ABI reference (M1, layout v2 at M2, v3 at M3, v4 at R1, v5 at R2, v6 at R3a)
 
 Authoritative handoff doc for the frontend (worklet/UI glue) side of M1
 "hello audio". This documents what `oxidaw-wasm` actually exports today —
@@ -38,8 +38,8 @@ depends on (`+atomics,+bulk-memory`, `--shared-memory`, `--import-memory`,
 `--max-memory=1073741824`). CI (`.github/workflows/rust.yml`'s `wasm-build`
 job) runs this exact invocation as a regression gate.
 
-Verified output (recording R2, layout v5, nightly 2026-09-26): a
-198,119-byte `.wasm` artifact (R1's was 195,462 bytes) (20 KB gzipped; M2's was 25,372 bytes — the
+Verified output (recording R3a, layout v6, nightly 2026-09-26): a
+198,408-byte `.wasm` artifact (R2's was 198,119 bytes) (20 KB gzipped; M2's was 25,372 bytes — the
 growth is mostly a data segment holding the initial image of the
 `Option<Engine>` static, whose `None` isn't all-zero bytes and so can't go
 in zero-initialised memory) that
@@ -218,7 +218,7 @@ Restated from §10 for convenience; §10 is authoritative if this and
 | Telemetry | `0x40C0` | 64 B | seqlock-protected — see §10.6 |
 | Meters (v2) | `0x4100` | 65 × 8 B | engine-written `{peak_l, peak_r}`; master then track slots — §10.7 |
 | Buffer table (v2) | `0x4500` | 256 × 16 B | UI-written `{byte_offset, frames, channels, _}` |
-| Arrangement A / B (v2) | `0x5500` / `0xD540` | `0x8040` each | UI-written, double-buffered clip tables |
+| Arrangement A / B (v2) | `0x5500` / `0xD540` | `0x8040` each | UI-written, double-buffered clip tables; header `{clip_count, loop_start_frame, loop_end_frame}` (loop words v6) — §10.7 |
 | Effect tables A / B (v3) | `0x15580` / `0x1D5C0` | `0x8040` each | UI-written, 128-byte effect records — §10.8 |
 | Tempo tables A / B (v3) | `0x25600` / `0x27640` | `0x2040` each | UI-written `{start_frame, seconds_per_beat}` segments |
 | Capture block (v4) | `0x29680` | `0xC0` | three writer lines: engine `{write_index, dropped}`, Worker `{read_index}`, UI `{ring_byte_offset, ring_capacity}` — §10.9 |

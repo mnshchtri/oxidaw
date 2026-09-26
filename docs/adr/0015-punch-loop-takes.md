@@ -149,6 +149,19 @@ Each phase ends green and is reported before the next one starts.
 - **Files hold more than plays:** pre-roll and punch handles stay on disk. "Remove unused takes" deletes clips, not files. Cleaning up unused assets is a separate, later job.
 - **ADR-0013 §6 changes:** E2's loop region moves here, and E2's engine change becomes layout v7, since v5 and v6 are taken.
 
+## Amendments during R3a
+
+Decisions made while building R3a that this ADR left open or got slightly different:
+
+1. **Validation vs the UI.** A saved region only has to satisfy `0 ≤ startBeat < endBeat` (finite). The strip never makes one shorter than a beat; the engine ignores anything within 128 frames (`MIN_LOOP_FRAMES`).
+2. **Loop recording is blocked until R3b.** Record is disabled while Loop is on ("Turn Loop off to record"), and Loop, Punch and the region are locked while recording. So in R3a the Worker never sees a wrap: the engine writes the `pass` word, and nothing reads it yet.
+3. **One edit for the loop state.** `setLoop(project, { loop?, loopEnabled?, punchEnabled? })` replaces three separate edits, so "Loop selection" (region plus Loop on) is one undo step.
+4. **Loop and Punch need a region.** Both toggles (and `L`/`P`) are disabled without one. Clearing the region leaves the flags as they were; Record only punches when `punchEnabled` and a region exist.
+5. **Pre-roll and count-in.** The pre-roll is one bar at punch-in's meter and tempo. With Count-in on, the count-in plays first, from the pre-roll's start.
+6. **Auto-stop is watched from the main thread,** on every animation frame, so it lands up to a frame after "one bar past out". That's harmless: the clip is cut at out. A telemetry read from before the pre-roll seek is ignored.
+7. **Stopped between in and out:** the clip runs from in to where the take ended. Stopped before in: no clip, and the file is cleaned up with other unused assets on the next open.
+8. **Where it's drawn.** The strip is its own 14 px row above the ruler, and the region is also shaded faintly across the lanes. Right-clicking the region gives Loop, Punch and "Clear loop region".
+
 ## Links
 
 - ADR-0010 (beats and frames), ADR-0012 §2 and §4 (capture records, takes), ADR-0013 §1, §2 and §6 (latest on top, visible spans, E2), ADR-0014 §2 (count-in).

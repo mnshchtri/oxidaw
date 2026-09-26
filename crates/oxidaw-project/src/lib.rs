@@ -1,4 +1,4 @@
-//! Versioned project document format (schema v6): the JSON a project is
+//! Versioned project document format (schema v7): the JSON a project is
 //! saved as, in the browser today (IndexedDB) and on the server from M5.
 //!
 //! Per `docs/adr/0008-project-sessions-local-persistence.md`, the *live*
@@ -6,8 +6,8 @@
 //! (`web/src/lib/project/`). This crate owns the *document format*: the
 //! serde types, validation, and migrations, so that native code
 //! (`oxidaw-render` at M6, `oxidaw-server` at M5) reads exactly what the
-//! browser writes. `tests/fixtures/project-v6.json` is the golden document
-//! both sides test against; `project-v1.json` to `project-v5.json` are kept
+//! browser writes. `tests/fixtures/project-v7.json` is the golden document
+//! both sides test against; `project-v1.json` to `project-v6.json` are kept
 //! to test migration.
 //!
 //! ADR-0007's CRDT-readiness rules still apply: every addressable entity
@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// The schema version this crate writes, and the newest it can read.
-pub const SCHEMA_VERSION: u32 = 6;
+pub const SCHEMA_VERSION: u32 = 7;
 
 /// Inclusive tempo range accepted by validation, in beats per minute.
 pub const TEMPO_RANGE_BPM: (f64, f64) = (20.0, 999.0);
@@ -74,6 +74,25 @@ pub struct Project {
     pub assets: Vec<Asset>,
     /// The master bus's effect chain, in processing order (ADR-0011).
     pub master_effects: Vec<EffectInstance>,
+    /// The loop region, used by Loop and Punch (ADR-0015); `None` until
+    /// one is drawn. `loop` is a Rust keyword, hence the rename.
+    #[serde(rename = "loop")]
+    pub loop_region: Option<LoopRegion>,
+    /// Whether playback repeats the loop region.
+    pub loop_enabled: bool,
+    /// Whether recording keeps only what's inside the loop region.
+    pub punch_enabled: bool,
+}
+
+/// A stretch of the song in quarter-note beats, so it keeps its bars
+/// through tempo changes (ADR-0015 §1).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoopRegion {
+    /// Where the region starts.
+    pub start_beat: f64,
+    /// Where it ends; after `start_beat`.
+    pub end_beat: f64,
 }
 
 /// One imported audio file.
@@ -119,6 +138,9 @@ pub struct Clip {
     pub name: Option<String>,
     /// A muted clip doesn't play, and doesn't hide the clips under it.
     pub muted: bool,
+    /// The take lane the clip is drawn in when its track is expanded
+    /// (ADR-0015 §4). Display only: the latest clip on top still plays.
+    pub lane: u32,
 }
 
 /// A tempo that holds from `beat` until the next point.
@@ -251,6 +273,9 @@ pub fn load(json: &str) -> Result<Project, ProjectError> {
     if version <= 5 {
         value = migrate_v5_to_v6(value)?;
     }
+    if version <= 6 {
+        value = migrate_v6_to_v7(value)?;
+    }
     let mut project: Project = serde_json::from_value(value)?;
     effects::fill_defaults(&mut project.master_effects);
     for track in &mut project.tracks {
@@ -258,6 +283,36 @@ pub fn load(json: &str) -> Result<Project, ProjectError> {
     }
     project.validate()?;
     Ok(project)
+}
+
+/// v7 adds the loop region (ADR-0015): none drawn, Loop and Punch off, and
+/// every clip on lane 0.
+fn migrate_v6_to_v7(mut value: serde_json::Value) -> Result<serde_json::Value, ProjectError> {
+    use serde_json::{json, Value};
+    let malformed =
+        || ProjectError::Invalid("v6 document is not an object with tracks holding clips".into());
+
+    let project = value.as_object_mut().ok_or_else(malformed)?;
+    project.insert("schemaVersion".into(), json!(7));
+    project.insert("loop".into(), Value::Null);
+    project.insert("loopEnabled".into(), json!(false));
+    project.insert("punchEnabled".into(), json!(false));
+    let tracks = project
+        .get_mut("tracks")
+        .and_then(Value::as_array_mut)
+        .ok_or_else(malformed)?;
+    for track in tracks {
+        let clips = track
+            .get_mut("clips")
+            .and_then(Value::as_array_mut)
+            .ok_or_else(malformed)?;
+        for clip in clips {
+            clip.as_object_mut()
+                .ok_or_else(malformed)?
+                .insert("lane".into(), json!(0));
+        }
+    }
+    Ok(value)
 }
 
 /// v6 adds clip mute (ADR-0013): every clip plays, as before. `name` is
@@ -428,6 +483,18 @@ impl Project {
         }
         if self.updated_at_ms < self.created_at_ms {
             return invalid("updatedAtMs is earlier than createdAtMs".into());
+        }
+        if let Some(LoopRegion {
+            start_beat,
+            end_beat,
+        }) = self.loop_region
+        {
+            // Written so NaN fails: every comparison with NaN is false.
+            if !(start_beat >= 0.0 && end_beat.is_finite() && end_beat > start_beat) {
+                return invalid(format!(
+                    "loop region {start_beat}..{end_beat} is not a region"
+                ));
+            }
         }
 
         // One id space for tracks, assets and clips: ids are UUIDs, so a
@@ -609,7 +676,8 @@ fn is_hex_color(s: &str) -> bool {
 mod tests {
     use super::*;
 
-    const FIXTURE: &str = include_str!("../tests/fixtures/project-v6.json");
+    const FIXTURE: &str = include_str!("../tests/fixtures/project-v7.json");
+    const FIXTURE_V6: &str = include_str!("../tests/fixtures/project-v6.json");
     const FIXTURE_V5: &str = include_str!("../tests/fixtures/project-v5.json");
     const FIXTURE_V4: &str = include_str!("../tests/fixtures/project-v4.json");
     const FIXTURE_V3: &str = include_str!("../tests/fixtures/project-v3.json");
@@ -638,6 +706,16 @@ mod tests {
         assert!(!clips[0].muted);
         assert_eq!(clips[1].name, None);
         assert!(clips[1].muted);
+        assert_eq!(clips[1].lane, 2);
+        assert_eq!(
+            project.loop_region,
+            Some(LoopRegion {
+                start_beat: 8.0,
+                end_beat: 24.0
+            })
+        );
+        assert!(project.loop_enabled);
+        assert!(!project.punch_enabled);
 
         let reserialized = serde_json::to_string(&project).unwrap();
         assert_eq!(load(&reserialized).unwrap(), project);
@@ -653,10 +731,10 @@ mod tests {
 
     #[test]
     fn rejects_newer_schema_version() {
-        let json = FIXTURE.replacen("\"schemaVersion\":6", "\"schemaVersion\":7", 1);
+        let json = FIXTURE.replacen("\"schemaVersion\":7", "\"schemaVersion\":8", 1);
         assert!(matches!(
             load(&json),
-            Err(ProjectError::UnsupportedVersion { found: 7 })
+            Err(ProjectError::UnsupportedVersion { found: 8 })
         ));
     }
 
@@ -734,6 +812,30 @@ mod tests {
         assert_eq!(clip.name, None);
         // An absent name stays absent when saved again.
         assert!(!serde_json::to_string(clip).unwrap().contains("\"name\""));
+    }
+
+    #[test]
+    fn migrates_v6_documents_without_a_loop_region() {
+        let project = load(FIXTURE_V6).expect("v6 fixture migrates");
+        assert_eq!(project.schema_version, SCHEMA_VERSION);
+        assert_eq!(project.loop_region, None);
+        assert!(!project.loop_enabled && !project.punch_enabled);
+        assert!(project.tracks[0].clips.iter().all(|c| c.lane == 0));
+        assert!(serde_json::to_string(&project)
+            .unwrap()
+            .contains("\"loop\":null"));
+    }
+
+    #[test]
+    fn rejects_loop_regions_that_are_not_regions() {
+        for (start_beat, end_beat) in [(8.0, 8.0), (8.0, 4.0), (-1.0, 4.0), (0.0, f64::NAN)] {
+            let mut project = fixture();
+            project.loop_region = Some(LoopRegion {
+                start_beat,
+                end_beat,
+            });
+            assert!(project.validate().is_err(), "{start_beat}..{end_beat}");
+        }
     }
 
     #[test]

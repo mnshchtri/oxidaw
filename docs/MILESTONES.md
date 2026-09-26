@@ -9,7 +9,7 @@ Status legend: ✅ done · 🔄 in progress · ⬜ not started
 | S — Project hub + DAW sessions ([ADR-0008](adr/0008-project-sessions-local-persistence.md)), phase 1 | 🔄 |
 | M2 — Engine core: transport, tempo, tracks, mixer, metering | ✅ ([ADR-0009](adr/0009-audio-tracks.md), [ADR-0010](adr/0010-tempo-map.md)) |
 | M3 — DSP effects + preset system + effects rack UI | 🔄 phase 3a done ([ADR-0011](adr/0011-effects.md)); 3b–3d after R |
-| R — Recording from an audio interface, pulled ahead of M3 3b ([ADR-0012](adr/0012-audio-recording.md)) | 🔄 R1 (record) and R2 (calibration, metronome) done; R3 (punch, loop recording, takes) next |
+| R — Recording from an audio interface, pulled ahead of M3 3b ([ADR-0012](adr/0012-audio-recording.md)) | 🔄 R1 (record), R2 (calibration, metronome) and R3a (loop, punch) done; R3b (loop recording, takes) next |
 | E — Clip editing, pulled ahead of R2 ([ADR-0013](adr/0013-clip-editing.md)) | 🔄 E1 (basic editing) done; E2 (fades, crossfades, clip gain) later |
 | M4 — Timeline editing, undo/redo, recording | ⬜ (most of it moved to R and E) |
 | M5 — Backend: auth, project save/load, uploads, presets | ⬜ |
@@ -193,18 +193,19 @@ Pulled ahead of M3 3b–3d at the user's request (record a guitar through a Focu
 
 - [x] **R1 — record:** input device picker and permission (voice processing off, unplug handling), engine input path (Firefox rate bridge), input meter, layout v4 capture block and ring (ARCHITECTURE §10.9), `CMD_CAPTURE`/`CMD_TRACK_MONITOR`, recorder Worker writing float WAV takes to OPFS, schema v5 (`Track.input`, `Track.monitor`), arm/input/monitor in the track header, Record (R), Input drawer with the latency estimate and manual offset, takes as one undo step, dropout marking. Firefox and Safari checked by hand only.
 - [x] **R2 — timing:** layout v5 click grid tables (ARCHITECTURE §10.10), `CMD_METRONOME`/`CMD_METRONOME_GAIN`, click on the tempo and meter grid after the master chain, one-bar count-in holding the playhead (`COUNTING_IN`), Click and Count-in toggles and click volume remembered per browser, loopback latency measurement and check per input device and rate, stored round trip replacing the estimate. The real loopback is checked by hand.
-- [ ] **R3 — punch, loop recording, takes:** needs its own ADR.
+- [x] **R3a — loop and punch** ([ADR-0015](adr/0015-punch-loop-takes.md)): schema v7 (`Project.loop`, `loopEnabled`, `punchEnabled`, `Clip.lane`), layout v6 (loop words in the arrangement header, capture record `pass`; ARCHITECTURE §10.7, §10.9), sample-accurate engine wrap, loop strip above the ruler (draw, move, resize, snap, click toggles Loop), Loop (L) and Punch (P) toggles, "Loop selection", punch recording with a bar of pre-roll, auto-stop a bar after out and the clip cut to `[in, out]`, armed tracks silent inside the region while recording.
+- [ ] **R3b — loop recording and takes:** a clip per pass, take lanes, comping.
 
 ## E — Clip editing ([ADR-0013](adr/0013-clip-editing.md))
 
 Pulled ahead of R2 at the user's request: recorded takes need to be moved, trimmed and split like in any DAW.
 
 - [x] **E1 — basic editing:** move (also across audio tracks), trim either edge, split (S, or at the pointer from the menu), duplicate (Ctrl/Cmd+D), delete, multi-select (Shift/Ctrl-click), snap to the beat (G, Alt bypasses), Escape cancels a drag, a clip context menu (also on the Menu key and Shift+F10), clip mute (M) and rename, latest-clip-on-top playback through visible spans, schema v6 (`Clip.name`, `Clip.muted`), one undo step per gesture, editing locked while recording.
-- [ ] **E2 — finishing touches:** fade handles, automatic crossfades, clip gain (engine side: layout v5, schema v7), copy/paste, marquee selection, loop region. Needs its own ADR amendment first.
+- [ ] **E2 — finishing touches:** fade handles, automatic crossfades, clip gain (engine side: layout v7, schema v8), copy/paste, marquee selection. The loop region moved to R3a. Needs its own ADR amendment first.
 
 ## M4 — Timeline editing, undo/redo, recording
 
-- ~~Move/trim/split/duplicate clips, snap to grid~~ Moved to phase E1 ([ADR-0013](adr/0013-clip-editing.md)). Fades and the loop region are in E2.
+- ~~Move/trim/split/duplicate clips, snap to grid~~ Moved to phase E1 ([ADR-0013](adr/0013-clip-editing.md)). Fades are in E2; the loop region was done in R3a.
 - ~~Undo/redo for clip edits~~ Done in E1: one undo step per gesture, on the history from the S phase ([ADR-0008](adr/0008-project-sessions-local-persistence.md)).
 - ~~Recording: `getUserMedia` with echo cancellation/noise suppression/AGC explicitly disabled, input monitoring, latency compensation.~~ Moved ahead as phase R ([ADR-0012](adr/0012-audio-recording.md)), R1.
 - ~~Round-trip latency calibration tool (adjustment #3 above).~~ Moved to phase R2.
