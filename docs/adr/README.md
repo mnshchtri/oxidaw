@@ -19,3 +19,4 @@ An ADR is immutable once accepted — if a decision changes later, write a new A
 | [0011](0011-effects.md) | Effects: static-dispatch effect pool, published chains, effect memory arena, schema v4, layout v3 | Accepted |
 | [0012](0012-audio-recording.md) | Audio recording: hardware input through the engine, capture ring drained by a Worker, takes as WAV assets | Accepted |
 | [0013](0013-clip-editing.md) | Clip editing: non-destructive edits, latest clip on top, one undo step per gesture, schema v6 | Accepted |
+| [0014](0014-recording-timing.md) | Recording timing: engine metronome from a published click grid, count-in without moving the playhead, loopback calibration | Proposed |
