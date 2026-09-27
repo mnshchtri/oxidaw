@@ -43,6 +43,13 @@ config:
   trustProxy: true
   # Audio each account may store, in bytes (10 GiB).
   quotaBytes: 10737418240
+  # Server-side export jobs (ADR-0018 §6) rendered in parallel per pod, and
+  # how long a finished job and its file are kept. Both need object storage:
+  # with `s3.endpoint` empty the server doesn't offer exports at all.
+  # Rendering is CPU-bound, so a worker per core is a reasonable starting
+  # point; raise `resources.limits.cpu` to match.
+  exportWorkers: 1
+  exportRetentionDays: 7
   s3:
     # Empty: accounts keep project documents but not audio.
     endpoint: ""

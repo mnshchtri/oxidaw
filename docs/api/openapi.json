@@ -208,6 +208,165 @@
         }
       }
     },
+    "/api/v1/exports/{id}": {
+      "get": {
+        "tags": [
+          "exports"
+        ],
+        "summary": "One job.",
+        "operationId": "get",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not this account's job",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "exports"
+        ],
+        "summary": "Deletes a job and its file. A job that is still rendering can't be\ncancelled — the worker finishes it and the next sweep takes it — so\nthis answers 409 rather than pretending.",
+        "operationId": "delete",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Deleted"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Still rendering",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/exports/{id}/download": {
+      "get": {
+        "tags": [
+          "exports"
+        ],
+        "summary": "A presigned URL for a finished job. 409 until it is done, so a client\npolling this can tell \"not yet\" from \"never going to\".",
+        "operationId": "download",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobDownload"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not this account's job",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Not finished yet",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No object storage configured",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/me": {
       "get": {
         "tags": [
@@ -902,6 +1061,137 @@
         ]
       }
     },
+    "/api/v1/projects/{id}/exports": {
+      "get": {
+        "tags": [
+          "exports"
+        ],
+        "summary": "A project's jobs, newest first.",
+        "operationId": "list",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Job"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "exports"
+        ],
+        "summary": "Asks for a render of the project's current revision. The revision is\nrecorded now so an upload that lands while the worker is busy can't\nchange what is rendered.",
+        "operationId": "create",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewJob"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Job"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Unknown format, or a tail outside 0 to 30 s",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Three unfinished jobs already",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "This server doesn't render",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/projects/{id}/versions": {
       "get": {
         "tags": [
@@ -1079,12 +1369,123 @@
           }
         }
       },
+      "Job": {
+        "type": "object",
+        "description": "A render job as the client sees it.",
+        "required": [
+          "id",
+          "projectId",
+          "revision",
+          "format",
+          "tailSeconds",
+          "status",
+          "attempts",
+          "createdAtMs"
+        ],
+        "properties": {
+          "attempts": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "createdAtMs": {
+            "type": "integer",
+            "format": "int64",
+            "description": "When it was asked for, and how far it has got. Unix epoch\nmilliseconds, like the rest of the API."
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it failed, when it did."
+          },
+          "finishedAtMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "format": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "outputBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "The file's size, once it is done."
+          },
+          "projectId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The project revision this renders."
+          },
+          "startedAtMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatus"
+          },
+          "tailSeconds": {
+            "type": "number",
+            "format": "double",
+            "description": "Seconds of tail, for a display next to the format."
+          }
+        }
+      },
+      "JobDownload": {
+        "type": "object",
+        "description": "Where to download a finished job from.",
+        "required": [
+          "url",
+          "expiresIn",
+          "filename"
+        ],
+        "properties": {
+          "expiresIn": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "filename": {
+            "type": "string",
+            "description": "The name the file arrives as, which the URL also sets."
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
+      "JobStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "running",
+          "done",
+          "failed"
+        ]
+      },
       "Meta": {
         "type": "object",
         "required": [
           "version",
           "accounts",
-          "audio"
+          "audio",
+          "exports"
         ],
         "properties": {
           "accounts": {
@@ -1094,6 +1495,10 @@
           "audio": {
             "type": "boolean",
             "description": "Whether accounts keep imported audio too; without object storage\nthey keep project documents only."
+          },
+          "exports": {
+            "type": "boolean",
+            "description": "Whether a project in the account can be rendered by the server as\nwell as in the browser (ADR-0018 §6)."
           },
           "version": {
             "type": "string",
@@ -1117,6 +1522,26 @@
             "type": "integer",
             "format": "int64",
             "description": "The file's exact size; the upload URL only accepts this many bytes."
+          }
+        }
+      },
+      "NewJob": {
+        "type": "object",
+        "required": [
+          "format"
+        ],
+        "properties": {
+          "format": {
+            "type": "string",
+            "description": "`wav16`, `wav24`, `wav32f`, `flac16` or `flac24`, as in the CLI and\nthe browser's dialog."
+          },
+          "tailSeconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "Seconds after the last clip, for delay and reverb to ring out.\n[`oxidaw_render::DEFAULT_TAIL_SECONDS`] by default, at most\n[`oxidaw_render::MAX_TAIL_SECONDS`]."
           }
         }
       },
@@ -1328,6 +1753,10 @@
     {
       "name": "assets",
       "description": "Imported audio, uploaded and downloaded through presigned URLs"
+    },
+    {
+      "name": "exports",
+      "description": "Server-side renders of a project revision (ADR-0018 §6)"
     },
     {
       "name": "presets",

@@ -6,7 +6,7 @@
 use std::process::ExitCode;
 
 use oxidaw_server::config::Config;
-use oxidaw_server::{app, auth, serve, AppState, MIGRATOR};
+use oxidaw_server::{app, auth, exports, serve, AppState, MIGRATOR};
 use sqlx::postgres::PgPoolOptions;
 use tokio::io::AsyncBufReadExt;
 use tracing_subscriber::EnvFilter;
@@ -74,6 +74,22 @@ async fn run(config: Config) -> Result<(), BoxError> {
     match state.storage.as_deref() {
         Some(storage) => storage.ensure_bucket().await?,
         None => tracing::info!("no S3_ENDPOINT: accounts keep project documents, not audio"),
+    }
+    if state.exports {
+        // Only now, so a job is never claimed before its project's audio
+        // can be read.
+        exports::spawn(
+            state.clone(),
+            config.export_workers,
+            config.export_retention_days,
+        );
+        tracing::info!(
+            workers = config.export_workers,
+            retention_days = config.export_retention_days,
+            "rendering exports on the server"
+        );
+    } else {
+        tracing::info!("no export workers: exports run in the browser only");
     }
     let router = app(state, &config);
     let listener = tokio::net::TcpListener::bind(config.listen)

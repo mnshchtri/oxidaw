@@ -68,6 +68,7 @@ impl Storage {
         public: bool,
         lifetime: Duration,
         headers: &[(&str, String)],
+        query: &[(&str, &str)],
     ) -> String {
         let endpoint = if public {
             &self.config.public_endpoint
@@ -90,6 +91,7 @@ impl Storage {
                 endpoint,
                 path: &sigv4::encode_path(&path),
                 headers,
+                query,
                 now: OffsetDateTime::now_utc(),
                 expires_seconds: lifetime.as_secs(),
             },
@@ -104,17 +106,33 @@ impl Storage {
             true,
             URL_LIFETIME,
             &[("content-length", size.to_string())],
+            &[],
         )
     }
 
     /// A URL a browser can GET the object from.
     pub fn download_url(&self, key: &str) -> String {
-        self.url("GET", Some(key), true, URL_LIFETIME, &[])
+        self.url("GET", Some(key), true, URL_LIFETIME, &[], &[])
+    }
+
+    /// A download URL that makes the object arrive as an attachment called
+    /// `filename`, so a link or a `curl -O` saves it under that name
+    /// (ADR-0018 §6).
+    pub fn download_url_as(&self, key: &str, filename: &str) -> String {
+        let disposition = format!("attachment; filename=\"{}\"", filename.replace('"', ""));
+        self.url(
+            "GET",
+            Some(key),
+            true,
+            URL_LIFETIME,
+            &[],
+            &[("response-content-disposition", &disposition)],
+        )
     }
 
     /// The object's size, or `None` if there's no such object.
     pub async fn size(&self, key: &str) -> Result<Option<i64>, StorageError> {
-        let url = self.url("HEAD", Some(key), false, INTERNAL_LIFETIME, &[]);
+        let url = self.url("HEAD", Some(key), false, INTERNAL_LIFETIME, &[], &[]);
         let response = self.http.head(url).send().await?;
         match response.status() {
             reqwest::StatusCode::NOT_FOUND => Ok(None),
@@ -129,9 +147,37 @@ impl Storage {
         }
     }
 
+    /// The whole object. This is how the render worker gets a project's
+    /// audio: it isn't a browser, so there's no presigned PUT to use.
+    pub async fn get(&self, key: &str) -> Result<Vec<u8>, StorageError> {
+        let url = self.url("GET", Some(key), false, INTERNAL_LIFETIME, &[], &[]);
+        let response = self.http.get(url).send().await?;
+        if !response.status().is_success() {
+            return Err(StorageError::Status {
+                operation: "GET",
+                status: response.status(),
+            });
+        }
+        Ok(response.bytes().await?.to_vec())
+    }
+
+    /// Stores `bytes` as the object, replacing whatever was there.
+    pub async fn put(&self, key: &str, bytes: Vec<u8>) -> Result<(), StorageError> {
+        let url = self.url("PUT", Some(key), false, INTERNAL_LIFETIME, &[], &[]);
+        let response = self.http.put(url).body(bytes).send().await?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            Err(StorageError::Status {
+                operation: "PUT",
+                status: response.status(),
+            })
+        }
+    }
+
     /// Up to the first `n` bytes of the object.
     pub async fn read_start(&self, key: &str, n: usize) -> Result<Vec<u8>, StorageError> {
-        let url = self.url("GET", Some(key), false, INTERNAL_LIFETIME, &[]);
+        let url = self.url("GET", Some(key), false, INTERNAL_LIFETIME, &[], &[]);
         let response = self
             .http
             .get(url)
@@ -154,7 +200,7 @@ impl Storage {
 
     /// Deletes the object; deleting one that isn't there succeeds.
     pub async fn delete(&self, key: &str) -> Result<(), StorageError> {
-        let url = self.url("DELETE", Some(key), false, INTERNAL_LIFETIME, &[]);
+        let url = self.url("DELETE", Some(key), false, INTERNAL_LIFETIME, &[], &[]);
         let response = self.http.delete(url).send().await?;
         let status = response.status();
         if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
@@ -179,7 +225,7 @@ impl Storage {
 
     /// Checks that the bucket exists, creating it when configured to.
     pub async fn ensure_bucket(&self) -> Result<(), StorageError> {
-        let url = self.url("HEAD", None, false, INTERNAL_LIFETIME, &[]);
+        let url = self.url("HEAD", None, false, INTERNAL_LIFETIME, &[], &[]);
         let status = self.http.head(url).send().await?.status();
         if status.is_success() {
             return Ok(());
@@ -193,7 +239,7 @@ impl Storage {
         if !self.config.create_bucket {
             return Err(StorageError::MissingBucket(self.config.bucket.clone()));
         }
-        let url = self.url("PUT", None, false, INTERNAL_LIFETIME, &[]);
+        let url = self.url("PUT", None, false, INTERNAL_LIFETIME, &[], &[]);
         let status = self.http.put(url).send().await?.status();
         // Another instance may have created it meanwhile.
         if status.is_success() || status == reqwest::StatusCode::CONFLICT {

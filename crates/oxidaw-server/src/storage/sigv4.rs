@@ -26,6 +26,9 @@ pub struct Request<'a> {
     pub path: &'a str,
     /// Headers besides `host` that the request must carry as given.
     pub headers: &'a [(&'a str, String)],
+    /// Query parameters to add to the URL, such as S3's
+    /// `response-content-disposition`, which becomes a response header.
+    pub query: &'a [(&'a str, &'a str)],
     pub now: OffsetDateTime,
     pub expires_seconds: u64,
 }
@@ -108,8 +111,8 @@ pub fn presign(credentials: &Credentials<'_>, request: &Request<'_>) -> String {
         .map(|(name, value)| format!("{name}:{value}\n"))
         .collect();
 
-    // Already in sorted order by name, as the canonical query must be.
-    let query = [
+    // The canonical query is every parameter, encoded and sorted by name.
+    let mut query: Vec<(String, String)> = [
         ("X-Amz-Algorithm", "AWS4-HMAC-SHA256".to_owned()),
         (
             "X-Amz-Credential",
@@ -119,10 +122,22 @@ pub fn presign(credentials: &Credentials<'_>, request: &Request<'_>) -> String {
         ("X-Amz-Expires", request.expires_seconds.to_string()),
         ("X-Amz-SignedHeaders", signed_headers.clone()),
     ]
-    .iter()
-    .map(|(name, value)| format!("{name}={}", encode(value, false)))
-    .collect::<Vec<_>>()
-    .join("&");
+    .into_iter()
+    .map(|(name, value)| (name.to_owned(), value))
+    .chain(
+        request
+            .query
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned())),
+    )
+    .map(|(name, value)| (encode(&name, false), encode(&value, false)))
+    .collect();
+    query.sort_unstable();
+    let query = query
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<_>>()
+        .join("&");
 
     let canonical_request = format!(
         "{}\n{}\n{query}\n{canonical_headers}\n{signed_headers}\nUNSIGNED-PAYLOAD",
@@ -164,6 +179,7 @@ mod tests {
                 endpoint: &endpoint,
                 path: "/test.txt",
                 headers: &[],
+                query: &[],
                 now: time::macros::datetime!(2013-05-24 00:00:00 UTC),
                 expires_seconds: 86400,
             },
@@ -176,6 +192,70 @@ mod tests {
              &X-Amz-Date=20130524T000000Z&X-Amz-Expires=86400&X-Amz-SignedHeaders=host\
              &X-Amz-Signature=aeeed9bbccd4d02ee5c0109b86d86835f995330da4c265957d157751f604d404"
         );
+    }
+
+    /// The signed query is canonical: every parameter, encoded, sorted by
+    /// name. `response-content-disposition` sorts after the `X-Amz-*` ones,
+    /// which is where the AWS example puts it too.
+    #[test]
+    fn extra_query_parameters_join_the_canonical_query() {
+        let endpoint = reqwest::Url::parse("http://localhost:9000").unwrap();
+        let url = presign(
+            &Credentials {
+                access_key: "key",
+                secret_key: "secret",
+                region: "us-east-1",
+            },
+            &Request {
+                method: "GET",
+                endpoint: &endpoint,
+                path: "/oxidaw/exports/1/song.wav",
+                headers: &[],
+                query: &[(
+                    "response-content-disposition",
+                    "attachment; filename=\"a b.wav\"",
+                )],
+                now: time::macros::datetime!(2013-05-24 00:00:00 UTC),
+                expires_seconds: 900,
+            },
+        );
+        let query = url.split_once('?').unwrap().1;
+        let names: Vec<&str> = query
+            .split('&')
+            .map(|pair| pair.split_once('=').unwrap().0)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "X-Amz-Algorithm",
+                "X-Amz-Credential",
+                "X-Amz-Date",
+                "X-Amz-Expires",
+                "X-Amz-SignedHeaders",
+                "response-content-disposition",
+                "X-Amz-Signature",
+            ]
+        );
+        // The signature covers the parameter, so it isn't just appended.
+        assert!(query
+            .contains("response-content-disposition=attachment%3B%20filename%3D%22a%20b.wav%22"));
+        let without = presign(
+            &Credentials {
+                access_key: "key",
+                secret_key: "secret",
+                region: "us-east-1",
+            },
+            &Request {
+                method: "GET",
+                endpoint: &endpoint,
+                path: "/oxidaw/exports/1/song.wav",
+                headers: &[],
+                query: &[],
+                now: time::macros::datetime!(2013-05-24 00:00:00 UTC),
+                expires_seconds: 900,
+            },
+        );
+        assert_ne!(url, without);
     }
 
     #[test]

@@ -60,6 +60,9 @@ services:
       S3_ACCESS_KEY: oxidaw
       S3_SECRET_KEY: oxidaw12345
       S3_CREATE_BUCKET: "true"
+      # Server-side exports: one render at a time, files kept a week.
+      OXIDAW_EXPORT_WORKERS: "1"
+      OXIDAW_EXPORT_RETENTION_DAYS: "7"
       RUST_LOG: info
     depends_on:
       postgres:
