@@ -42,11 +42,17 @@ export default defineConfig({
   server: {
     headers: crossOriginIsolationHeaders,
     proxy: apiProxy,
-    // Tests read the schema golden fixture from the Rust crate
-    // (src/lib/project/model.test.ts), outside Vite's default allow-list.
+    // Tests read shared fixtures from the Rust crates (the schema golden
+    // file, tempo and span vectors), outside Vite's default allow-list.
     // Only under Vitest: the dev server has no reason to serve it.
     fs: process.env.VITEST
-      ? { allow: ['.', '../crates/oxidaw-project/tests/fixtures'] }
+      ? {
+          allow: [
+            '.',
+            '../crates/oxidaw-project/tests/fixtures',
+            '../crates/oxidaw-render/tests/fixtures',
+          ],
+        }
       : undefined,
   },
   preview: { headers: crossOriginIsolationHeaders, proxy: apiProxy },

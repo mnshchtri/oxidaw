@@ -113,6 +113,11 @@ impl Metronome {
         }
     }
 
+    /// `CMD_SETTLE`: the gain jumps to its target.
+    pub fn settle(&mut self) {
+        self.gain.snap_to(self.gain.target());
+    }
+
     /// Follows [`crate::Engine::set_sample_rate`].
     pub fn set_sample_rate(&mut self, sample_rate: f32) {
         self.sample_rate = sample_rate;

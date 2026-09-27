@@ -367,6 +367,7 @@ describe('v5 click grid tables (ADR-0014 §1)', () => {
   it('commands 7 and 8', () => {
     expect(CommandTag.METRONOME).toBe(7);
     expect(CommandTag.METRONOME_GAIN).toBe(8);
+    expect(CommandTag.SETTLE).toBe(9);
   });
 });
 

@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest';
-import { playbackSpans, visibleSpans, type FadedClip, type StackedClip } from './visible-spans';
+// The vectors oxidaw-render's Rust port checks too (ADR-0018 §2).
+import spanVectors from '../../../../crates/oxidaw-render/tests/fixtures/span-vectors.json?raw';
+import {
+  playbackSpans,
+  visibleSpans,
+  type FadedClip,
+  type PlaybackSpan,
+  type StackedClip,
+} from './visible-spans';
 
 const clip = (start: number, length: number, muted = false): StackedClip => ({
   start,
@@ -147,5 +155,15 @@ describe('playbackSpans (ADR-0016 §3)', () => {
       ],
       [{ start: 50, end: 51, fadeIn: 0, fadeOut: 0 }],
     ]);
+  });
+});
+
+describe('shared span vectors', () => {
+  const { cases } = JSON.parse(spanVectors) as {
+    cases: { name: string; autoFrames: number; clips: FadedClip[]; expected: PlaybackSpan[][] }[];
+  };
+
+  it.each(cases.map((c) => [c.name, c] as const))('%s', (_name, c) => {
+    expect(playbackSpans(c.clips, c.autoFrames)).toEqual(c.expected);
   });
 });

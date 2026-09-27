@@ -54,8 +54,28 @@ pub struct EffectType {
     pub id: String,
     /// Display name.
     pub name: String,
+    /// The effect memory each instance needs.
+    pub memory: MemorySpec,
     /// Parameters, in engine index order.
     pub params: Vec<ParamType>,
+}
+
+/// An effect's memory: `lines` delay lines of `seconds` each.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+pub struct MemorySpec {
+    /// Number of lines; 0 = no memory.
+    pub lines: u32,
+    /// Length of each line.
+    pub seconds: f64,
+}
+
+impl EffectType {
+    /// The memory an instance needs at `sample_rate`, in `f32`s. Mirrors
+    /// `memoryLength` in the web catalog.
+    #[must_use]
+    pub fn memory_len(&self, sample_rate: u32) -> usize {
+        self.memory.lines as usize * (self.memory.seconds * f64::from(sample_rate)).ceil() as usize
+    }
 }
 
 /// One parameter of an effect type.
@@ -187,5 +207,14 @@ mod tests {
                 assert_ne!(a.type_id, b.type_id);
             }
         }
+    }
+
+    #[test]
+    fn memory_is_lines_times_whole_frames() {
+        let catalog = catalog();
+        assert_eq!(catalog.get("eq3").unwrap().memory_len(48_000), 0);
+        // 0.0015 s × 44 100 = 66.15 → 67 frames per line.
+        assert_eq!(catalog.get("limiter").unwrap().memory_len(44_100), 5 * 67);
+        assert_eq!(catalog.get("delay").unwrap().memory_len(48_000), 2 * 96_480);
     }
 }

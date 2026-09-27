@@ -108,6 +108,22 @@ impl TempoMap {
         frame.max(0.0) as u64
     }
 
+    /// The tempo map as the engine's tempo table wants it (ADR-0011 §3):
+    /// `(start_frame, seconds_per_beat)` per tempo point, starts rounded
+    /// the way [`Self::beat_to_frame`] rounds a clip's. Points past the
+    /// `u32` frame range can't be published and are left out. Mirrors
+    /// `engineSegments` in `tempo.ts` (ADR-0018 §2).
+    pub fn engine_segments(&self, sample_rate: u32) -> Vec<(u64, f64)> {
+        self.tempo
+            .iter()
+            .map(|segment| {
+                let frame = (segment.seconds * f64::from(sample_rate)).round().max(0.0) as u64;
+                (frame, segment.seconds_per_beat)
+            })
+            .filter(|&(frame, _)| frame <= u64::from(u32::MAX))
+            .collect()
+    }
+
     /// The beat at which `bar` (0-based) starts.
     pub fn bar_to_beat(&self, bar: u32) -> f64 {
         let seg = self.meter[last_at_or_before(&self.meter, |s| s.bar <= bar)];
@@ -166,6 +182,8 @@ mod tests {
         bar_to_beat: Vec<(u32, f64)>,
         /// `[beat, bar, gridBeat]`
         bar_beat: Vec<(f64, u32, u32)>,
+        /// `[startFrame, secondsPerBeat]`
+        engine_segments: Vec<(u64, f64)>,
     }
 
     #[derive(Deserialize)]
@@ -201,6 +219,11 @@ mod tests {
                 let got = map.bar_beat(beat);
                 assert_eq!((got.bar, got.beat), (bar, grid), "{name}: beat {beat}");
             }
+            assert_eq!(
+                map.engine_segments(case.sample_rate),
+                case.engine_segments,
+                "{name}: engine segments"
+            );
         }
     }
 

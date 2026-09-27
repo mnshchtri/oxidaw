@@ -151,6 +151,7 @@ export const CommandTag = {
   METRONOME: 7,
   /** v5: `value` = linear click gain in [0, 1], smoothed. */
   METRONOME_GAIN: 8,
+  SETTLE: 9,
   // 9-255 reserved: transport/global.
   /** `target_id` = track slot, `value` = linear gain in [0, 4]. */
   TRACK_GAIN: 256,

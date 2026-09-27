@@ -163,6 +163,11 @@ export class CommandRingProducer {
     });
   }
 
+  /** `CMD_SETTLE` (ADR-0018 §1): every engine smoother jumps to its target. */
+  settle(): boolean {
+    return this.push({ tag: CommandTag.SETTLE, targetId: 0, value: 0, sampleOffset: 0 });
+  }
+
   stop(sampleOffset = 0): boolean {
     return this.push({ tag: CommandTag.TRANSPORT_STOP, targetId: 0, value: 0, sampleOffset });
   }
