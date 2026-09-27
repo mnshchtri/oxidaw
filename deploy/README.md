@@ -42,4 +42,19 @@ cargo run -p oxidaw-server            # API on :8080, migrations run at startup
 
 Browsers upload and download audio straight from the bucket, so it must allow CORS `PUT` and `GET` from the app's origin (MinIO allows any origin by default).
 
-The Helm chart doesn't pass these yet; it gains Secret references in M5d. See `../docs/adr/0017-accounts-and-sync.md`.
+## Helm
+
+The chart runs `oxidaw-server` only; Postgres and the bucket are existing services it's pointed at. Credentials come from a Secret created outside the chart (`existingSecret`, default `oxidaw`), whose keys become environment variables: `DATABASE_URL`, `OXIDAW_JWT_SECRET`, and `S3_ACCESS_KEY` and `S3_SECRET_KEY` when `config.s3.endpoint` is set. Everything else is in `values.yaml` under `config`:
+
+```sh
+kubectl create secret generic oxidaw \
+  --from-literal=DATABASE_URL=postgres://oxidaw:…@postgres:5432/oxidaw \
+  --from-literal=OXIDAW_JWT_SECRET="$(openssl rand -base64 48)" \
+  --from-literal=S3_ACCESS_KEY=… --from-literal=S3_SECRET_KEY=…
+helm install oxidaw deploy/helm/oxidaw \
+  --set ingress.host=daw.example.com \
+  --set config.s3.endpoint=http://minio:9000 \
+  --set config.s3.publicEndpoint=https://s3.example.com
+```
+
+The ingress raises ingress-nginx's 1 MiB body limit to 8 MiB for project documents (`ingress.proxyBodySize`). See `../docs/adr/0017-accounts-and-sync.md`.

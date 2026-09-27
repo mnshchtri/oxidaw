@@ -6,6 +6,7 @@ metadata:
   labels:
     {{- include "oxidaw.labels" . | nindent 4 }}
   annotations:
+    nginx.ingress.kubernetes.io/proxy-body-size: {{ .Values.ingress.proxyBodySize | quote }}
     {{- if .Values.ingress.crossOriginIsolationHeaders }}
     # See docs/adr/0002-main-thread-audio-thread-communication.md: these
     # unlock SharedArrayBuffer. oxidaw-server sets them itself too (M5) — this

@@ -1,5 +1,5 @@
-//! The Oxidaw API server (ADR-0006, ADR-0017): accounts now; projects,
-//! audio and presets in the later M5 phases; render jobs at M6.
+//! The Oxidaw API server (ADR-0006, ADR-0017): accounts, and the projects,
+//! audio and effect presets they keep; render jobs come at M6.
 //!
 //! [`app`] builds the whole router from an [`AppState`], so the
 //! integration tests drive exactly what `main` serves.
@@ -9,6 +9,7 @@ pub mod auth;
 pub mod config;
 pub mod error;
 pub mod openapi;
+pub mod presets;
 pub mod projects;
 pub mod storage;
 
@@ -141,6 +142,11 @@ pub fn app(state: AppState, config: &Config) -> Router {
         .route(
             "/projects/{id}/assets/{asset}/complete",
             post(assets::complete),
+        )
+        .route("/presets", get(presets::list))
+        .route(
+            "/presets/{id}",
+            axum::routing::put(presets::put).delete(presets::delete),
         )
         .nest("/auth", auth_routes)
         .fallback(|| async { ApiError::NotFound });

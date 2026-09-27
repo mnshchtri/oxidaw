@@ -30,7 +30,7 @@ export interface Preset {
   effects: PresetEffect[];
 }
 
-/** A preset saved in this browser; `id` is its IndexedDB key. */
+/** A user's preset, in this browser (`id` is its IndexedDB key) or the account. */
 export interface UserPreset extends Preset {
   id: string;
   updatedAtMs: number;

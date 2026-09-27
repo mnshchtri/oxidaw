@@ -7,5 +7,8 @@ Ingress disabled — port-forward to reach it:
   kubectl port-forward svc/{{ include "oxidaw.fullname" . }} 8080:{{ .Values.service.port }}
 {{- end }}
 
-M0 skeleton: only GET /healthz exists. Auth, project storage, and Postgres/
-MinIO wiring land at M5 — see docs/MILESTONES.md.
+Credentials come from the Secret "{{ .Values.existingSecret }}" (DATABASE_URL,
+OXIDAW_JWT_SECRET{{ if .Values.config.s3.endpoint }}, S3_ACCESS_KEY, S3_SECRET_KEY{{ end }}); the pod won't start without it.
+{{- if not .Values.config.s3.endpoint }}
+No config.s3.endpoint: accounts keep project documents, not imported audio.
+{{- end }}
