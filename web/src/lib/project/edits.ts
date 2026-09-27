@@ -8,11 +8,13 @@ import { effectType } from '../effects/catalog';
 import type { Edit } from './history.svelte';
 import {
   CLIP_GAIN_RANGE_DB,
+  isAudioClip,
   type Asset,
   type Clip,
   type EffectInstance,
   type LoopRegion,
   type MeterChange,
+  type Note,
   type Project,
   type TempoPoint,
   type TimeSignature,
@@ -167,6 +169,36 @@ function clipEdit(
   if (changed.length === 0) return null;
   const set = (p: Project, lists: Map<string, Clip[]>) => {
     for (const id of changed) trackById(p, id).clips = copy(lists.get(id)!);
+  };
+  return { label, apply: (p) => set(p, after), revert: (p) => set(p, before) };
+}
+
+/**
+ * Builds an edit from `change`, which rewrites a copy of one clip's notes
+ * (ADR-0019). Only that list is stored, so undoing a piano-roll edit
+ * doesn't hold a copy of a whole track's clips. `null` when nothing
+ * changed, or when the clip is gone or isn't a note clip.
+ *
+ * `change` must leave at least one note: a clip with neither an asset nor
+ * notes is invalid (ADR-0019 §1), so deleting a note clip's last note is
+ * the caller's job, and it removes the clip itself.
+ */
+export function noteEdit(
+  project: Project,
+  clipId: string,
+  label: string,
+  change: (notes: Note[]) => void,
+): Edit | null {
+  const at = findClip(project, clipId);
+  if (!at) return null;
+  const before = copy(at.track.clips[at.index].notes ?? []);
+  const after = copy(before);
+  change(after);
+  if (after.length === 0 || JSON.stringify(after) === JSON.stringify(before)) return null;
+  const set = (p: Project, notes: Note[]) => {
+    const where = findClip(p, clipId);
+    if (!where || notes.length === 0) return;
+    where.track.clips[where.index].notes = copy(notes);
   };
   return { label, apply: (p) => set(p, after), revert: (p) => set(p, before) };
 }
@@ -559,7 +591,10 @@ export function pasteClips(
   const placed: { trackId: string; clip: Clip }[] = [];
   for (const { trackId, beat: after, clip } of copied) {
     const onto = destination.get(trackId);
-    if (!onto || !assets.has(clip.assetId)) continue;
+    // This path pastes audio copies; a note clip has no asset to have been
+    // imported, and the piano roll pastes its own (ADR-0019 §1).
+    if (!onto || !isAudioClip(clip)) continue;
+    if (!assets.has(clip.assetId)) continue;
     const startBeat = Math.max(0, beat + after);
     const start = timing.beatToFrame(startBeat);
     const taken = lanesOf(onto);

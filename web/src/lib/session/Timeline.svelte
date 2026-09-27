@@ -26,6 +26,7 @@
   import {
     MAX_MAP_ENTRIES,
     TRACK_KINDS,
+    isAudioClip,
     type Project,
     type Track,
     type TrackKind,
@@ -141,7 +142,12 @@
     edit.apply(copy);
     return copy;
   });
-  const clipsByTrack = $derived(new Map(view.tracks.map((t) => [t.id, t.clips])));
+  // Audio clips only: a note clip has no asset to draw, so it shows on the
+  // piano roll (7a.3) rather than as a clip here (ADR-0019 §1). Filtering
+  // here rather than at each use narrows the type for the whole template.
+  const clipsByTrack = $derived(
+    new Map(view.tracks.map((t) => [t.id, t.clips.filter(isAudioClip)])),
+  );
   const pxPerFrame = $derived(PX_PER_SECOND / project.sampleRate);
   const playheadPx = $derived(playheadSec * PX_PER_SECOND);
   const startFrames = $derived(

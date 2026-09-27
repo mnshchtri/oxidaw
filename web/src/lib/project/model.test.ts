@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 // `?raw` imports the file as a string (Vite), so the test parses the same
 // bytes the Rust tests load.
-import fixtureJson from '../../../../crates/oxidaw-project/tests/fixtures/project-v8.json?raw';
+import fixtureJson from '../../../../crates/oxidaw-project/tests/fixtures/project-v9.json?raw';
+import fixtureV8Json from '../../../../crates/oxidaw-project/tests/fixtures/project-v8.json?raw';
 import fixtureV7Json from '../../../../crates/oxidaw-project/tests/fixtures/project-v7.json?raw';
 import fixtureV6Json from '../../../../crates/oxidaw-project/tests/fixtures/project-v6.json?raw';
 import fixtureV5Json from '../../../../crates/oxidaw-project/tests/fixtures/project-v5.json?raw';
@@ -26,7 +27,7 @@ function fixture(): Project {
   return JSON.parse(fixtureJson) as Project;
 }
 
-describe('schema v8 golden fixture (shared with crates/oxidaw-project)', () => {
+describe('schema v9 golden fixture (shared with crates/oxidaw-project)', () => {
   it('is valid', () => {
     expect(validateProject(fixture())).toBeNull();
   });
@@ -70,6 +71,29 @@ describe('schema v8 golden fixture (shared with crates/oxidaw-project)', () => {
       ['stereo', false],
       ['in1', false],
     ]);
+  });
+
+  it('has notes on the MIDI tracks, and no asset on those clips (ADR-0019)', () => {
+    const p = fixture();
+    const [audio, instrument, drums] = p.tracks;
+    expect(audio.clips.every((c) => c.assetId !== undefined && c.notes === undefined)).toBe(true);
+    for (const track of [instrument, drums]) {
+      expect(track.clips).toHaveLength(1);
+      const [clip] = track.clips;
+      expect(clip.assetId).toBeUndefined();
+      expect(clip.notes?.length).toBeGreaterThan(0);
+      expect([clip.offsetFrames, clip.fadeInFrames, clip.fadeOutFrames]).toEqual([0, 0, 0]);
+    }
+    const riff = instrument.clips[0];
+    expect(riff.name).toBe('Chorus riff');
+    expect(riff.notes?.map((n) => n.pitch)).toEqual([60, 64, 67, 72]);
+    expect(riff.notes?.map((n) => n.startBeat)).toEqual([4, 5, 6, 7]);
+    expect(riff.notes?.map((n) => n.velocity)).toEqual([0.9, 0.7, 0.8, 1]);
+    expect(riff.notes?.every((n) => n.lengthBeats === 1)).toBe(true);
+    // The drum machine holds a note clip too, which is the shape the step
+    // sequencer of 7c will write; its name is absent.
+    expect(drums.clips[0].name).toBeUndefined();
+    expect(drums.clips[0].notes?.[2].pitch).toBe(38);
   });
 });
 
@@ -137,6 +161,17 @@ describe('migrateProject', () => {
     expect(validateProject(p)).toBeNull();
   });
 
+  it('upgrades the v8 fixture to clips without notes (ADR-0019)', () => {
+    const p = migrateProject(JSON.parse(fixtureV8Json)) as Project;
+    expect(p.schemaVersion).toBe(SCHEMA_VERSION);
+    // Every v8 clip is an audio clip, and `notes` is absent rather than empty,
+    // so migrating doesn't grow the document.
+    expect(p.tracks.flatMap((t) => t.clips).every((c) => c.assetId !== undefined)).toBe(true);
+    expect(p.tracks.flatMap((t) => t.clips).every((c) => c.notes === undefined)).toBe(true);
+    expect(JSON.stringify(p)).not.toContain('notes');
+    expect(validateProject(p)).toBeNull();
+  });
+
   it('leaves a current document alone, apart from filling in missing effect params', () => {
     const p = fixture();
     expect(migrateProject(p)).toBe(p);
@@ -151,7 +186,7 @@ describe('migrateProject', () => {
 
 describe('validateProject', () => {
   const cases: [string, (p: Project) => void][] = [
-    ['newer schema', (p) => (p.schemaVersion = 9)],
+    ['newer schema', (p) => (p.schemaVersion = 10)],
     ['fade longer than the clip', (p) => (p.tracks[0].clips[0].fadeInFrames = 144_001)],
     [
       'fades overlapping',
@@ -201,7 +236,35 @@ describe('validateProject', () => {
     ['negative clip start', (p) => (p.tracks[0].clips[0].startBeat = -1)],
     ['NaN clip start', (p) => (p.tracks[0].clips[0].startBeat = Number.NaN)],
     ['fractional clip length', (p) => (p.tracks[0].clips[0].lengthFrames = 0.5)],
-    ['clip on an instrument track', (p) => p.tracks[1].clips.push(p.tracks[0].clips.pop()!)],
+    ['audio clip on an instrument track', (p) => p.tracks[1].clips.push(p.tracks[0].clips.pop()!)],
+    ['note clip on an audio track', (p) => p.tracks[0].clips.push(p.tracks[1].clips[0])],
+    ['audio clip on a drum machine', (p) => p.tracks[2].clips.push(p.tracks[0].clips.pop()!)],
+    ['note start negative', (p) => (p.tracks[1].clips[0].notes![0].startBeat = -1)],
+    ['note start NaN', (p) => (p.tracks[1].clips[0].notes![0].startBeat = Number.NaN)],
+    ['note length zero', (p) => (p.tracks[1].clips[0].notes![0].lengthBeats = 0)],
+    ['note length NaN', (p) => (p.tracks[1].clips[0].notes![0].lengthBeats = Number.NaN)],
+    ['note length negative', (p) => (p.tracks[1].clips[0].notes![0].lengthBeats = -1)],
+    ['note pitch fractional', (p) => (p.tracks[1].clips[0].notes![0].pitch = 60.5)],
+    ['note pitch above 127', (p) => (p.tracks[1].clips[0].notes![0].pitch = 128)],
+    ['note pitch negative', (p) => (p.tracks[1].clips[0].notes![0].pitch = -1)],
+    ['note velocity too high', (p) => (p.tracks[1].clips[0].notes![0].velocity = 1.001)],
+    ['note velocity negative', (p) => (p.tracks[1].clips[0].notes![0].velocity = -0.001)],
+    ['note velocity NaN', (p) => (p.tracks[1].clips[0].notes![0].velocity = Number.NaN)],
+    [
+      'note id shared with a clip',
+      (p) => (p.tracks[1].clips[0].notes![0].id = p.tracks[0].clips[0].id),
+    ],
+    [
+      'note id repeated in one clip',
+      (p) => (p.tracks[1].clips[0].notes![1].id = p.tracks[1].clips[0].notes![0].id),
+    ],
+    [
+      'note id shared across two MIDI tracks',
+      (p) => (p.tracks[2].clips[0].notes![0].id = p.tracks[1].clips[0].notes![0].id),
+    ],
+    ['note clip with an asset too', (p) => (p.tracks[1].clips[0].assetId = p.assets[0].id)],
+    ['note clip with no notes', (p) => (p.tracks[1].clips[0].notes = [])],
+    ['audio clip with no asset', (p) => (p.tracks[0].clips[0].assetId = undefined)],
     ['unknown effect type', (p) => (p.masterEffects[0].type = 'flanger')],
     ['unknown effect param', (p) => (p.masterEffects[0].params.wobble = 0)],
     ['effect param out of range', (p) => (p.tracks[0].effects[0].params.low_gain = 25)],

@@ -14,7 +14,7 @@ Status legend: ✅ done · 🔄 in progress · ⬜ not started
 | M4 — Timeline editing, undo/redo, recording | ✅ (all of it delivered in R and E) |
 | M5 — Backend: auth, project save/load, uploads, presets | ✅ ([ADR-0017](adr/0017-accounts-and-sync.md)); 5a–5d done |
 | M6 — Offline export + WASM/native parity test | ✅ ([ADR-0018](adr/0018-offline-export-and-parity.md)); 6a–6c done |
-| M7 — MIDI, synth, drum machine, piano roll, automation | ⬜ |
+| M7 — MIDI, synth, drum machine, piano roll, automation | 🔄 ([ADR-0019](adr/0019-midi-notes-and-a-piano-roll.md) proposed); 7a designed |
 | M8 (stretch) — Real-time collaboration via CRDT | ⬜ |
 
 Each milestone after M0 requires explicit approval before implementation starts, per the project's working agreement (research/design first, code second). After each milestone: tests pass, `cargo clippy -- -D warnings` clean, `cargo fmt` applied, and a summary of what was built / what's next / trade-offs made.
@@ -248,6 +248,14 @@ The original scope:
 - Subtractive synth: band-limited oscillators (PolyBLEP), ADSR, filter.
 - Sample-based drum machine.
 - Piano roll editor, automation lanes.
+
+Delivered in slices, one ADR each, so the note data lands before the things that play it ([ADR-0019](adr/0019-midi-notes-and-a-piano-roll.md) covers 7a):
+
+- [ ] **7a — notes, voice and piano roll:** schema 9 with notes on a clip, the engine's note table and deterministic voice pool, the render's table, the parity fixture, and the piano roll. The two track kinds ADR-0008 added can make a sound.
+- [ ] **7b — the synth:** the subtractive voice's topology, its parameters as published, and the instrument panel.
+- [ ] **7c — the drum machine:** the step sequencer, and a decision on samples versus synthesis that is still open.
+- [ ] **7d — Web MIDI input:** a controller playing the voices, and note recording if it earns its place.
+- [ ] **7e — automation:** parameter lanes and curves, which ADR-0011 deferred to here.
 
 ## M8 (stretch) — Real-time collaboration via CRDT
 

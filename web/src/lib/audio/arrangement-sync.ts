@@ -10,7 +10,13 @@
 // every publish writes all four. The loop region (ADR-0015 §2) lives in
 // the arrangement header, so it's published the same way.
 
-import { CLIP_GAIN_RANGE_DB, VOLUME_RANGE_DB, type Project, type Track } from '../project/model';
+import {
+  CLIP_GAIN_RANGE_DB,
+  VOLUME_RANGE_DB,
+  isAudioClip,
+  type Project,
+  type Track,
+} from '../project/model';
 import { TempoMap, type ClickSegment } from '../project/tempo';
 import { EffectArena, EffectSync } from './effect-sync';
 import {
@@ -172,6 +178,10 @@ export class ArrangementSync {
       }
       const spans = playbackSpans(stacked, autoCrossfadeFrames(project.sampleRate));
       track.clips.forEach((clip, i) => {
+        // Only audio tracks are in `audioTracks`, so every clip here has an
+        // asset; a note clip has none and is skipped until the note table
+        // exists (ADR-0019 §4). Same shape as `Layout::of` in Rust.
+        if (!isAudioClip(clip)) return;
         const bufferId = bufferIdOf(clip.assetId);
         if (bufferId === undefined) return; // still loading, or failed
         if (starts[i] + clip.lengthFrames > U32_MAX) {

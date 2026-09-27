@@ -14,7 +14,13 @@
   // the gain, and the name strip shows the gain when it isn't 0 dB.
   import { clipGain } from '../audio/arrangement-sync';
   import { sessionAudio } from '../audio/session-audio.svelte';
-  import { CLIP_GAIN_RANGE_DB, validateName, type Asset, type Clip } from '../project/model';
+  import {
+    CLIP_GAIN_RANGE_DB,
+    isAudioClip,
+    validateName,
+    type Asset,
+    type Clip,
+  } from '../project/model';
   import type { ClipZone } from './clip-drag';
 
   let {
@@ -132,8 +138,11 @@
     if (name === '') onrename(undefined);
     else onrename(validateName('clip name', name) === null ? name : null);
   }
-  const assetState = $derived(sessionAudio.assets[clip.assetId]);
-  const peaks = $derived(sessionAudio.peaks[clip.assetId]);
+  // Only ever rendered for an audio clip: the timeline draws the clips of an
+  // audio track, and a note clip has no asset to draw (ADR-0019 §1).
+  const assetId = $derived(isAudioClip(clip) ? clip.assetId : undefined);
+  const assetState = $derived(assetId === undefined ? undefined : sessionAudio.assets[assetId]);
+  const peaks = $derived(assetId === undefined ? undefined : sessionAudio.peaks[assetId]);
   const canvasWidth = $derived(Math.min(MAX_CANVAS_PX, Math.ceil(widthPx)));
 
   let canvas = $state<HTMLCanvasElement>();
@@ -242,7 +251,7 @@
     />
   {:else}
     <span class="name">
-      {#if sessionAudio.dropouts.has(clip.assetId)}
+      {#if assetId !== undefined && sessionAudio.dropouts.has(assetId)}
         <span
           class="dropout"
           title="Audio was lost while recording this take; the gaps are silent"

@@ -1,5 +1,5 @@
-// Project document model, schema v8 — the TypeScript mirror of
-// crates/oxidaw-project/src/lib.rs (docs/adr/0008–0016). The Rust crate
+// Project document model, schema v9 — the TypeScript mirror of
+// crates/oxidaw-project/src/lib.rs (docs/adr/0008–0019). The Rust crate
 // owns the format; this file must stay in step with it. model.test.ts loads
 // the same golden fixtures (crates/oxidaw-project/tests/fixtures/) the Rust
 // tests do, so a change on one side only fails CI.
@@ -8,7 +8,7 @@ import { fillDefaults, validateChain, type EffectInstance } from '../effects/cat
 
 export type { EffectInstance } from '../effects/catalog';
 
-export const SCHEMA_VERSION = 8;
+export const SCHEMA_VERSION = 9;
 export const TEMPO_RANGE_BPM = [20, 999] as const;
 /** Maximum entries in each of `tempoMap` and `meterMap`. */
 export const MAX_MAP_ENTRIES = 1024;
@@ -91,9 +91,29 @@ export interface Asset {
  * (quarter-note beats — it stays on its beat when the tempo changes); its
  * content is in frames at the project rate, since audio isn't stretched.
  */
+/** One played note, inside a note clip (ADR-0019 §1). */
+export interface Note {
+  id: string;
+  /** MIDI pitch, 0 (C−1) to 127 (G9). */
+  pitch: number;
+  /** Where the note starts on its track's timeline, in quarter-note beats. */
+  startBeat: number;
+  /** How long it is held, in quarter-note beats; never 0. */
+  lengthBeats: number;
+  /** Loudness in 0.0 to 1.0, mapped to gain on the way to the audio path. */
+  velocity: number;
+}
+
+/**
+ * A region on a track's timeline: either a piece of an asset on an audio
+ * track, or a group of notes on a MIDI track (ADR-0019 §1); never both, and
+ * never neither. `assetId` is absent on a note clip, and `notes` is absent on
+ * an audio clip, so the document doesn't carry empty arrays or nulls.
+ */
 export interface Clip {
   id: string;
-  assetId: string;
+  /** The asset this clip plays; absent for a note clip. */
+  assetId?: string;
   startBeat: number;
   offsetFrames: number;
   lengthFrames: number;
@@ -108,6 +128,17 @@ export interface Clip {
   fadeOutFrames: number;
   /** Clip gain in dB, within `CLIP_GAIN_RANGE_DB`. */
   gainDb: number;
+  /** The notes this clip plays, or absent for an audio clip. */
+  notes?: Note[];
+}
+
+/**
+ * Whether the clip plays an asset, which every audio-track reader needs to
+ * narrow before it can touch `assetId` (ADR-0019 §1). A note clip is the
+ * other kind, and has no asset to look up.
+ */
+export function isAudioClip(clip: Clip): clip is Clip & { assetId: string } {
+  return clip.assetId !== undefined;
 }
 
 /** A stretch of the song in quarter-note beats (ADR-0015 §1). */
@@ -323,6 +354,12 @@ export function migrateProject(doc: unknown): unknown {
       })),
     };
   }
+  if (p.schemaVersion === 8 && Array.isArray(p.tracks)) {
+    // v9 (ADR-0019): every v8 clip is an audio clip, and `notes` is absent
+    // rather than empty, so nothing needs adding — same shape as Rust's
+    // `migrate_v8_to_v9`, which only bumps the version.
+    p = { ...p, schemaVersion: 9 };
+  }
   // A parameter added to an effect since the document was saved takes its
   // default, without a schema bump (ADR-0011 §4).
   if (p.schemaVersion === SCHEMA_VERSION && Array.isArray(p.tracks)) {
@@ -393,12 +430,21 @@ export function validateProject(p: Project): string | null {
     if (typeof t.monitor !== 'boolean') return `track ${t.id} monitor is not a boolean`;
     const chainError = validateChain(`track ${t.id}`, t.effects, seen);
     if (chainError) return chainError;
-    if (t.kind !== 'audio' && t.clips.length > 0) return `track ${t.id} is not audio but has clips`;
     for (const c of t.clips) {
       if (seen.has(c.id)) return `duplicate id ${c.id}`;
       seen.add(c.id);
-      const asset = assets.get(c.assetId);
-      if (!asset) return `clip ${c.id} references missing asset ${c.assetId}`;
+      // A clip is either audio (an asset) or MIDI (notes), and only the track
+      // kind that can play it holds it (ADR-0019 §1).
+      const isAudio = c.assetId !== undefined;
+      const hasNotes = c.notes !== undefined && c.notes.length > 0;
+      if (isAudio === hasNotes) {
+        return isAudio
+          ? `clip ${c.id} has both an asset and notes`
+          : `clip ${c.id} has neither an asset nor notes`;
+      }
+      if (isAudio !== (t.kind === 'audio')) {
+        return `clip ${c.id} is not a ${isAudio ? 'audio' : 'note'} clip`;
+      }
       if (c.name !== undefined) {
         const clipNameError = validateName('clip name', c.name);
         if (clipNameError) return clipNameError;
@@ -409,19 +455,45 @@ export function validateProject(p: Project): string | null {
       if (!Number.isFinite(c.startBeat) || c.startBeat < 0) {
         return `clip ${c.id} start ${c.startBeat} is not a position`;
       }
-      if (!isCount(c.offsetFrames) || !isCount(c.lengthFrames)) {
-        return `clip ${c.id} has a non-integer or negative length`;
-      }
-      if (c.lengthFrames === 0 || c.offsetFrames + c.lengthFrames > asset.frames) {
-        return `clip ${c.id} does not fit inside asset ${asset.id}`;
-      }
-      if (!isCount(c.fadeInFrames) || !isCount(c.fadeOutFrames)) {
-        return `clip ${c.id} has a non-integer or negative fade`;
-      }
-      if (c.fadeInFrames + c.fadeOutFrames > c.lengthFrames) {
-        return `clip ${c.id} fades are longer than it`;
+      if (isAudio) {
+        // Only an audio clip is measured against its asset: a note clip has
+        // no asset length, offset or fades to be inside of.
+        const assetId = c.assetId as string;
+        const asset = assets.get(assetId);
+        if (!asset) return `clip ${c.id} references missing asset ${assetId}`;
+        if (!isCount(c.offsetFrames) || !isCount(c.lengthFrames)) {
+          return `clip ${c.id} has a non-integer or negative length`;
+        }
+        if (c.lengthFrames === 0 || c.offsetFrames + c.lengthFrames > asset.frames) {
+          return `clip ${c.id} does not fit inside asset ${asset.id}`;
+        }
+        if (!isCount(c.fadeInFrames) || !isCount(c.fadeOutFrames)) {
+          return `clip ${c.id} has a non-integer or negative fade`;
+        }
+        if (c.fadeInFrames + c.fadeOutFrames > c.lengthFrames) {
+          return `clip ${c.id} fades are longer than it`;
+        }
       }
       if (!inRange(c.gainDb, CLIP_GAIN_RANGE_DB)) return `clip ${c.id} gain out of range`;
+      for (const n of c.notes ?? []) {
+        // Note ids are unique across the whole document, so the id alone in a
+        // message finds the note.
+        if (seen.has(n.id)) return `duplicate id ${n.id}`;
+        seen.add(n.id);
+        if (!Number.isInteger(n.pitch) || n.pitch < 0 || n.pitch > 127) {
+          return `note ${n.id} pitch ${n.pitch} is not a MIDI pitch`;
+        }
+        if (!Number.isFinite(n.startBeat) || n.startBeat < 0) {
+          return `note ${n.id} start ${n.startBeat} is not a position`;
+        }
+        if (!Number.isFinite(n.lengthBeats) || n.lengthBeats <= 0) {
+          return `note ${n.id} length ${n.lengthBeats} is not a duration`;
+        }
+        // A closed range, so NaN is rejected like any other out-of-range value.
+        if (!(n.velocity >= 0 && n.velocity <= 1)) {
+          return `note ${n.id} velocity ${n.velocity} is out of range`;
+        }
+      }
     }
   }
   return null;
@@ -470,7 +542,9 @@ function validateMaps(p: Project): string | null {
  * Returns whether anything was dropped.
  */
 export function pruneUnusedAssets(p: Project): boolean {
-  const used = new Set(p.tracks.flatMap((t) => t.clips.map((c) => c.assetId)));
+  const used = new Set(
+    p.tracks.flatMap((t) => t.clips.flatMap((c) => (c.assetId ? [c.assetId] : []))),
+  );
   const kept = p.assets.filter((a) => used.has(a.id));
   if (kept.length === p.assets.length) return false;
   p.assets = kept;

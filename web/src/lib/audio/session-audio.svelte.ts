@@ -16,6 +16,7 @@ import { SvelteSet } from 'svelte/reactivity';
 import { importClip, recordTakes, type Take } from '../project/edits';
 import {
   CLIP_LEVEL_DEFAULTS,
+  isAudioClip,
   type Asset,
   type Project,
   type Track,
@@ -261,10 +262,13 @@ class SessionAudio {
     if (!this.bank?.canPlay || !this.memory) {
       throw new Error('Exporting needs shared memory, which this page lacks.');
     }
+    // Audio tracks only, and only their audio clips: a note clip references
+    // no asset, and the engine has no table to play one from yet
+    // (ADR-0019 §4).
     const used = new Set(
       project.tracks
         .filter((t) => t.kind === 'audio')
-        .flatMap((t) => t.clips.map((c) => c.assetId)),
+        .flatMap((t) => t.clips.filter(isAudioClip).map((c) => c.assetId)),
     );
     return [...used].map((id) => {
       const bufferId = this.bufferIds.get(id);

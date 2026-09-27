@@ -1,4 +1,4 @@
-//! Versioned project document format (schema v8): the JSON a project is
+//! Versioned project document format (schema v9): the JSON a project is
 //! saved as, in the browser today (IndexedDB) and on the server from M5.
 //!
 //! Per `docs/adr/0008-project-sessions-local-persistence.md`, the *live*
@@ -6,8 +6,8 @@
 //! (`web/src/lib/project/`). This crate owns the *document format*: the
 //! serde types, validation, and migrations, so that native code
 //! (`oxidaw-render` at M6, `oxidaw-server` at M5) reads exactly what the
-//! browser writes. `tests/fixtures/project-v8.json` is the golden document
-//! both sides test against; `project-v1.json` to `project-v7.json` are kept
+//! browser writes. `tests/fixtures/project-v9.json` is the golden document
+//! both sides test against; `project-v1.json` to `project-v8.json` are kept
 //! to test migration.
 //!
 //! ADR-0007's CRDT-readiness rules still apply: every addressable entity
@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 /// The schema version this crate writes, and the newest it can read.
-pub const SCHEMA_VERSION: u32 = 8;
+pub const SCHEMA_VERSION: u32 = 9;
 
 /// Inclusive tempo range accepted by validation, in beats per minute.
 pub const TEMPO_RANGE_BPM: (f64, f64) = (20.0, 999.0);
@@ -75,8 +75,9 @@ pub struct Project {
     /// Tracks in display order (top to bottom). Order is meaningful for
     /// display only; tracks are addressed by [`Track::id`], never by index.
     pub tracks: Vec<Track>,
-    /// Imported audio files, referenced by [`Clip::asset_id`]. The original
-    /// bytes live outside the document (OPFS in the browser; ADR-0009).
+    /// Imported audio files, referenced by an audio [`Clip`]'s `asset_id`.
+    /// The original bytes live outside the document (OPFS in the browser;
+    /// ADR-0009). A note clip references no asset (ADR-0019 §1).
     pub assets: Vec<Asset>,
     /// The master bus's effect chain, in processing order (ADR-0011).
     pub master_effects: Vec<EffectInstance>,
@@ -123,21 +124,46 @@ pub struct Asset {
     pub frames: u64,
 }
 
-/// A region of an [`Asset`] placed on an audio track's timeline. Its start
-/// is musical (it stays on its beat when the tempo changes); its content is
-/// in frames at the project sample rate, since audio isn't time-stretched.
+/// One played note, inside a note clip (ADR-0019 §1).
+///
+/// A note is musical, so it is measured in quarter-note beats like a clip's
+/// [`Clip::start_beat`], not in frames: it stays on its pitch and its place
+/// in the bar when the tempo changes.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Note {
+    /// Stable note identity, for editing and undo.
+    pub id: Uuid,
+    /// MIDI pitch, 0 (C−1) to 127 (G9).
+    pub pitch: u8,
+    /// Where the note starts on its track's timeline, in quarter-note beats.
+    pub start_beat: f64,
+    /// How long it is held, in quarter-note beats; never 0.
+    pub length_beats: f64,
+    /// Loudness in 0.0 to 1.0, mapped to gain on the way to the audio path.
+    pub velocity: f64,
+}
+
+/// A region on a track's timeline. It is either a piece of an [`Asset`] on an
+/// audio track, or a group of [`Note`]s on a MIDI track (ADR-0019 §1); never
+/// both, and never neither. The `asset_id`/`offset_frames`/`length_frames`/
+/// `fade_*_frames` fields describe audio, and the `notes` describe MIDI.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Clip {
     /// Stable clip identity.
     pub id: Uuid,
-    /// The asset this clip plays.
-    pub asset_id: Uuid,
+    /// The asset this clip plays, or `None` for a note clip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asset_id: Option<Uuid>,
     /// Timeline position of the clip's first frame, in quarter-note beats.
     pub start_beat: f64,
     /// Offset into the asset where the clip starts playing.
     pub offset_frames: u64,
     /// Clip length; `offset_frames + length_frames` must not pass the asset's end.
+    /// On a note clip this is the *drawn* region, which the editor keeps equal
+    /// to the span of the notes: the engine and `end_frame` read the notes, so
+    /// it is never what decides how long a note clip plays.
     pub length_frames: u64,
     /// Label shown on the clip; `None` shows the asset's name (ADR-0013 §3).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -154,6 +180,9 @@ pub struct Clip {
     pub fade_out_frames: u64,
     /// Clip gain in dB, within [`CLIP_GAIN_RANGE_DB`].
     pub gain_db: f64,
+    /// The notes this clip plays, or empty for an audio clip.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Note>,
 }
 
 /// A tempo that holds from `beat` until the next point.
@@ -292,6 +321,9 @@ pub fn load(json: &str) -> Result<Project, ProjectError> {
     if version <= 7 {
         value = migrate_v7_to_v8(value)?;
     }
+    if version <= 8 {
+        value = migrate_v8_to_v9(value)?;
+    }
     let mut project: Project = serde_json::from_value(value)?;
     effects::fill_defaults(&mut project.master_effects);
     for track in &mut project.tracks {
@@ -299,6 +331,17 @@ pub fn load(json: &str) -> Result<Project, ProjectError> {
     }
     project.validate()?;
     Ok(project)
+}
+
+/// v9 adds notes to clips, so a MIDI track can hold music (ADR-0019):
+/// every existing clip is an audio clip, and `notes` is empty for all of
+/// them, so nothing needs inserting.
+fn migrate_v8_to_v9(mut value: serde_json::Value) -> Result<serde_json::Value, ProjectError> {
+    let project = value
+        .as_object_mut()
+        .ok_or_else(|| ProjectError::Invalid("v8 document is not an object".into()))?;
+    project.insert("schemaVersion".into(), serde_json::json!(9));
+    Ok(value)
 }
 
 /// v8 adds clip fades and gain (ADR-0016): no fades, 0 dB, so every clip
@@ -561,34 +604,49 @@ impl Project {
             }
             track.validate()?;
             effects::validate_chain(&format!("track {}", track.id), &track.effects, &mut seen)?;
-            if track.kind != TrackKind::Audio && !track.clips.is_empty() {
-                return invalid(format!(
-                    "track {} is not an audio track but has clips",
-                    track.id
-                ));
-            }
             for clip in &track.clips {
                 if !seen.insert(clip.id) {
                     return invalid(format!("duplicate id {}", clip.id));
                 }
-                // let-else: bind on success, otherwise run the (diverging) else block.
-                let Some(asset) = assets.get(&clip.asset_id) else {
+                // A clip is either audio (an asset) or MIDI (notes), and only
+                // the track kind that can play it holds it (ADR-0019 §1).
+                let is_audio_clip = clip.asset_id.is_some();
+                if is_audio_clip == !clip.notes.is_empty() {
+                    return invalid(if is_audio_clip {
+                        format!("clip {} has both an asset and notes", clip.id)
+                    } else {
+                        format!("clip {} has neither an asset nor notes", clip.id)
+                    });
+                }
+                if is_audio_clip != (track.kind == TrackKind::Audio) {
                     return invalid(format!(
-                        "clip {} references missing asset {}",
-                        clip.id, clip.asset_id
+                        "clip {} is not a {} clip",
+                        clip.id,
+                        if is_audio_clip { "audio" } else { "note" }
                     ));
-                };
+                }
                 if let Some(name) = &clip.name {
                     validate_name("clip name", name)?;
                 }
-                let end = clip.offset_frames.checked_add(clip.length_frames);
-                if clip.length_frames == 0 || end.is_none_or(|end| end > asset.frames) {
-                    return invalid(format!(
-                        "clip {} does not fit inside asset {}",
-                        clip.id, asset.id
-                    ));
+                if let Some(asset_id) = clip.asset_id {
+                    // let-else: bind on success, otherwise run the (diverging)
+                    // else block.
+                    let Some(asset) = assets.get(&asset_id) else {
+                        return invalid(format!(
+                            "clip {} references missing asset {}",
+                            clip.id, asset_id
+                        ));
+                    };
+                    let end = clip.offset_frames.checked_add(clip.length_frames);
+                    if clip.length_frames == 0 || end.is_none_or(|end| end > asset.frames) {
+                        return invalid(format!(
+                            "clip {} does not fit inside asset {}",
+                            clip.id, asset.id
+                        ));
+                    }
                 }
-                // `is_finite` is false for NaN and ±∞; a plain `< 0.0` would let NaN through.
+                // `is_finite` is false for NaN and ±∞; a plain `< 0.0` would
+                // let NaN through.
                 if !clip.start_beat.is_finite() || clip.start_beat < 0.0 {
                     return invalid(format!(
                         "clip {} start {} is not a position",
@@ -606,6 +664,37 @@ impl Project {
                         "clip {} gain {} dB is out of range",
                         clip.id, clip.gain_db
                     ));
+                }
+                for note in &clip.notes {
+                    // Note ids are unique across the whole document, so the
+                    // id alone in a message finds the note.
+                    if !seen.insert(note.id) {
+                        return invalid(format!("duplicate id {}", note.id));
+                    }
+                    // `is_finite` is false for NaN and ±∞; a plain `< 0.0`
+                    // would let NaN through and call it a position.
+                    if !note.start_beat.is_finite() || note.start_beat < 0.0 {
+                        return invalid(format!(
+                            "note {} start {} is not a position",
+                            note.id, note.start_beat
+                        ));
+                    }
+                    if !note.length_beats.is_finite() || note.length_beats <= 0.0 {
+                        return invalid(format!(
+                            "note {} length {} is not a duration",
+                            note.id, note.length_beats
+                        ));
+                    }
+                    // A closed range, so NaN is rejected like any other
+                    // out-of-range value.
+                    if !(0.0..=1.0).contains(&note.velocity) {
+                        return invalid(format!(
+                            "note {} velocity {} is out of range",
+                            note.id, note.velocity
+                        ));
+                    }
+                    // `pitch` is a `u8`, so it is already ≤ 127, the top of
+                    // the MIDI range: the type is the check.
                 }
             }
         }
@@ -732,7 +821,8 @@ fn is_hex_color(s: &str) -> bool {
 mod tests {
     use super::*;
 
-    const FIXTURE: &str = include_str!("../tests/fixtures/project-v8.json");
+    const FIXTURE: &str = include_str!("../tests/fixtures/project-v9.json");
+    const FIXTURE_V8: &str = include_str!("../tests/fixtures/project-v8.json");
     const FIXTURE_V7: &str = include_str!("../tests/fixtures/project-v7.json");
     const FIXTURE_V6: &str = include_str!("../tests/fixtures/project-v6.json");
     const FIXTURE_V5: &str = include_str!("../tests/fixtures/project-v5.json");
@@ -751,7 +841,10 @@ mod tests {
         assert_eq!(project.schema_version, SCHEMA_VERSION);
         assert_eq!(project.tracks.len(), 3);
         assert_eq!(project.tracks[2].kind, TrackKind::DrumMachine);
-        assert_eq!(project.tracks[0].clips[0].asset_id, project.assets[0].id);
+        assert_eq!(
+            project.tracks[0].clips[0].asset_id,
+            Some(project.assets[0].id)
+        );
         assert_eq!(project.tracks[0].effects[1].effect_type, "parametric_eq");
         assert!(!project.tracks[0].effects[1].enabled);
         assert_eq!(project.master_effects.len(), 1);
@@ -780,6 +873,38 @@ mod tests {
         assert!(project.loop_enabled);
         assert!(!project.punch_enabled);
 
+        // A note clip: an instrument track holding music, with no asset
+        // (ADR-0019 §1). The drum machine holds one too, which is the same
+        // shape the step sequencer of 7c will write.
+        for track in &project.tracks[1..] {
+            assert!(!track.clips.is_empty(), "{:?} has a note clip", track.kind);
+            let clip = &track.clips[0];
+            assert_eq!(clip.asset_id, None);
+            assert!(!clip.notes.is_empty());
+            assert_eq!(
+                (
+                    clip.offset_frames,
+                    clip.fade_in_frames,
+                    clip.fade_out_frames
+                ),
+                (0, 0, 0)
+            );
+        }
+        let riff = &project.tracks[1].clips[0];
+        assert_eq!(riff.name.as_deref(), Some("Chorus riff"));
+        assert_eq!(riff.notes.len(), 4);
+        assert_eq!((riff.notes[0].pitch, riff.notes[3].pitch), (60, 72));
+        assert_eq!(
+            (riff.notes[0].start_beat, riff.notes[0].length_beats),
+            (4.0, 1.0)
+        );
+        assert_eq!(riff.notes[3].velocity, 1.0);
+        // The audio clips on track 0 carry no notes, and the drum track's
+        // single clip has no name.
+        assert!(project.tracks[0].clips.iter().all(|c| c.notes.is_empty()));
+        assert_eq!(project.tracks[2].clips[0].name, None);
+        assert_eq!(project.tracks[2].clips[0].notes[2].pitch, 38);
+
         let reserialized = serde_json::to_string(&project).unwrap();
         assert_eq!(load(&reserialized).unwrap(), project);
     }
@@ -794,10 +919,10 @@ mod tests {
 
     #[test]
     fn rejects_newer_schema_version() {
-        let json = FIXTURE.replacen("\"schemaVersion\":8", "\"schemaVersion\":9", 1);
+        let json = FIXTURE.replacen("\"schemaVersion\":9", "\"schemaVersion\":10", 1);
         assert!(matches!(
             load(&json),
-            Err(ProjectError::UnsupportedVersion { found: 9 })
+            Err(ProjectError::UnsupportedVersion { found: 10 })
         ));
     }
 
@@ -901,6 +1026,23 @@ mod tests {
     }
 
     #[test]
+    fn migrates_v8_documents_to_clips_without_notes() {
+        let project = load(FIXTURE_V8).expect("v8 fixture migrates");
+        assert_eq!(project.schema_version, SCHEMA_VERSION);
+        // Every v8 clip is an audio clip, and `notes` is absent rather than
+        // empty on the wire, so a reserialized v9 document of a migrated
+        // project is byte-identical to the v8 one apart from its version.
+        assert!(project
+            .tracks
+            .iter()
+            .flat_map(|t| &t.clips)
+            .all(|c| c.notes.is_empty() && c.asset_id.is_some()));
+        let reserialized = serde_json::to_string(&project).unwrap();
+        assert!(!reserialized.contains("notes"));
+        assert!(!reserialized.contains("\"assetId\":null"));
+    }
+
+    #[test]
     fn rejects_loop_regions_that_are_not_regions() {
         for (start_beat, end_beat) in [(8.0, 8.0), (8.0, 4.0), (-1.0, 4.0), (0.0, f64::NAN)] {
             let mut project = fixture();
@@ -956,7 +1098,7 @@ mod tests {
     fn rejects_out_of_range_values() {
         // An array of plain function pointers: closures that capture nothing
         // coerce to `fn(&mut Project)`, so they can share one array type.
-        let cases: [fn(&mut Project); 39] = [
+        let cases: [fn(&mut Project); 56] = [
             |p| p.tempo_map[0].bpm = 10.0,
             |p| p.tempo_map[1].bpm = f64::NAN,
             |p| p.tempo_map[0].beat = 1.0,
@@ -976,7 +1118,7 @@ mod tests {
             |p| p.assets[0].channels = 3,
             |p| p.assets[0].frames = 0,
             |p| p.assets[0].id = p.tracks[0].id,
-            |p| p.tracks[0].clips[0].asset_id = p.tracks[1].id,
+            |p| p.tracks[0].clips[0].asset_id = Some(p.tracks[1].id),
             |p| p.tracks[0].clips[0].length_frames = 0,
             |p| p.tracks[0].clips[0].offset_frames = 16_001, // 16_001 + 144_000 > 160_000
             |p| p.tracks[0].clips[0].start_beat = -1.0,
@@ -991,9 +1133,39 @@ mod tests {
             |p| p.tracks[0].clips[0].gain_db = -61.0,
             |p| p.tracks[0].clips[0].gain_db = f64::NAN,
             |p| {
+                // An audio clip on an instrument track: it has an asset, so
+                // it needs an audio track to live on.
                 let clip = p.tracks[0].clips.remove(0);
-                p.tracks[1].clips.push(clip); // an instrument track
+                p.tracks[1].clips.push(clip);
             },
+            // Note clips and their notes (ADR-0019 §1).
+            |p| {
+                let clip = p.tracks[1].clips[0].clone();
+                p.tracks[0].clips.push(clip); // notes on an audio track
+            },
+            |p| {
+                let clip = p.tracks[0].clips.remove(0);
+                p.tracks[2].clips.push(clip); // audio on a drum machine
+            },
+            |p| p.tracks[1].clips[0].notes[0].start_beat = -1.0,
+            |p| p.tracks[1].clips[0].notes[0].start_beat = f64::NAN,
+            |p| p.tracks[1].clips[0].notes[0].length_beats = 0.0,
+            |p| p.tracks[1].clips[0].notes[0].length_beats = f64::NAN,
+            |p| p.tracks[1].clips[0].notes[0].length_beats = -1.0,
+            |p| p.tracks[1].clips[0].notes[0].length_beats = f64::INFINITY,
+            |p| p.tracks[1].clips[0].notes[0].velocity = 1.001,
+            |p| p.tracks[1].clips[0].notes[0].velocity = -0.001,
+            |p| p.tracks[1].clips[0].notes[0].velocity = f64::NAN,
+            |p| p.tracks[1].clips[0].notes[0].id = p.tracks[0].clips[0].id,
+            |p| p.tracks[1].clips[0].notes[1].id = p.tracks[1].clips[0].notes[0].id,
+            |p| {
+                // One id in two note clips, on two tracks.
+                let id = p.tracks[1].clips[0].notes[0].id;
+                p.tracks[2].clips[0].notes[0].id = id;
+            },
+            |p| p.tracks[1].clips[0].asset_id = Some(p.assets[0].id), // both
+            |p| p.tracks[1].clips[0].notes.clear(),                   // neither
+            |p| p.tracks[0].clips[0].asset_id = None,                 // an audio clip, emptied
             |p| p.tracks[0].effects[0].effect_type = "flanger9000".into(),
             |p| {
                 p.tracks[0].effects[0].params.insert("nope".into(), 0.0);

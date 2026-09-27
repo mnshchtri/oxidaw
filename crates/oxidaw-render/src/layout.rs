@@ -137,13 +137,20 @@ impl Layout {
                 .collect();
             let spans = playback_spans(&stacked, auto_frames);
             for ((clip, &start), spans) in track.clips.iter().zip(&starts).zip(spans) {
+                // Only audio tracks are in `audio_tracks`, so every clip here
+                // has an asset; a note clip has none and is skipped until the
+                // note table exists (ADR-0019 §4). Skipping it here rather than
+                // relying on the filter keeps the invariant local.
+                let Some(asset_id) = clip.asset_id else {
+                    continue;
+                };
                 if start.saturating_add(clip.length_frames) > u64::from(u32::MAX)
                     || spans.is_empty()
                 {
                     continue;
                 }
-                let buffer_id = *buffer_ids.entry(clip.asset_id).or_insert_with(|| {
-                    assets.push(clip.asset_id);
+                let buffer_id = *buffer_ids.entry(asset_id).or_insert_with(|| {
+                    assets.push(asset_id);
                     assets.len() as u32 - 1
                 });
                 let gain = clip_gain(clip.gain_db) as f32;

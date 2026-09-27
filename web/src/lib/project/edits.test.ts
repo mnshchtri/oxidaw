@@ -26,6 +26,7 @@ import {
   MIN_CLIP_FRAMES,
   moveClips,
   nextTakeName,
+  noteEdit,
   recordTakes,
   removeClips,
   renameClip,
@@ -50,6 +51,7 @@ import {
   validateProject,
   type Asset,
   type Clip,
+  type Note,
 } from './model';
 import { TempoMap } from './tempo';
 import { visibleSpans } from '../audio/visible-spans';
@@ -742,5 +744,92 @@ describe('clip edits', () => {
         expect(project.tracks[0].clips.map((c) => c.id)).toEqual([ID(0), ID(2)]);
       });
     });
+  });
+});
+
+describe('note edits (ADR-0019 §4)', () => {
+  const note = (id: string, pitch: number): Note => ({
+    id,
+    pitch,
+    startBeat: 0,
+    lengthBeats: 1,
+    velocity: 0.8,
+  });
+
+  /** A project with one instrument track holding one note clip. */
+  function withNotes(...notes: Note[]) {
+    const project = createProject(DEFAULT_PROJECT_OPTIONS);
+    addTrack(createTrack(project, 'instrument')).apply(project);
+    project.tracks[0].clips.push({
+      id: 'd0000000-0000-4000-8000-000000000001',
+      startBeat: 0,
+      offsetFrames: 0,
+      lengthFrames: 24000,
+      muted: false,
+      lane: 0,
+      ...CLIP_LEVEL_DEFAULTS,
+      notes,
+    });
+    expect(validateProject(project)).toBeNull();
+    return project;
+  }
+
+  const N = (n: number) => `e0000000-0000-4000-8000-00000000000${n}`;
+
+  it('adds a note and undoes it', () => {
+    const project = withNotes(note(N(1), 60));
+    const edit = noteEdit(project, project.tracks[0].clips[0].id, 'Add note', (notes) => {
+      notes.push(note(N(2), 64));
+    });
+    expect(edit).not.toBeNull();
+    edit!.apply(project);
+    expect(project.tracks[0].clips[0].notes?.map((n) => n.pitch)).toEqual([60, 64]);
+    edit!.revert(project);
+    expect(project.tracks[0].clips[0].notes?.map((n) => n.pitch)).toEqual([60]);
+    expect(validateProject(project)).toBeNull();
+  });
+
+  it('moves and resizes a note, leaving the document valid', () => {
+    const project = withNotes(note(N(1), 60), note(N(2), 64));
+    const edit = noteEdit(project, project.tracks[0].clips[0].id, 'Move note', (notes) => {
+      notes[1].startBeat = 2;
+      notes[1].lengthBeats = 0.5;
+      notes[1].velocity = 0.4;
+    });
+    edit!.apply(project);
+    expect(project.tracks[0].clips[0].notes?.[1]).toMatchObject({
+      startBeat: 2,
+      lengthBeats: 0.5,
+      velocity: 0.4,
+    });
+    edit!.revert(project);
+    expect(project.tracks[0].clips[0].notes?.[1]).toMatchObject({ startBeat: 0, velocity: 0.8 });
+  });
+
+  it('deletes a note but never the last one, which would empty the clip', () => {
+    const project = withNotes(note(N(1), 60), note(N(2), 64));
+    const clipId = project.tracks[0].clips[0].id;
+    const edit = noteEdit(project, clipId, 'Delete note', (notes) => {
+      notes.splice(0, notes.length);
+    });
+    expect(edit).toBeNull();
+    expect(project.tracks[0].clips[0].notes).toHaveLength(2);
+  });
+
+  it('is null when nothing changed, or the clip is not there', () => {
+    const project = withNotes(note(N(1), 60));
+    const clipId = project.tracks[0].clips[0].id;
+    expect(noteEdit(project, clipId, 'Move note', (notes) => notes.reverse())).toBeNull();
+    expect(
+      noteEdit(project, 'no-such-clip', 'Add note', (notes) => notes.push(note(N(9), 60))),
+    ).toBe(null);
+  });
+
+  it('survives the clip being deleted before the undo', () => {
+    const project = withNotes(note(N(1), 60));
+    const clipId = project.tracks[0].clips[0].id;
+    const edit = noteEdit(project, clipId, 'Add note', (notes) => notes.push(note(N(2), 62)));
+    project.tracks[0].clips = [];
+    expect(() => edit!.revert(project)).not.toThrow();
   });
 });
