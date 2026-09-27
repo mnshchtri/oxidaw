@@ -49,21 +49,35 @@ impl<const N: usize> Default for Branches<N> {
 impl<const N: usize> Branches<N> {
     /// Runs `a` through branch 0 and `b` through branch 1.
     #[inline]
-    fn process(&mut self, coefs: &[f32; N], mut a: f32, mut b: f32) -> (f32, f32) {
-        let sections = coefs.iter().zip(self.x.iter_mut().zip(&mut self.y));
-        for (i, (&c, (x, y))) in sections.enumerate() {
-            // `y = c·(x − y₋₁) + x₋₁`: the allpass `(c + z⁻¹) / (1 + c·z⁻¹)`.
-            let input = if i % 2 == 0 { a } else { b };
-            let output = (input - *y) * c + *x;
-            *x = input;
-            *y = output;
-            if i % 2 == 0 {
-                a = output;
-            } else {
-                b = output;
-            }
+    pub fn process(&mut self, coefs: &[f32; N], mut a: f32, mut b: f32) -> (f32, f32) {
+        // Since N is always even (4 or 8) and both branches are completely
+        // independent, we process them as interleaved pairs. This eliminates
+        // the modulo branching (`i % 2`), simplifies CPU branch prediction,
+        // and enhances Instruction-Level Parallelism (ILP).
+        let mut i = 0;
+        while i < N {
+            // Branch 0 (Even)
+            let c_even = coefs[i];
+            let x_even = &mut self.x[i];
+            let y_even = &mut self.y[i];
+            let out_even = (a - *y_even) * c_even + *x_even;
+            *x_even = a;
+            *y_even = out_even;
+            a = out_even;
+
+            // Branch 1 (Odd)
+            let c_odd = coefs[i + 1];
+            let x_odd = &mut self.x[i + 1];
+            let y_odd = &mut self.y[i + 1];
+            let out_odd = (b - *y_odd) * c_odd + *x_odd;
+            *x_odd = b;
+            *y_odd = out_odd;
+            b = out_odd;
+
+            i += 2;
         }
         (a, b)
+    }
     }
 }
 
