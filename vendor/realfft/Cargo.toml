@@ -1,0 +1,31 @@
+[package]
+name = "realfft"
+version = "3.5.0"
+authors = ["HEnquist <henrik.enquist@gmail.com>"]
+edition = "2018"
+description = "Real-to-complex forward FFT and complex-to-real inverse FFT for Rust"
+license = "MIT"
+repository = "https://github.com/HEnquist/realfft"
+keywords = ["fft", "dft", "discrete", "fourier", "transform"]
+categories = ["algorithms", "compression", "multimedia::encoding", "science"]
+readme = "README.md"
+
+# Oxidaw: realfft 3.5.0 from crates.io, patched in through the workspace's
+# `[patch.crates-io]` with one change: `default` no longer turns on
+# RustFFT's AVX/SSE/NEON code. Those pick a different FFT at run time on
+# x86_64 than the scalar one wasm gets, so a resampled asset differed by an
+# ulp between the browser and the native renderer, and the parity hash with
+# it (ADR-0018 §7). Scalar f32 arithmetic is the same on every target. The
+# benches and their dev-dependencies are dropped. MIT, like the original.
+
+[features]
+# Map RealFFT's features one-to-one with RustFFT's. For more information, refer
+# to the Feature Flags section at https://docs.rs/rustfft/latest/rustfft/
+default = []
+avx = ["rustfft/avx"]
+sse = ["rustfft/sse"]
+neon = ["rustfft/neon"]
+wasm_simd = ["rustfft/wasm_simd"]
+
+[dependencies]
+rustfft = { version = "6.4.0", default-features = false }

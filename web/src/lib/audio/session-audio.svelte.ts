@@ -33,6 +33,7 @@ import { createEngineMemory } from './engine-loader';
 import { engineStore } from './engine-store.svelte';
 import { metronome } from './metronome.svelte';
 import { opfsAvailable } from './opfs';
+import type { RenderAsset } from './render-protocol';
 import { SampleBank } from './sample-bank';
 import { freeLane, type TakeClip } from './take-window';
 import { TempoMap } from '../project/tempo';
@@ -248,6 +249,43 @@ class SessionAudio {
     const live = edits.filter((t) => project.tracks.some((track) => track.id === t.trackId));
     if (live.length > 0) sessionStore.apply(recordTakes(live));
     if (failed.length > 0) this.importError = `Could not keep ${failed.join('; ')}`;
+  }
+
+  /**
+   * Copies of the decoded audio of every asset `project`'s audio tracks
+   * play, for the render Worker (ADR-0018 §5); the session keeps its own.
+   * Throws while one is still loading or failed to, since the export would
+   * be missing it.
+   */
+  renderAssets(project: Project): RenderAsset[] {
+    if (!this.bank?.canPlay || !this.memory) {
+      throw new Error('Exporting needs shared memory, which this page lacks.');
+    }
+    const used = new Set(
+      project.tracks
+        .filter((t) => t.kind === 'audio')
+        .flatMap((t) => t.clips.map((c) => c.assetId)),
+    );
+    return [...used].map((id) => {
+      const bufferId = this.bufferIds.get(id);
+      if (bufferId === undefined) {
+        const state = this.assets[id];
+        const name = project.assets.find((a) => a.id === id)?.name ?? id;
+        throw new Error(
+          state?.status === 'error'
+            ? `${name} could not be loaded: ${state.message}`
+            : `${name} is still loading.`,
+        );
+      }
+      const entry = this.bank!.entry(bufferId);
+      // `slice` copies into a new, unshared buffer, which can be transferred.
+      const pcm = new Float32Array(
+        this.memory!.buffer,
+        entry.byteOffset,
+        entry.frames * entry.channels,
+      ).slice();
+      return { id, channels: entry.channels, pcm };
+    });
   }
 
   /** The engine slot playing `trackId`, for its meter. */

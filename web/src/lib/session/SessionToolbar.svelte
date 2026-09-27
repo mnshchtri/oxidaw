@@ -1,6 +1,7 @@
 <script lang="ts">
   // Session toolbar: back to the hub, project name, undo/redo, transport,
-  // snap, timecode, tempo and meter, save state, and the panel toggles. The tempo
+  // snap, timecode, tempo and meter, save state, Export (ADR-0018 §5) and
+  // the panel toggles. The tempo
   // and meter fields edit the entry in effect at the playhead, or the
   // selected marker (ADR-0010 §6).
   //
@@ -24,6 +25,7 @@
     toggleLoop,
     togglePunch,
   } from './actions';
+  import ExportMenu from './ExportMenu.svelte';
   import { snap } from './snap.svelte';
   import { formatBarsBeats, formatClock } from './timecode';
   import { sync } from '../sync/sync.svelte';
@@ -303,6 +305,7 @@
         data-sync-state={syncState}>{SYNC_LABELS[syncState]}</span
       >
     {/if}
+    <ExportMenu {project} />
     <button
       type="button"
       class="panel-toggle"

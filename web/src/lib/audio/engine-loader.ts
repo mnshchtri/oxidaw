@@ -71,6 +71,17 @@ export function createEngineMemory(): WebAssembly.Memory | null {
   });
 }
 
+let engineModule: Promise<WebAssembly.Module> | null = null;
+
+/** The real engine, compiled once per page: the render Worker instantiates it in its own memory. */
+export function compileEngine(): Promise<WebAssembly.Module> {
+  engineModule ??= fetch(sharedWasmUrl)
+    .then((response) => response.arrayBuffer())
+    .then((bytes) => WebAssembly.compile(bytes));
+  engineModule.catch(() => (engineModule = null)); // let a later export retry
+  return engineModule;
+}
+
 export class EngineLoadTimeoutError extends Error {
   constructor(mode: TransportKind) {
     super(`Timed out waiting for the AudioWorkletProcessor to report readiness (mode: ${mode}).`);

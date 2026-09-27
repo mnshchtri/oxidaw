@@ -143,6 +143,25 @@ export class SharedEngineView {
   }
 
   /**
+   * One past the last frame any clip in arrangement table `table & 1`
+   * plays; 0 when it has none. The offline render (ADR-0018 §1) reads it
+   * back to know where the song ends.
+   */
+  arrangementEnd(table: number): number {
+    const base = arrangementTableOffset(table);
+    let end = 0;
+    for (let i = 0; i < this.u32[base / 4]; i++) {
+      const word = (base + ARRANGEMENT_HEADER_SIZE + i * CLIP_ENTRY_SIZE) / 4;
+      end = Math.max(
+        end,
+        this.u32[word + CLIP_FIELD_OFFSET.START_FRAME / 4] +
+          this.u32[word + CLIP_FIELD_OFFSET.LENGTH_FRAMES / 4],
+      );
+    }
+    return end;
+  }
+
+  /**
    * Sets the loop region of arrangement table `table & 1`, in frames
    * (ADR-0015 §2); `null` turns looping off. Written with the table it
    * belongs to, before the swap.

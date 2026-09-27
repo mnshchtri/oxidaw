@@ -178,6 +178,16 @@ oxidaw-render <project.json> --assets <dir> -o <out.wav|out.flac>
 - Exports have no loudness normalisation, no dither and no time range yet. These are follow-ups.
 - The golden hash changes whenever the DSP deliberately changes. `UPDATE_PARITY=1` makes that one command, and review has to check that it was deliberate.
 
+## Amendments during 6b (2026-09-27)
+
+- **The browser render publishes the project with `loopEnabled: false`.** `ArrangementSync` writes the session's loop region, which §1 leaves out; with it, the render wrapped at the loop's end. The parity fixture has an enabled loop, which is how this was found.
+- **Decoding is deterministic across targets.** rubato's FFT resampler reaches RustFFT through `realfft`, whose default features turn on RustFFT's AVX, SSE and NEON code. On x86_64 that picks a different FFT at run time than the scalar one in wasm, so an asset resampled from 44.1 kHz differed by about 2e-7 between the browser and the native renderer. `vendor/realfft` is realfft 3.5.0 with `default = []` and its benches dropped, applied through the workspace's `[patch.crates-io]` and left out of the workspace. The Dockerfile copies `vendor/`. The cost is a slower native resampler. A realfft update means vendoring it again. The fixture's hash changed with this.
+- **The page compiles the engine and makes the memory.** The Worker receives the `WebAssembly.Module` (`compileEngine`, cached like the session's) and a shared memory from `createEngineMemory`, so it uses the same file and memory limits as the session and fetches nothing.
+- **The length comes back from the published table.** `SharedEngineView.arrangementEnd(1)` reads the clip records `ArrangementSync` wrote and returns the last end, so the span rules aren't mirrored once more for the render.
+- **`export-encode.ts` mirrors the Rust WAV writer,** rounding half away from zero like `f64::round`. Its tests are `encode.rs`'s cases.
+- **Every used asset must be decoded.** An export while one is still loading, or failed, stops with an error that names it.
+- **The dialog says "Export in this browser"** so 6c can add the server option beside it. Without shared memory the button is disabled with a note.
+
 ## Links
 - [ADR-0001](0001-audio-runtime-wasm-audioworklet.md), [ADR-0005](0005-audio-decoding.md), [ADR-0006](0006-backend-stack.md), [ADR-0011](0011-effects.md), [ADR-0016](0016-fades-crossfades-clip-gain.md), [ADR-0017](0017-accounts-and-sync.md)
 - `docs/ARCHITECTURE.md` §9
