@@ -4,7 +4,7 @@
   // session keeps playing meanwhile. A popover under the toolbar button,
   // like the preset menu.
   //
-  // A project in the account can also be rendered by the server (§6), which
+  // A project in the account can also be rendered by the server (ADR-0018 §6), which
   // offers FLAC and doesn't need this page's audio at all: the job is
   // queued, the dialog polls it, and the file comes back through a presigned
   // URL. The two are the same render — the parity test pins it.

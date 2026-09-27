@@ -6,6 +6,7 @@
 use std::process::ExitCode;
 
 use oxidaw_server::config::Config;
+use tokio::sync::watch;
 use oxidaw_server::{app, auth, exports, serve, AppState, MIGRATOR};
 use sqlx::postgres::PgPoolOptions;
 use tokio::io::AsyncBufReadExt;
@@ -75,6 +76,7 @@ async fn run(config: Config) -> Result<(), BoxError> {
         Some(storage) => storage.ensure_bucket().await?,
         None => tracing::info!("no S3_ENDPOINT: accounts keep project documents, not audio"),
     }
+    let (shutdown_tx, shutdown_rx) = watch::channel(());
     if state.exports {
         // Only now, so a job is never claimed before its project's audio
         // can be read.
@@ -82,6 +84,7 @@ async fn run(config: Config) -> Result<(), BoxError> {
             state.clone(),
             config.export_workers,
             config.export_retention_days,
+            shutdown_rx,
         );
         tracing::info!(
             workers = config.export_workers,
@@ -96,7 +99,7 @@ async fn run(config: Config) -> Result<(), BoxError> {
         .await
         .map_err(|e| format!("can't listen on {}: {e}", config.listen))?;
     tracing::info!(address = %config.listen, web_dir = ?config.web_dir, "oxidaw-server listening");
-    serve(listener, router).await?;
+    serve(listener, router, shutdown_tx).await?;
     Ok(())
 }
 

@@ -1,5 +1,5 @@
 //! Server-side exports (ADR-0018 §6).
-//!
+//! 
 //! Rendering happens in `oxidaw-render`, the same code the browser runs as
 //! wasm, so a file rendered here and one exported from the dialog are the
 //! same render (the parity test pins that). The difference is where the
@@ -21,6 +21,7 @@ use std::time::Duration;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
 use time::OffsetDateTime;
 use utoipa::ToSchema;
 use uuid::Uuid;
@@ -35,6 +36,8 @@ use crate::AppState;
 pub const MAX_UNFINISHED_JOBS: i64 = 3;
 /// How often a worker looks for a job to claim.
 const POLL: Duration = Duration::from_millis(500);
+/// How often a worker checks for a shutdown signal.
+const SHUTDOWN_CHECK: Duration = Duration::from_millis(100);
 /// A `running` job whose heartbeat is older than this has lost its worker
 /// and is claimed again. Longer than [`HEARTBEAT`], so only a worker that
 /// is really gone loses its job.
@@ -43,6 +46,8 @@ const STALE_HEARTBEAT: Duration = Duration::from_secs(10 * 60);
 const HEARTBEAT: Duration = Duration::from_secs(30);
 /// Claims before a job is given up on.
 pub const MAX_ATTEMPTS: i32 = 3;
+/// How long a worker waits for the database to come back up.
+const DB_RETRY: Duration = Duration::from_secs(5);
 /// How often stale jobs are reclaimed.
 const RECLAIM: Duration = Duration::from_secs(60);
 /// How often finished jobs are swept.
@@ -525,11 +530,13 @@ pub fn spawn(
     state: AppState,
     workers: usize,
     retention_days: i64,
+    shutdown: watch::Receiver<()>,
 ) -> Vec<tokio::task::JoinHandle<()>> {
     let mut handles = Vec::new();
     for _ in 0..workers {
         let state = state.clone();
-        handles.push(tokio::spawn(async move { poll(state).await }));
+        let shutdown = shutdown.clone();
+        handles.push(tokio::spawn(async move { poll(state, shutdown).await }));
     }
     let state = state.clone();
     handles.push(tokio::spawn(async move {
@@ -539,19 +546,31 @@ pub fn spawn(
 }
 
 /// Claims and renders jobs until the server stops.
-async fn poll(state: AppState) {
+async fn poll(state: AppState, mut shutdown: watch::Receiver<()>) {
     let mut ticker = tokio::time::interval(POLL);
     // A long render must not leave a burst of ticks to run at once.
     ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
-        ticker.tick().await;
-        match claim(&state).await {
-            Ok(Some(job)) => {
-                tracing::info!(job = %job.id, attempt = job.attempts, "rendering export job");
-                run(&state, job).await;
+        tokio::select! {
+            _ = ticker.tick() => {}
+            _ = shutdown.changed() => {
+                tracing::info!("export worker shutting down");
+                return;
             }
-            Ok(None) => {}
-            Err(error) => tracing::error!(%error, "couldn't claim an export job"),
+        }
+        let job = loop {
+            match claim(&state).await {
+                Ok(Some(job)) => break job,
+                Ok(None) => break,
+                Err(error) => {
+                    tracing::error!(%error, "couldn't claim an export job; retrying");
+                    tokio::time::sleep(DB_RETRY).await;
+                }
+            }
+        };
+        if let Some(job) = job {
+            tracing::info!(job = %job.id, attempt = job.attempts, "rendering export job");
+            run(&state, job).await;
         }
     }
 }
