@@ -35,8 +35,8 @@
 # plain `--release` flag, since Cargo doesn't allow a workspace member to
 # override `[profile.release]` for itself alone:
 #
-#   rustup toolchain install nightly --component rust-src
-#   cargo +nightly build --target wasm32-unknown-unknown \
+#   rustup toolchain install "$(cat wasm-nightly.txt)" --component rust-src
+#   cargo +"$(cat wasm-nightly.txt)" build --target wasm32-unknown-unknown \
 #       --profile wasm-release -p oxidaw-wasm -Z build-std=core,panic_abort
 #
 # Note: `-Z build-std=core,panic_abort` already forces `-C panic=abort` for

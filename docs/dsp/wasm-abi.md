@@ -24,10 +24,19 @@ wherever `web/` ends up needing it).
 ## Building the module
 
 ```sh
-rustup toolchain install nightly --component rust-src
-cargo +nightly build --target wasm32-unknown-unknown \
+rustup toolchain install "$(cat wasm-nightly.txt)" --component rust-src
+cargo +"$(cat wasm-nightly.txt)" build --target wasm32-unknown-unknown \
     --profile wasm-release -p oxidaw-wasm -Z build-std=core,panic_abort
 ```
+
+`npm run build:wasm-engine` (in `web/`) runs this and copies the result
+into place.
+
+The nightly is pinned in `wasm-nightly.txt` at the repo root. CI rebuilds
+the engine and diffs it against the committed `.wasm`, and two nightlies can
+emit different bytes, so CI and local builds must use the same one. Moving
+the pin is a one-line change: edit the file, reinstall, rebuild the wasm and
+commit both.
 
 Nightly + `-Z build-std=core,panic_abort` is required, not optional: the
 prebuilt `core`/`std` rustc ships for `wasm32-unknown-unknown` is not
