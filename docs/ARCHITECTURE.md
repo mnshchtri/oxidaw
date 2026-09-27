@@ -236,34 +236,44 @@ sequenceDiagram
 
 ## 9. Sequence: Export (offline render)
 
+The browser renders the session itself and downloads the file, which is the default and always available ([ADR-0018](adr/0018-offline-export-and-parity.md) §5). A project that is in an account can also be rendered by the server (§6), which offers FLAC and doesn't need the page's audio at all. The same render happens either way; the parity test pins it.
+
 ```mermaid
 sequenceDiagram
     actor User
-    participant UI as Svelte UI
+    participant UI as Svelte UI (Export dialog)
     participant API as oxidaw-server (Axum)
     participant DB as PostgreSQL (render_jobs)
     participant Worker as Export worker (Tokio task)
-    participant Render as oxidaw-render (native)
     participant S3 as Object storage
 
-    User->>UI: click Export
-    UI->>API: POST /projects/{id}/export {format, range}
-    API->>DB: insert render_jobs row (status=pending)
-    API-->>UI: 202 {job_id}
-    Worker->>DB: poll & claim pending job (status=running)
-    Worker->>Render: run offline render over the SAME\noxidaw-engine/oxidaw-dsp code as the browser
-    Render->>Render: decode source clips via symphonia\n(same decoder as browser import, ADR-0005)
-    Render-->>Worker: rendered WAV/FLAC bytes
-    Worker->>S3: upload rendered file
-    Worker->>DB: update job (status=complete, file_key)
-    loop UI polls or subscribes
-        UI->>API: GET /export-jobs/{job_id}
-        API->>DB: read status
-        API-->>UI: status / progress
+    User->>UI: pick "The server", a format and a tail
+    UI->>API: POST /api/v1/projects/{id}/exports {format, tailSeconds}
+    API->>DB: read the project's current revision
+    API->>DB: insert render_jobs row (pending, revision, attempts=0)
+    API-->>UI: 202 job
+    loop while the dialog is open, backing off between looks
+        UI->>API: GET /api/v1/projects/{id}/exports
+        API-->>UI: each job's status, error and output_bytes
     end
-    UI->>API: GET /export-jobs/{job_id}/download
-    API-->>UI: presigned S3 URL
+    Worker->>DB: claim a pending job
+(FOR UPDATE SKIP LOCKED, attempts+1)
+    Worker->>DB: read the document at the job's pinned revision
+    Worker->>S3: read the project's audio
+    Worker->>Worker: oxidaw_render::render + encode, off the runtime
+    Worker->>S3: upload exports/<account>/<job>.<ext>
+    Worker->>DB: finish it (done, output_key, output_bytes)
+    Note over Worker,DB: a job whose heartbeat stops for 10 minutes is
+reclaimed and claimed again, up to 3 attempts, and only
+the current attempt may write the result
+    UI->>API: GET /api/v1/exports/{id}/download
+    API-->>UI: {url, expiresIn, filename}
+    UI->>S3: download the file straight from storage
+    Note over API,DB: DELETE /api/v1/exports/{id} takes the file and the row;
+the sweep takes finished jobs past OXIDAW_EXPORT_RETENTION_DAYS
 ```
+
+The dialog only offers the server when the account is signed in, `/meta` says the server has object storage, and the project is in the account — a project this browser has never synced has nothing on the server to render.
 
 ## 10. Shared-memory layout (ADR-0001 / ADR-0002)
 

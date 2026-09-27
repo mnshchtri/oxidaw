@@ -18,6 +18,7 @@ use uuid::Uuid;
 use crate::assets;
 use crate::auth::AuthUser;
 use crate::error::{ApiError, Json, Problem};
+use crate::exports;
 use crate::AppState;
 
 /// Project documents can be larger than other bodies (ADR-0017 §6).
@@ -333,7 +334,10 @@ pub async fn delete(
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     owned(&state, user, id).await?;
-    let objects = assets::keys(&state, id).await?;
+    let mut objects = assets::keys(&state, id).await?;
+    // Read the export keys before the rows cascade away, or the files are
+    // left in the bucket with nothing pointing at them.
+    objects.extend(exports::keys(&state, id).await?);
     let deleted = sqlx::query("DELETE FROM projects WHERE id = $1 AND owner_id = $2")
         .bind(id)
         .bind(user.id)
