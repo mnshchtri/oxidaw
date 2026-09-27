@@ -8,6 +8,8 @@ members = [
     "crates/oxidaw-render",
     "crates/oxidaw-server",
 ]
+# Patched third-party crates (see [patch.crates-io] below); not ours to lint.
+exclude = ["vendor"]
 
 [workspace.package]
 version = "0.1.0"
@@ -64,3 +66,8 @@ codegen-units = 1
 # Smaller binary too: no unwind tables.
 inherits = "release"
 panic = "abort"
+
+# realfft without RustFFT's SIMD code paths, so resampling gives the same
+# bits natively as in wasm (vendor/realfft/Cargo.toml, ADR-0018 §7).
+[patch.crates-io]
+realfft = { path = "vendor/realfft" }
