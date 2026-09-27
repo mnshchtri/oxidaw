@@ -4,13 +4,14 @@ mod common;
 
 use axum::http::{Method, StatusCode};
 use common::{Reply, TestApp};
+use oxidaw_project::SCHEMA_VERSION;
 use serde_json::Value;
 use sqlx::PgPool;
 
 const PASSWORD: &str = "correct horse battery";
-const FIXTURE: &str = include_str!("../../oxidaw-project/tests/fixtures/project-v8.json");
+const FIXTURE: &str = include_str!("../../oxidaw-project/tests/fixtures/project-v9.json");
 
-/// The v8 golden fixture under a fresh id.
+/// The v9 golden fixture under a fresh id.
 fn document(id: &str, name: &str) -> Value {
     let mut doc: Value = serde_json::from_str(FIXTURE).unwrap();
     doc["id"] = id.into();
@@ -80,7 +81,7 @@ async fn create_list_get_update_delete(db: PgPool) {
     assert_eq!(got.status, StatusCode::OK);
     assert_eq!(etag(&got), "\"2\"");
     assert_eq!(got.body["name"], "Renamed");
-    assert_eq!(got.body["schemaVersion"], 8);
+    assert_eq!(got.body["schemaVersion"], SCHEMA_VERSION);
 
     let deleted = call(&app, Method::DELETE, &uri, &me, &[], None).await;
     assert_eq!(deleted.status, StatusCode::NO_CONTENT);
@@ -215,7 +216,7 @@ async fn validates_documents(db: PgPool) {
         &me,
         A,
         None,
-        serde_json::json!({ "schemaVersion": 8 }),
+        serde_json::json!({ "schemaVersion": SCHEMA_VERSION }),
     )
     .await;
     assert_eq!(malformed.status, StatusCode::BAD_REQUEST);

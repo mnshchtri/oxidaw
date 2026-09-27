@@ -983,7 +983,7 @@ mod tests {
     /// integration tests do, so a clip really plays the WAV below.
     fn fixture() -> oxidaw_project::Project {
         const ASSET: &str = "4fb0d152-6d7e-4f90-8ba2-b3c4d5e6f708";
-        const DOCUMENT: &str = include_str!("../../oxidaw-project/tests/fixtures/project-v8.json");
+        const DOCUMENT: &str = include_str!("../../oxidaw-project/tests/fixtures/project-v9.json");
         oxidaw_project::load(&DOCUMENT.replace(ASSET, &Uuid::from_u128(7).to_string())).unwrap()
     }
 

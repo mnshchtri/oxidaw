@@ -48,7 +48,11 @@ impl Fdn {
     /// recirculation path decays at the same rate per second whatever its
     /// length.
     pub fn set_decay(&mut self, sample_rate: f32, t60_seconds: f32) {
-        if t60_seconds <= 0.0 || !t60_seconds.is_finite() || sample_rate <= 0.0 || !sample_rate.is_finite() {
+        if t60_seconds <= 0.0
+            || !t60_seconds.is_finite()
+            || sample_rate <= 0.0
+            || !sample_rate.is_finite()
+        {
             for gain in &mut self.gains {
                 *gain = 0.0;
             }
@@ -60,10 +64,11 @@ impl Fdn {
         }
     }
 
-        /// Sets the damping lowpass's cutoff: above it, each pass loses more,
+    /// Sets the damping lowpass's cutoff: above it, each pass loses more,
     /// so the high end dies away first. `f32::INFINITY` turns it off.
     pub fn set_damping(&mut self, sample_rate: f32, cutoff_hz: f32) {
-        if sample_rate <= 0.0 || !sample_rate.is_finite() || cutoff_hz <= 0.0 || cutoff_hz.is_nan() {
+        if sample_rate <= 0.0 || !sample_rate.is_finite() || cutoff_hz <= 0.0 || cutoff_hz.is_nan()
+        {
             self.damping = 0.0;
             return;
         }

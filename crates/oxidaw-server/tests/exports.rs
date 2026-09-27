@@ -12,7 +12,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 const PASSWORD: &str = "correct horse battery";
-const FIXTURE: &str = include_str!("../../oxidaw-project/tests/fixtures/project-v8.json");
+const FIXTURE: &str = include_str!("../../oxidaw-project/tests/fixtures/project-v9.json");
 const FIXTURE_ASSET: &str = "4fb0d152-6d7e-4f90-8ba2-b3c4d5e6f708";
 const QUOTA: i64 = 1 << 20;
 
