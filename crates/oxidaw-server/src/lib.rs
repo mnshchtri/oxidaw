@@ -49,18 +49,24 @@ pub struct AppState {
     /// Where audio is kept; `None` when the server has no object storage.
     pub storage: Option<Arc<storage::Storage>>,
     pub quota_bytes: i64,
+    /// Whether this server renders exports (ADR-0018 §6). It needs object
+    /// storage, both for the project's audio and for the finished file, and
+    /// at least one worker to run the job.
+    pub exports: bool,
 }
 
 impl AppState {
     pub fn new(db: PgPool, config: &Config) -> Self {
+        let storage = config
+            .storage
+            .clone()
+            .map(|c| Arc::new(storage::Storage::new(c)));
         Self {
             db,
             keys: Arc::new(auth::jwt::Keys::new(&config.jwt_secret)),
             cookie_secure: config.cookie_secure,
-            storage: config
-                .storage
-                .clone()
-                .map(|c| Arc::new(storage::Storage::new(c))),
+            exports: storage.is_some() && config.export_workers > 0,
+            storage,
             quota_bytes: config.quota_bytes,
         }
     }
@@ -85,6 +91,9 @@ pub struct Meta {
     /// Whether accounts keep imported audio too; without object storage
     /// they keep project documents only.
     pub audio: bool,
+    /// Whether a project in the account can be rendered by the server as
+    /// well as in the browser (ADR-0018 §6).
+    pub exports: bool,
 }
 
 /// What this server offers.
@@ -94,6 +103,7 @@ pub async fn meta(State(state): State<AppState>) -> Json<Meta> {
         version: env!("CARGO_PKG_VERSION"),
         accounts: true,
         audio: state.storage.is_some(),
+        exports: state.exports,
     })
 }
 
@@ -144,6 +154,12 @@ pub fn app(state: AppState, config: &Config) -> Router {
             "/projects/{id}/assets/{asset}/complete",
             post(assets::complete),
         )
+        .route(
+            "/projects/{id}/exports",
+            post(exports::create).get(exports::list),
+        )
+        .route("/exports/{id}", get(exports::get).delete(exports::delete))
+        .route("/exports/{id}/download", get(exports::download))
         .route("/presets", get(presets::list))
         .route(
             "/presets/{id}",

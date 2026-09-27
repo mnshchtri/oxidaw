@@ -50,6 +50,9 @@ pub fn config_with_storage(quota_bytes: i64) -> Config {
 pub struct TestApp {
     router: Router,
     pub db: PgPool,
+    /// The state the router was built from, for the background work
+    /// (the export workers) that a test drives by hand.
+    pub state: AppState,
 }
 
 pub struct Reply {
@@ -87,7 +90,8 @@ impl TestApp {
                 burst: 1000,
             };
         }
-        let router = app(AppState::new(db.clone(), &config), &config)
+        let state = AppState::new(db.clone(), &config);
+        let router = app(state.clone(), &config)
             // What `into_make_service_with_connect_info` adds in `main`.
             // axum's `MockConnectInfo` only feeds its own extractor; the rate
             // limiter reads the extension directly.
@@ -95,7 +99,7 @@ impl TestApp {
                 [203, 0, 113, 7],
                 5555,
             )))));
-        Self { router, db }
+        Self { router, db, state }
     }
 
     pub async fn request(

@@ -13,7 +13,7 @@ Status legend: ✅ done · 🔄 in progress · ⬜ not started
 | E — Clip editing, pulled ahead of R2 ([ADR-0013](adr/0013-clip-editing.md)) | ✅ E1 (basic editing) and E2 (fades, crossfades, clip gain, clipboard, marquee) done |
 | M4 — Timeline editing, undo/redo, recording | ✅ (all of it delivered in R and E) |
 | M5 — Backend: auth, project save/load, uploads, presets | ✅ ([ADR-0017](adr/0017-accounts-and-sync.md)); 5a–5d done |
-| M6 — Offline export + WASM/native parity test | 🟡 ([ADR-0018](adr/0018-offline-export-and-parity.md)); 6a–6b done |
+| M6 — Offline export + WASM/native parity test | ✅ ([ADR-0018](adr/0018-offline-export-and-parity.md)); 6a–6c done |
 | M7 — MIDI, synth, drum machine, piano roll, automation | ⬜ |
 | M8 (stretch) — Real-time collaboration via CRDT | ⬜ |
 
@@ -233,7 +233,7 @@ Designed in [ADR-0018](adr/0018-offline-export-and-parity.md):
 
 - [x] **6a — native render:** `CMD_SETTLE`; the tempo, span and effect-layout ports with shared vectors; `oxidaw_render::render`, WAV and FLAC writers and the CLI; the parity fixture and its native hash.
 - [x] **6b — browser export:** the render Worker, the Export dialog and the parity e2e.
-- [ ] **6c — server export:** jobs, worker, endpoints, sweep and UI.
+- [x] **6c — server export:** jobs, worker, endpoints, sweep and UI. `render_jobs` with the revision each job pins, the worker loop (`FOR UPDATE SKIP LOCKED`, heartbeat, reclaim after 10 minutes, 3 attempts, and a claim-attempt fence so a worker that lost its job finishes nothing), the retention sweep, the five endpoints with named presigned downloads, `/meta` saying whether the server can render, the Export dialog's server half, and the compose/Helm settings.
 
 The original scope:
 

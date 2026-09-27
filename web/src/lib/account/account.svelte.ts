@@ -33,6 +33,8 @@ export class Account {
   available = $state<boolean | null>(null);
   /** Whether accounts keep imported audio too, not just documents. */
   audio = $state(false);
+  /** Whether the server renders exports itself (ADR-0018 §6). */
+  exports = $state(false);
   user = $state<User | null>(null);
 
   #token: string | null = null;
@@ -66,8 +68,13 @@ export class Account {
       const response = await this.#fetch(`${API_BASE}/meta`);
       // A static host answers with the app's HTML, or a 404.
       if (!response.ok || !response.headers.get('content-type')?.includes('json')) return false;
-      const meta = (await response.json()) as { accounts?: unknown; audio?: unknown };
+      const meta = (await response.json()) as {
+        accounts?: unknown;
+        audio?: unknown;
+        exports?: unknown;
+      };
       this.audio = meta.audio === true;
+      this.exports = meta.exports === true;
       return meta.accounts === true;
     } catch {
       return false;

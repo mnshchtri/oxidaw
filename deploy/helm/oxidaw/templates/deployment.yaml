@@ -31,6 +31,10 @@ spec:
               value: {{ .Values.config.trustProxy | quote }}
             - name: OXIDAW_QUOTA_BYTES
               value: {{ .Values.config.quotaBytes | int64 | quote }}
+            - name: OXIDAW_EXPORT_WORKERS
+              value: {{ .Values.config.exportWorkers | quote }}
+            - name: OXIDAW_EXPORT_RETENTION_DAYS
+              value: {{ .Values.config.exportRetentionDays | quote }}
             {{- with .Values.config.s3 }}
             {{- if .endpoint }}
             - name: S3_ENDPOINT

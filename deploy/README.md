@@ -34,13 +34,17 @@ cargo run -p oxidaw-server            # API on :8080, migrations run at startup
 | `S3_ENDPOINT` | unset | S3 API the server calls; unset means no audio in accounts |
 | `S3_PUBLIC_ENDPOINT` | `S3_ENDPOINT` | S3 API as browsers reach it; presigned URLs are signed for this host |
 | `S3_REGION` | `us-east-1` | Signing region |
-| `S3_BUCKET` | `oxidaw` | Bucket for audio, under `projects/<id>/assets/<id>` |
+| `S3_BUCKET` | `oxidaw` | Bucket for audio, under `projects/<id>/assets/<id>`, and exports, under `exports/<account>/<job>` |
 | `S3_ACCESS_KEY`, `S3_SECRET_KEY` | required with `S3_ENDPOINT` | Credentials |
 | `S3_CREATE_BUCKET` | `false` | Create the bucket at startup if it's missing |
 | `OXIDAW_QUOTA_BYTES` | `10737418240` (10 GiB) | Audio each account may store |
+| `OXIDAW_EXPORT_WORKERS` | `1` (1–32) | Server-side export jobs rendered in parallel |
+| `OXIDAW_EXPORT_RETENTION_DAYS` | `7` (1–365) | How long a finished export and its file are kept |
 | `RUST_LOG` | `info` | Log filter |
 
 Browsers upload and download audio straight from the bucket, so it must allow CORS `PUT` and `GET` from the app's origin (MinIO allows any origin by default).
+
+Server-side exports (ADR-0018 §6) need the same bucket: without `S3_ENDPOINT` the server doesn't offer them, and `/api/v1/meta` says so. An export is not project audio, so it doesn't count towards `OXIDAW_QUOTA_BYTES`, and its file is removed with the job or by the retention sweep. Renders are CPU-bound and run in this process, so size `resources.limits.cpu` for `OXIDAW_EXPORT_WORKERS`.
 
 ## Helm
 

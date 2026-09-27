@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { encodeExport, quantize } from './export-encode';
+import { browserFormat, encodeExport, EXPORT_FORMATS, quantize } from './export-encode';
 
 describe('quantize', () => {
   // The same cases as encode.rs's `quantize_rounds_and_clamps`.
@@ -44,5 +44,18 @@ describe('encodeExport', () => {
     const b24 = encodeExport('wav24', samples, 2, 48_000);
     expect(b24.length).toBe(44 + 6);
     expect([...b24.subarray(44)]).toEqual([0xff, 0xff, 0x7f, 0x00, 0x00, 0x80]);
+  });
+});
+
+describe('browserFormat', () => {
+  it('keeps a format the browser can render', () => {
+    for (const { id } of EXPORT_FORMATS) expect(browserFormat(id)).toBe(id);
+  });
+
+  it('falls back from the formats only the server offers', () => {
+    // The server adds FLAC; picking it there and coming back must not leave
+    // the browser export with something it cannot encode.
+    expect(browserFormat('flac16')).toBe('wav24');
+    expect(browserFormat('flac24')).toBe('wav24');
   });
 });

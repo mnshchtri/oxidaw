@@ -42,8 +42,13 @@ pub struct Config {
     pub storage: Option<StorageConfig>,
     /// `OXIDAW_QUOTA_BYTES`: audio per account, 10 GiB by default.
     pub quota_bytes: i64,
-    /// `OXIDAW_EXPORT_WORKERS`: how many background render jobs run at once.
+    /// `OXIDAW_EXPORT_WORKERS`: render jobs run in parallel, 1 by default.
+    /// Each one holds a whole project's audio in memory while it renders,
+    /// so this is also the memory bound of the export path.
     pub export_workers: usize,
+    /// `OXIDAW_EXPORT_RETENTION_DAYS`: how long a finished job and its file
+    /// are kept, 7 by default (ADR-0018 §6).
+    pub export_retention_days: i64,
 }
 
 /// An S3-compatible bucket, addressed path-style (`<endpoint>/<bucket>/<key>`),
@@ -70,6 +75,8 @@ pub struct StorageConfig {
 
 /// 10 GiB.
 pub const DEFAULT_QUOTA_BYTES: i64 = 10 << 30;
+/// A week, until the export sweep deletes finished jobs (ADR-0018 §6).
+pub const DEFAULT_EXPORT_RETENTION_DAYS: i64 = 7;
 
 impl std::fmt::Debug for StorageConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -113,6 +120,7 @@ impl std::fmt::Debug for Config {
             .field("storage", &self.storage)
             .field("quota_bytes", &self.quota_bytes)
             .field("export_workers", &self.export_workers)
+            .field("export_retention_days", &self.export_retention_days)
             .finish_non_exhaustive()
     }
 }
@@ -209,18 +217,23 @@ impl Config {
                     reason: format!("expected a number of bytes, got {value:?}"),
                 })?,
         };
-
-        let export_workers = match lookup("OXIDAW_EXPORT_WORKERS") {
-            None => 1,
+        let count = |name: &'static str, default: usize, max: usize| match optional(name) {
+            None => Ok(default),
             Some(value) => value
                 .parse::<usize>()
                 .ok()
-                .filter(|n| *n > 0 && *n <= 8)
+                .filter(|n| *n >= 1 && *n <= max)
                 .ok_or(ConfigError::Invalid {
-                    name: "OXIDAW_EXPORT_WORKERS",
-                    reason: format!("expected 1–8, got {value:?}"),
-                })?,
+                    name,
+                    reason: format!("expected 1 to {max}, got {value:?}"),
+                }),
         };
+        let export_workers = count("OXIDAW_EXPORT_WORKERS", 1, 32)?;
+        let export_retention_days = count(
+            "OXIDAW_EXPORT_RETENTION_DAYS",
+            DEFAULT_EXPORT_RETENTION_DAYS as usize,
+            365,
+        )? as i64;
 
         Ok(Self {
             database_url: required("DATABASE_URL")?,
@@ -236,6 +249,7 @@ impl Config {
             storage,
             quota_bytes,
             export_workers,
+            export_retention_days,
         })
     }
 }
@@ -270,7 +284,40 @@ mod tests {
         assert!(c.storage.is_none());
         assert_eq!(c.quota_bytes, 10 * 1024 * 1024 * 1024);
         assert_eq!(c.export_workers, 1);
+        assert_eq!(c.export_retention_days, 7);
         assert!(!format!("{c:?}").contains(SECRET));
+    }
+
+    #[test]
+    fn export_settings() {
+        let c = config(&[
+            ("DATABASE_URL", "postgres://x"),
+            ("OXIDAW_JWT_SECRET", SECRET),
+            ("OXIDAW_EXPORT_WORKERS", "4"),
+            ("OXIDAW_EXPORT_RETENTION_DAYS", "30"),
+        ])
+        .unwrap();
+        assert_eq!(c.export_workers, 4);
+        assert_eq!(c.export_retention_days, 30);
+        // Zero workers would leave every job pending forever.
+        for vars in [
+            vec![("OXIDAW_EXPORT_WORKERS", "0")],
+            vec![("OXIDAW_EXPORT_WORKERS", "many")],
+            vec![("OXIDAW_EXPORT_RETENTION_DAYS", "0")],
+            vec![("OXIDAW_EXPORT_RETENTION_DAYS", "3650")],
+        ] {
+            let mut all: Vec<(&str, &str)> = vec![
+                ("DATABASE_URL", "postgres://x"),
+                ("OXIDAW_JWT_SECRET", SECRET),
+            ];
+            all.extend(vars.clone());
+            let name = vars[0].0;
+            let error = config(&all).err();
+            assert!(
+                matches!(error, Some(ConfigError::Invalid { name: n, .. }) if n == name),
+                "{vars:?} should be rejected"
+            );
+        }
     }
 
     #[test]

@@ -14,6 +14,14 @@ export const EXPORT_FORMATS: readonly { id: ExportFormat; label: string }[] = [
   { id: 'wav32f', label: 'WAV 32-bit float' },
 ];
 
+/**
+ * What a browser export can do with `format`, which the server may offer more
+ * of than the browser can render: FLAC here becomes the default WAV.
+ */
+export function browserFormat(format: string): ExportFormat {
+  return EXPORT_FORMATS.some((f) => f.id === format) ? (format as ExportFormat) : 'wav24';
+}
+
 const WAVE_FORMAT_PCM = 1;
 const WAVE_FORMAT_IEEE_FLOAT = 3;
 
