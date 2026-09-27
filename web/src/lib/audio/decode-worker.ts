@@ -50,6 +50,13 @@ async function read(projectId: string, assetId: string): Promise<Uint8Array> {
   return new Uint8Array(await file.arrayBuffer());
 }
 
+async function download(url: string): Promise<Uint8Array> {
+  // A presigned storage URL: no credentials, and it expires on its own.
+  const response = await fetch(url, { credentials: 'omit' });
+  if (!response.ok) throw new Error(`downloading the audio failed (${response.status})`);
+  return new Uint8Array(await response.arrayBuffer());
+}
+
 async function handle(request: DecodeRequest): Promise<DecodeResponse> {
   const { id } = request;
   switch (request.type) {
@@ -66,7 +73,10 @@ async function handle(request: DecodeRequest): Promise<DecodeResponse> {
       return { id, ok: true, audio };
     }
     case 'load': {
-      const bytes = await read(request.projectId, request.assetId);
+      const bytes = request.url
+        ? await download(request.url)
+        : await read(request.projectId, request.assetId);
+      if (request.url) await store(request.projectId, request.assetId, bytes);
       const audio = await decodeAudio(
         await decoderModule(),
         bytes,
@@ -95,13 +105,13 @@ self.onmessage = (event: MessageEvent<DecodeRequest>) => {
     try {
       response = await handle(request);
     } catch (error) {
-      const message =
-        error instanceof DOMException && error.name === 'NotFoundError'
-          ? 'the stored audio file is missing'
-          : error instanceof Error
-            ? error.message
-            : String(error);
-      response = { id: request.id, ok: false, error: message };
+      const missing = error instanceof DOMException && error.name === 'NotFoundError';
+      const message = missing
+        ? 'the stored audio file is missing'
+        : error instanceof Error
+          ? error.message
+          : String(error);
+      response = { id: request.id, ok: false, error: message, missing };
     }
     // Transfer the arrays instead of copying them: after this the Worker's
     // copies are detached (unusable), which is fine — it's done with them.

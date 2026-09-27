@@ -31,6 +31,8 @@ type LockRequest = (name: string, callback: () => Promise<unknown>) => Promise<u
 export class Account {
   /** Whether the server offers accounts; null until `/meta` answers. */
   available = $state<boolean | null>(null);
+  /** Whether accounts keep imported audio too, not just documents. */
+  audio = $state(false);
   user = $state<User | null>(null);
 
   #token: string | null = null;
@@ -64,7 +66,8 @@ export class Account {
       const response = await this.#fetch(`${API_BASE}/meta`);
       // A static host answers with the app's HTML, or a 404.
       if (!response.ok || !response.headers.get('content-type')?.includes('json')) return false;
-      const meta = (await response.json()) as { accounts?: unknown };
+      const meta = (await response.json()) as { accounts?: unknown; audio?: unknown };
+      this.audio = meta.audio === true;
       return meta.accounts === true;
     } catch {
       return false;

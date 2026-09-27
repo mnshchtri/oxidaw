@@ -1,4 +1,5 @@
 import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
+import { encodeWav } from '../src/lib/audio/wav';
 import { createProject } from './helpers';
 
 // Projects in the account against a real oxidaw-server (ADR-0017 §3).
@@ -79,6 +80,42 @@ test('a project moved to the account opens in another browser', async ({ page, b
   await page.getByTestId('sign-out-button').click();
   await expect(page.getByTestId('sign-in-button')).toBeVisible();
   await expect(page.getByTestId('no-projects')).toBeVisible();
+});
+
+test('imported audio follows the project to another browser', async ({ page, browser }) => {
+  const email = uniqueEmail();
+  await signIn(page.request, email, true);
+  await page.goto('/');
+  await projectInAccount(page, 'With a take');
+
+  await page.getByTestId('empty-add-audio').click();
+  const rate = 48_000;
+  const pcm = Float32Array.from(
+    { length: rate },
+    (_, i) => 0.5 * Math.sin((2 * Math.PI * 440 * i) / rate),
+  );
+  await page.getByTestId('import-audio-input').setInputFiles({
+    name: 'tone.wav',
+    mimeType: 'audio/wav',
+    buffer: Buffer.from(encodeWav(pcm, 1, rate)),
+  });
+  await expect(page.getByTestId('clip')).toHaveAttribute('data-asset-status', 'ready');
+  await expect(page.getByTestId('sync-state')).toHaveAttribute('data-sync-state', 'syncing');
+  await expect(page.getByTestId('sync-state')).toHaveAttribute('data-sync-state', 'synced');
+
+  const other = await browser.newContext();
+  try {
+    const second = await other.newPage();
+    await signIn(second.request, email, false);
+    await second.goto('/');
+    await second.getByTestId('project-item').getByRole('link').click();
+    // Not in this browser's storage: fetched from the account, then decoded.
+    const clip = second.getByTestId('clip');
+    await expect(clip).toHaveCount(1);
+    await expect(clip).toHaveAttribute('data-asset-status', 'ready');
+  } finally {
+    await other.close();
+  }
 });
 
 test('a conflicting edit asks, and keeping this version wins', async ({ page }) => {

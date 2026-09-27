@@ -247,8 +247,9 @@
     <h2>Your projects</h2>
     {#if account.user}
       <p class="note">
-        Projects in your account sync as you work and open in any browser you sign in to. Imported
-        audio stays in this browser for now. The rest are saved in this browser only.
+        Projects in your account sync as you work and open in any browser you sign in to{account.audio
+          ? ', imported audio included'
+          : '; imported audio stays in this browser'}. The rest are saved in this browser only.
       </p>
     {:else}
       <p class="note">Projects are saved in this browser only. Clearing site data removes them.</p>

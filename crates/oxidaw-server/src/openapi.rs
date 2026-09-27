@@ -7,7 +7,7 @@ use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi};
 
 use crate::error::Problem;
-use crate::{auth, projects};
+use crate::{assets, auth, projects};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -29,6 +29,9 @@ use crate::{auth, projects};
         projects::delete,
         projects::versions,
         projects::restore,
+        assets::create,
+        assets::complete,
+        assets::download,
     ),
     components(schemas(Problem)),
     modifiers(&BearerAuth),
@@ -36,6 +39,7 @@ use crate::{auth, projects};
         (name = "meta", description = "What this server offers"),
         (name = "auth", description = "Accounts and sessions"),
         (name = "projects", description = "Projects in the account, with revision checks and history"),
+        (name = "assets", description = "Imported audio, uploaded and downloaded through presigned URLs"),
     ),
 )]
 pub struct ApiDoc;

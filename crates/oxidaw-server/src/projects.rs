@@ -15,6 +15,7 @@ use time::OffsetDateTime;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
+use crate::assets;
 use crate::auth::AuthUser;
 use crate::error::{ApiError, Json, Problem};
 use crate::AppState;
@@ -253,7 +254,7 @@ pub async fn put(
     if expected != current {
         return Err(ApiError::PreconditionFailed { expected, current });
     }
-    snapshot_if_due(&mut tx, id, options.snapshot).await?;
+    let snapshotted = snapshot_if_due(&mut tx, id, options.snapshot).await?;
     let revision = current + 1;
     sqlx::query(
         "UPDATE projects SET name = $2, doc = $3, revision = $4, updated_at = now() WHERE id = $1",
@@ -265,6 +266,9 @@ pub async fn put(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    if snapshotted {
+        assets::sweep(&state, id).await?;
+    }
     Ok(with_etag(
         StatusCode::OK,
         revision,
@@ -275,12 +279,13 @@ pub async fn put(
 /// Copies the current document into the history if forced, or if the
 /// newest snapshot is older than [`SNAPSHOT_INTERVAL`] (or there is none),
 /// then trims the history to [`MAX_VERSIONS`]. Call with the project's row
-/// locked.
+/// locked. Returns whether it took a snapshot, since trimming is when audio
+/// stops being referenced and can be swept.
 async fn snapshot_if_due(
     tx: &mut sqlx::PgConnection,
     id: Uuid,
     force: bool,
-) -> Result<(), ApiError> {
+) -> Result<bool, ApiError> {
     if !force {
         let newest: Option<OffsetDateTime> = sqlx::query_scalar(
             "SELECT max(created_at) FROM project_versions WHERE project_id = $1",
@@ -289,7 +294,7 @@ async fn snapshot_if_due(
         .fetch_one(&mut *tx)
         .await?;
         if newest.is_some_and(|at| OffsetDateTime::now_utc() - at < SNAPSHOT_INTERVAL) {
-            return Ok(());
+            return Ok(false);
         }
     }
     sqlx::query(
@@ -309,10 +314,10 @@ async fn snapshot_if_due(
     .bind(MAX_VERSIONS)
     .execute(&mut *tx)
     .await?;
-    Ok(())
+    Ok(true)
 }
 
-/// Deletes a project and its history from the account.
+/// Deletes a project, its history and its audio from the account.
 #[utoipa::path(
     delete, path = "/api/v1/projects/{id}", tag = "projects",
     security(("bearer" = [])),
@@ -327,6 +332,8 @@ pub async fn delete(
     user: AuthUser,
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
+    owned(&state, user, id).await?;
+    let objects = assets::keys(&state, id).await?;
     let deleted = sqlx::query("DELETE FROM projects WHERE id = $1 AND owner_id = $2")
         .bind(id)
         .bind(user.id)
@@ -334,6 +341,9 @@ pub async fn delete(
         .await?;
     if deleted.rows_affected() == 0 {
         return Err(ApiError::NotFound);
+    }
+    if let Some(storage) = state.storage.as_deref() {
+        storage.delete_all(objects).await;
     }
     Ok(StatusCode::NO_CONTENT)
 }
@@ -420,6 +430,7 @@ pub async fn restore(
     .execute(&mut *tx)
     .await?;
     tx.commit().await?;
+    assets::sweep(&state, id).await?;
     Ok(with_etag(
         StatusCode::OK,
         revision,

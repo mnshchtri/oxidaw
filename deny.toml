@@ -22,6 +22,13 @@ allow = [
 # MPL-2.0 is file-level copyleft: fine to link, but modified symphonia
 # source files would have to stay MPL. Allowed for these crates only, not
 # globally, so a new MPL dependency still needs a decision (ADR-0009 §6).
+# The Mozilla CA certificates, as data. CDLA-Permissive-2.0 is a permissive
+# data license (attribution only), pulled in by reqwest's certificate
+# verifier in oxidaw-server (ADR-0017, 5c amendments).
+[[licenses.exceptions]]
+crate = "webpki-root-certs"
+allow = ["CDLA-Permissive-2.0"]
+
 [[licenses.exceptions]]
 crate = "symphonia"
 allow = ["MPL-2.0"]
