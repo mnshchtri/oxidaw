@@ -299,6 +299,7 @@
         class="save-state"
         class:error={syncState === 'error' || syncState === 'conflict'}
         data-testid="sync-state"
+        title={sync.problem[project.id]}
         data-sync-state={syncState}>{SYNC_LABELS[syncState]}</span
       >
     {/if}

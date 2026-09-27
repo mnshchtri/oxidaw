@@ -11,6 +11,9 @@ import DecodeWorker from './decode-worker.ts?worker';
 // type, hence this helper: it removes `id` from each member separately.
 type WithoutId<T> = T extends unknown ? Omit<T, 'id'> : never;
 
+/** The asset's file isn't stored in this browser. */
+export class MissingAudioError extends Error {}
+
 export class DecodeClient {
   private readonly worker = new DecodeWorker();
   private nextId = 1;
@@ -33,7 +36,9 @@ export class DecodeClient {
 
   private async decode(body: WithoutId<DecodeRequest>): Promise<DecodedAudio> {
     const response = await this.request(body);
-    if (!response.ok) throw new Error(response.error);
+    if (!response.ok) {
+      throw response.missing ? new MissingAudioError(response.error) : new Error(response.error);
+    }
     if (!response.audio) throw new Error('decoder returned no audio');
     return response.audio;
   }
@@ -53,8 +58,9 @@ export class DecodeClient {
     assetId: string,
     extension: string | null,
     targetRate: number,
+    url?: string,
   ): Promise<DecodedAudio> {
-    return this.decode({ type: 'load', projectId, assetId, extension, targetRate });
+    return this.decode({ type: 'load', projectId, assetId, extension, targetRate, url });
   }
 
   async collectGarbage(projectId: string, keep: string[]): Promise<void> {

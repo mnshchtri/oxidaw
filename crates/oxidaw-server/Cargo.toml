@@ -21,7 +21,7 @@ serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 uuid.workspace = true
-time = { version = "0.3.55", features = ["serde"] }
+time = { version = "0.3.55", features = ["serde", "macros"] }
 # Runtime-checked queries, each covered by a database test (ADR-0017
 # option 5). Native roots rather than the bundled webpki list: the
 # runtime image has the system CA store, and operators can extend it.
@@ -37,6 +37,11 @@ hmac = "0.13"
 sha2 = "0.11.0"
 base64 = "0.23.1"
 getrandom = "0.4"
+# Object storage (ADR-0017 §4): presigned URLs are signed here (storage::sigv4),
+# and the server's own few requests go through reqwest. rustls with ring, as
+# sqlx uses, rather than reqwest's default aws-lc-rs, which needs a C build.
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 
 [dev-dependencies]
 tower = { version = "0.5", features = ["util"] }

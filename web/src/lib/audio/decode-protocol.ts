@@ -15,7 +15,10 @@ export type DecodeRequest =
       extension: string | null;
       targetRate: number;
     }
-  /** Decode an asset already stored in OPFS (session open). */
+  /**
+   * Decode an asset stored in OPFS (session open). With `url`, the file
+   * isn't stored yet: download it from the account, store it, then decode.
+   */
   | {
       id: number;
       type: 'load';
@@ -23,12 +26,15 @@ export type DecodeRequest =
       assetId: string;
       extension: string | null;
       targetRate: number;
+      url?: string;
     }
   /** Delete the project's stored files whose asset id isn't in `keep`. */
   | { id: number; type: 'gc'; projectId: string; keep: string[] };
 
 export type DecodeResponse =
-  { id: number; ok: true; audio?: DecodedAudio } | { id: number; ok: false; error: string };
+  | { id: number; ok: true; audio?: DecodedAudio }
+  /** `missing`: the asset's file isn't stored in this browser. */
+  | { id: number; ok: false; error: string; missing?: boolean };
 
 /** The extension of `fileName`, lowercased, as a decoder hint (`null` if none). */
 export function extensionOf(fileName: string): string | null {

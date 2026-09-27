@@ -28,6 +28,25 @@ pub fn config() -> Config {
     .unwrap()
 }
 
+/// [`config`] plus the S3 bucket the asset tests use: the MinIO from
+/// `deploy/docker-compose.yml` unless `S3_*` says otherwise.
+pub fn config_with_storage(quota_bytes: i64) -> Config {
+    let env = |name: &str, default: &str| std::env::var(name).unwrap_or_else(|_| default.into());
+    let mut config = Config::from_lookup(|name| match name {
+        "DATABASE_URL" => Some("unused: the test owns the pool".into()),
+        "OXIDAW_JWT_SECRET" => Some(SECRET.into()),
+        "S3_ENDPOINT" => Some(env("S3_ENDPOINT", "http://localhost:9000")),
+        "S3_BUCKET" => Some(env("S3_BUCKET", "oxidaw-test")),
+        "S3_ACCESS_KEY" => Some(env("S3_ACCESS_KEY", "oxidaw")),
+        "S3_SECRET_KEY" => Some(env("S3_SECRET_KEY", "oxidaw12345")),
+        "S3_CREATE_BUCKET" => Some("true".into()),
+        _ => None,
+    })
+    .unwrap();
+    config.quota_bytes = quota_bytes;
+    config
+}
+
 pub struct TestApp {
     router: Router,
     pub db: PgPool,

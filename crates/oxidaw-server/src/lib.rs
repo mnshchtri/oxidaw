@@ -4,17 +4,19 @@
 //! [`app`] builds the whole router from an [`AppState`], so the
 //! integration tests drive exactly what `main` serves.
 
+pub mod assets;
 pub mod auth;
 pub mod config;
 pub mod error;
 pub mod openapi;
 pub mod projects;
+pub mod storage;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::extract::DefaultBodyLimit;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderName, HeaderValue, StatusCode};
 use axum::response::IntoResponse;
 use axum::routing::{get, post};
@@ -42,6 +44,9 @@ pub struct AppState {
     pub db: PgPool,
     pub keys: Arc<auth::jwt::Keys>,
     pub cookie_secure: bool,
+    /// Where audio is kept; `None` when the server has no object storage.
+    pub storage: Option<Arc<storage::Storage>>,
+    pub quota_bytes: i64,
 }
 
 impl AppState {
@@ -50,6 +55,11 @@ impl AppState {
             db,
             keys: Arc::new(auth::jwt::Keys::new(&config.jwt_secret)),
             cookie_secure: config.cookie_secure,
+            storage: config
+                .storage
+                .clone()
+                .map(|c| Arc::new(storage::Storage::new(c))),
+            quota_bytes: config.quota_bytes,
         }
     }
 }
@@ -70,14 +80,18 @@ pub struct Meta {
     /// Whether accounts are available; the web app only offers them when
     /// this answers `true`.
     pub accounts: bool,
+    /// Whether accounts keep imported audio too; without object storage
+    /// they keep project documents only.
+    pub audio: bool,
 }
 
 /// What this server offers.
 #[utoipa::path(get, path = "/api/v1/meta", tag = "meta", responses((status = 200, body = Meta)))]
-pub async fn meta() -> Json<Meta> {
+pub async fn meta(State(state): State<AppState>) -> Json<Meta> {
     Json(Meta {
         version: env!("CARGO_PKG_VERSION"),
         accounts: true,
+        audio: state.storage.is_some(),
     })
 }
 
@@ -121,6 +135,12 @@ pub fn app(state: AppState, config: &Config) -> Router {
         .route(
             "/projects/{id}/versions/{revision}/restore",
             post(projects::restore),
+        )
+        .route("/projects/{id}/assets", post(assets::create))
+        .route("/projects/{id}/assets/{asset}", get(assets::download))
+        .route(
+            "/projects/{id}/assets/{asset}/complete",
+            post(assets::complete),
         )
         .nest("/auth", auth_routes)
         .fallback(|| async { ApiError::NotFound });

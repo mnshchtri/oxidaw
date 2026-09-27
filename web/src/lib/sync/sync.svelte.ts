@@ -11,11 +11,16 @@
 // changes the server hasn't seen. Work on one project is queued, so a save
 // that lands during an upload is uploaded after it rather than lost.
 //
-// Audio isn't uploaded until 5c: a project opened in another browser has
-// its tracks and clips but not their sound.
+// Imported audio goes to the account too (§4), each file once: the record
+// lists the assets the account has. An upload sends the audio before the
+// document, so another browser never opens a document whose audio isn't
+// there yet; a project new to the account is the exception, since its
+// audio can only be stored once the project exists. A browser opening a
+// project whose audio it doesn't have fetches it from the account.
 
 import { account } from '../account/account.svelte';
 import { ApiError, type ApiClient } from '../api/client';
+import { assetFile } from '../audio/opfs';
 import { migrateProject, type Project } from '../project/model';
 import { sessionStore } from '../project/session-store.svelte';
 import {
@@ -33,6 +38,8 @@ export interface SyncRecord {
   /** The server revision this copy is based on; null before the first upload. */
   revision: number | null;
   dirty: boolean;
+  /** Assets the account has; missing in records from before audio synced. */
+  assets?: string[];
 }
 
 export type SyncStatus = 'syncing' | 'synced' | 'offline' | 'conflict' | 'error';
@@ -77,6 +84,21 @@ export interface SyncDeps {
   api: ApiClient;
   /** The signed-in account, or null. */
   userId(): string | null;
+  /** An asset's stored file, or null if this browser doesn't have it. */
+  assetFile?(projectId: string, assetId: string): Promise<Blob | null>;
+  /** Sends a file to a presigned storage URL. */
+  putFile?(url: string, file: Blob): Promise<void>;
+}
+
+interface AssetUpload {
+  status: 'pending' | 'ready';
+  url?: string;
+}
+
+async function putFile(url: string, file: Blob): Promise<void> {
+  // Presigned: no credentials, and the URL only accepts this many bytes.
+  const response = await fetch(url, { method: 'PUT', body: file, credentials: 'omit' });
+  if (!response.ok) throw new Error(`storing the audio failed (${response.status})`);
 }
 
 export class Sync {
@@ -84,6 +106,8 @@ export class Sync {
   status = $state<Record<string, SyncStatus>>({});
   /** A project whose upload found a newer revision on the server. */
   conflict = $state<{ id: string; revision: number } | null>(null);
+  /** Why a project's last upload failed, when the server said. */
+  problem = $state<Record<string, string>>({});
 
   readonly #deps: SyncDeps;
   // Bookkeeping that nothing renders, so plain Maps rather than SvelteMaps.
@@ -92,6 +116,9 @@ export class Sync {
   readonly #timers = new Map<string, ReturnType<typeof setTimeout>>();
   readonly #retryMs = new Map<string, number>();
   /* eslint-enable svelte/prefer-svelte-reactivity */
+
+  // False once the server says it doesn't store audio (503).
+  #audio = true;
 
   constructor(deps: SyncDeps) {
     this.#deps = deps;
@@ -186,22 +213,85 @@ export class Sync {
       const project = await loadProject(id);
       if (!project) return;
       this.status[id] = 'syncing';
+      let current = record;
       try {
+        if (current.revision !== null) current = await this.#uploadAssets(current, project);
         const { etag } = await this.#deps.api.exchange<unknown>(
           'PUT',
           `/projects/${id}${snapshot ? '?snapshot=true' : ''}`,
           {
             body: project,
-            headers: record.revision === null ? {} : { 'If-Match': `"${record.revision}"` },
+            headers: current.revision === null ? {} : { 'If-Match': `"${current.revision}"` },
           },
         );
-        await putRecord({ ...record, revision: revisionFrom(etag), dirty: false });
+        current = { ...current, revision: revisionFrom(etag) };
+        // New to the account: the project exists now, so its audio can follow.
+        if (record.revision === null) {
+          await putRecord(current);
+          current = await this.#uploadAssets(current, project);
+        }
+        await putRecord({ ...current, dirty: false });
         this.status[id] = 'synced';
+        delete this.problem[id];
         this.#retryMs.delete(id);
       } catch (error) {
-        await this.#failed(record, error);
+        await this.#failed(current, error);
       }
     });
+  }
+
+  /**
+   * Uploads the project's audio the account doesn't have yet, recording
+   * each file once it's stored. Audio this browser doesn't have is skipped:
+   * it came from the account, or its import never finished.
+   */
+  async #uploadAssets(record: SyncRecord, project: Project): Promise<SyncRecord> {
+    const { api } = this.#deps;
+    const readFile = this.#deps.assetFile ?? assetFile;
+    const sent = [...(record.assets ?? [])];
+    for (const { id: assetId } of project.assets) {
+      if (!this.#audio || sent.includes(assetId)) continue;
+      const file = await readFile(project.id, assetId);
+      if (!file) continue;
+      const path = `/projects/${project.id}/assets`;
+      let upload: AssetUpload;
+      try {
+        upload = await api.request<AssetUpload>('POST', path, {
+          body: { assetId, sizeBytes: file.size },
+        });
+      } catch (error) {
+        if (!(error instanceof ApiError && error.status === 503)) throw error;
+        // Documents only on this server; the audio stays in the browser.
+        this.#audio = false;
+        continue;
+      }
+      if (upload.status === 'pending' && upload.url) {
+        await (this.#deps.putFile ?? putFile)(upload.url, file);
+        await api.request('POST', `${path}/${assetId}/complete`);
+      }
+      sent.push(assetId);
+      record = { ...record, assets: [...sent] };
+      await putRecord(record);
+    }
+    return record;
+  }
+
+  /**
+   * Where to download an asset of an account project from, or null if the
+   * account doesn't have it (the other browser hasn't uploaded it yet).
+   */
+  async assetUrl(projectId: string, assetId: string): Promise<string | null> {
+    if (!this.#mine(await getRecord(projectId))) return null;
+    try {
+      const { url } = await this.#deps.api.request<{ url: string }>(
+        'GET',
+        `/projects/${projectId}/assets/${assetId}`,
+      );
+      return url;
+    } catch (error) {
+      if (error instanceof ApiError && (error.status === 404 || error.status === 503)) return null;
+      throw error;
+    }
   }
 
   async #failed(record: SyncRecord, error: unknown): Promise<void> {
@@ -226,16 +316,17 @@ export class Sync {
       delete this.status[id];
       return;
     }
-    // Signed out (401), refused (422), or a server error: the record stays
-    // dirty, and the next save or sign-in tries again.
+    // Signed out (401), refused (422), over quota (507), or a server error:
+    // the record stays dirty, and the next save or sign-in tries again.
     this.status[id] = 'error';
+    this.problem[id] = error.message;
   }
 
   /** Puts a project from this browser into the signed-in account. */
   async moveToAccount(id: string): Promise<void> {
     const userId = this.#deps.userId();
     if (!userId) throw new Error('sign in to keep projects in your account');
-    await this.#queue(id, () => putRecord({ id, userId, revision: null, dirty: true }));
+    await this.#queue(id, () => putRecord({ id, userId, revision: null, dirty: true, assets: [] }));
     await this.upload(id);
     if (this.status[id] !== 'synced') {
       // Leave it in this browser only, as it was, rather than half-moved.
@@ -259,8 +350,12 @@ export class Sync {
       const userId = this.#deps.userId();
       if (!userId) throw new Error('sign in to open projects in your account');
       const { body, etag } = await this.#deps.api.exchange<unknown>('GET', `/projects/${id}`);
-      await saveProject(migrateProject(body) as Project);
-      await putRecord({ id, userId, revision: revisionFrom(etag), dirty: false });
+      const project = migrateProject(body) as Project;
+      await saveProject(project);
+      // Its audio is the account's to send, not this browser's; what isn't
+      // stored here is fetched when the project opens.
+      const assets = project.assets.map((a) => a.id);
+      await putRecord({ id, userId, revision: revisionFrom(etag), dirty: false, assets });
       this.status[id] = 'synced';
     });
   }
@@ -323,17 +418,20 @@ export class Sync {
   }
 
   /**
-   * Removes an account's projects from this browser, for signing out. The
-   * documents go; imported audio stays in the browser until 5c uploads it,
-   * since it isn't in the account yet.
+   * Removes an account's projects from this browser, for signing out: the
+   * documents and their audio, which the account keeps.
    */
   async forget(userId: string): Promise<void> {
     const records = (await listRecords()).filter((r) => r.userId === userId);
-    for (const { id } of records) {
+    for (const { id, assets = [] } of records) {
       await this.#queue(id, async () => {
         clearTimeout(this.#timers.get(id));
         this.#timers.delete(id);
-        await request((await store('readwrite')).delete(id));
+        const project = await loadProject(id);
+        // Audio the account doesn't have (a server that stores documents
+        // only) stays, so signing back in finds it.
+        if (project?.assets.every((a) => assets.includes(a.id))) await deleteProject(id);
+        else await request((await store('readwrite')).delete(id));
         await deleteRecord(id);
         delete this.status[id];
       });

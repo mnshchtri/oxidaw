@@ -18,6 +18,17 @@ export async function projectAudioDir(projectId: string): Promise<FileSystemDire
   return project.getDirectoryHandle('audio', { create: true });
 }
 
+/** An asset's stored file, or null if this browser doesn't have it. */
+export async function assetFile(projectId: string, assetId: string): Promise<File | null> {
+  if (!opfsAvailable()) return null;
+  try {
+    return await (await (await projectAudioDir(projectId)).getFileHandle(assetId)).getFile();
+  } catch (error) {
+    if (error instanceof DOMException && error.name === 'NotFoundError') return null;
+    throw error;
+  }
+}
+
 /** Deletes everything stored for a project. A project that never imported audio has nothing to delete. */
 export async function deleteProjectFiles(projectId: string): Promise<void> {
   if (!opfsAvailable()) return;

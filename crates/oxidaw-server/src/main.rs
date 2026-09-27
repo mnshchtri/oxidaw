@@ -70,7 +70,12 @@ async fn connect(config: &Config) -> Result<sqlx::PgPool, BoxError> {
 
 async fn run(config: Config) -> Result<(), BoxError> {
     let db = connect(&config).await?;
-    let router = app(AppState::new(db, &config), &config);
+    let state = AppState::new(db, &config);
+    match state.storage.as_deref() {
+        Some(storage) => storage.ensure_bucket().await?,
+        None => tracing::info!("no S3_ENDPOINT: accounts keep project documents, not audio"),
+    }
+    let router = app(state, &config);
     let listener = tokio::net::TcpListener::bind(config.listen)
         .await
         .map_err(|e| format!("can't listen on {}: {e}", config.listen))?;

@@ -26,7 +26,7 @@ import { armedTracks, silencedTracks } from './armed.svelte';
 import { ArrangementSync, type ArrangementTarget, type SyncStatus } from './arrangement-sync';
 import { audioInput } from './audio-input.svelte';
 import { allocateCaptureRing, type CaptureRingPlacement } from './capture-ring';
-import { DecodeClient } from './decode-client';
+import { DecodeClient, MissingAudioError } from './decode-client';
 import { extensionOf } from './decode-protocol';
 import type { DecodedAudio } from './decoder';
 import { createEngineMemory } from './engine-loader';
@@ -92,6 +92,12 @@ class SessionAudio {
   readonly meters = new Float32Array(METER_FLOATS);
   /** Assets recorded with a dropout this session, for a warning on their clips. */
   readonly dropouts = new SvelteSet<string>();
+
+  /**
+   * Where to download an asset this browser doesn't have: a URL, or null
+   * if it isn't in the account either. Set by sync (ADR-0017 §4).
+   */
+  remoteAsset: ((projectId: string, assetId: string) => Promise<string | null>) | null = null;
 
   private memory: WebAssembly.Memory | null = null;
   private captureRing: CaptureRingPlacement | null = null;
@@ -304,13 +310,20 @@ class SessionAudio {
     const client = this.client;
     if (!project || !client) return;
     this.setAsset(asset.id, { status: 'loading' });
+    const extension = extensionOf(asset.fileName);
     try {
-      const audio = await client.load(
-        project.id,
-        asset.id,
-        extensionOf(asset.fileName),
-        project.sampleRate,
-      );
+      let audio: DecodedAudio;
+      try {
+        audio = await client.load(project.id, asset.id, extension, project.sampleRate);
+      } catch (error) {
+        // Imported in another browser: fetch it from the account, if it's there.
+        const url =
+          error instanceof MissingAudioError && this.remoteAsset
+            ? await this.remoteAsset(project.id, asset.id)
+            : null;
+        if (!url) throw error;
+        audio = await client.load(project.id, asset.id, extension, project.sampleRate, url);
+      }
       if (this.project !== project) return;
       this.accept(asset.id, audio);
     } catch (error) {

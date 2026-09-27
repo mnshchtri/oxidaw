@@ -54,6 +54,12 @@ pub enum ApiError {
     /// 413.
     #[error("the request body is too large")]
     PayloadTooLarge,
+    /// 507: storing this would take the account over its quota.
+    #[error("this needs {needed} bytes and the account has {available} left")]
+    QuotaExceeded { needed: i64, available: i64 },
+    /// 503: a feature this server isn't configured for.
+    #[error("{0}")]
+    Unavailable(&'static str),
     /// 429, with `Retry-After` when the limiter knows it.
     #[error("too many requests")]
     TooManyRequests { retry_after: Option<u64> },
@@ -74,6 +80,8 @@ impl ApiError {
             Self::PreconditionFailed { .. } => StatusCode::PRECONDITION_FAILED,
             Self::PreconditionRequired(_) => StatusCode::PRECONDITION_REQUIRED,
             Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
+            Self::QuotaExceeded { .. } => StatusCode::INSUFFICIENT_STORAGE,
+            Self::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             Self::TooManyRequests { .. } => StatusCode::TOO_MANY_REQUESTS,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         }

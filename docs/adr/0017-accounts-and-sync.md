@@ -230,6 +230,20 @@ Each phase ends green (fmt, clippy, all tests including the database ones, web c
 - **Opening a project downloads it first** when it isn't in this browser, or when the account's revision is newer and this copy has no unsent changes. With unsent changes, the upload finds the conflict instead.
 - **Signing out removes the account's project documents,** but imported audio stays in OPFS until 5c uploads audio. Until then, a project opened in another browser has its tracks and clips but not their sound.
 
+## Amendments during 5c (2026-09-27)
+
+- **No `aws-sdk-s3`: SigV4 query presigning is hand-written (`storage/sigv4.rs`, about 150 lines, tested against AWS's published example), and requests go through `reqwest` with rustls and ring.** Only five operations are needed, and the SDK brings hundreds of crates plus an `aws-lc` C build. The server presigns its own requests too (`HEAD`, a ranged `GET`, `DELETE`, and the bucket check), valid for 60 s, so there's one signing path. Path-style addressing, as planned. reqwest's certificate verifier brings `webpki-root-certs` (Mozilla's CA list, CDLA-Permissive-2.0), allowed in `deny.toml` for that crate only.
+- **Storage is optional.** Without `S3_ENDPOINT`, the asset routes answer 503, `/meta` reports `audio: false`, and the web app syncs documents only; audio stays in the browser, and signing out keeps any audio the account doesn't have.
+- **`S3_PUBLIC_ENDPOINT`** gives the host browsers use for presigned URLs, since the signature covers the host. In compose the server reaches `minio:9000` while browsers reach `localhost:9000`.
+- **`S3_CREATE_BUCKET=true` creates the bucket at startup,** replacing a compose `mc` job; the server always checks the bucket exists before listening.
+- **Compose, CI and the tests use `cgr.dev/chainguard/minio`.** MinIO no longer publishes images on Docker Hub. CI starts it with `docker run`, since service containers can't take the `server` command. The asset tests default to the compose MinIO and an `oxidaw-test` bucket, and give every test fresh project and asset ids, since the bucket is shared.
+- **Status codes:** over the quota is 507 (Insufficient Storage) with the bytes needed and left; empty files and files over 1 GiB are 422; `complete` before anything was uploaded is 409. A file that fails the check is deleted with its row, so the next attempt starts over. The quota counts pending uploads, locking the user's row so two uploads can't both fit into the same space. Asking again for an asset that's ready answers `{status: "ready"}` without a URL.
+- **Order of uploads:** for a project already in the account, audio goes before the document, as planned. A project new to the account is the exception: `assets` references `projects`, so its document goes first and its audio follows in the same sync. The sync record lists the asset ids the account has, so each file is sent once; records from 5b have none and send everything once.
+- **Downloads happen on demand, in the decode Worker.** Opening a project loads each asset from OPFS as before. When the file is missing, the session asks sync for a URL (`GET …/assets/{id}`), and the Worker fetches it, stores it in OPFS and decodes it. Audio the account doesn't have yet (the other browser hasn't finished uploading) shows the usual missing-file error until the project is reopened.
+- **The sweep has a one-day grace period.** It runs after a snapshot is taken (that's when versions get pruned) and after a restore. It deletes only assets older than a day, so audio uploaded just before the document that references it isn't swept.
+- **Failed uploads show why.** A refused upload (507, 422) sets *Sync failed*, and the server's detail is the status's tooltip. The change stays unsent until the next save or sign-in.
+- **Signing out deletes the account's projects' audio from OPFS** along with their documents, when the account has all of it.
+
 ## Links
 - [ADR-0006](0006-backend-stack.md): the stack; this ADR confirms OIDC stays deferred and replaces compile-time query checking.
 - [ADR-0008](0008-project-sessions-local-persistence.md): local persistence, which stays the working copy.

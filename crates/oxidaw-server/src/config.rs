@@ -1,6 +1,7 @@
 //! Settings from the environment (ADR-0017 §6). Everything has a default
 //! except the database and the token secret: starting without those fails
-//! with a message that names the variable.
+//! with a message that names the variable. Object storage is optional:
+//! without `S3_ENDPOINT`, accounts keep project documents but not audio.
 
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -37,6 +38,47 @@ pub struct Config {
     /// `OXIDAW_LOG_FORMAT=json` for production logs.
     pub log_json: bool,
     pub auth_rate_limit: RateLimit,
+    /// Where imported audio is kept, from the `S3_*` settings.
+    pub storage: Option<StorageConfig>,
+    /// `OXIDAW_QUOTA_BYTES`: audio per account, 10 GiB by default.
+    pub quota_bytes: i64,
+}
+
+/// An S3-compatible bucket, addressed path-style (`<endpoint>/<bucket>/<key>`),
+/// which MinIO, S3 and R2 all accept.
+#[derive(Clone)]
+pub struct StorageConfig {
+    /// `S3_ENDPOINT`: where the server reaches the storage, e.g.
+    /// `http://minio:9000`.
+    pub endpoint: reqwest::Url,
+    /// `S3_PUBLIC_ENDPOINT`: where browsers reach it, if different (inside
+    /// compose, the server says `minio:9000` and the browser `localhost:9000`).
+    /// Presigned URLs sign the host, so browsers' URLs are signed for this one.
+    pub public_endpoint: reqwest::Url,
+    /// `S3_REGION`, `us-east-1` by default; MinIO accepts any.
+    pub region: String,
+    /// `S3_BUCKET`, `oxidaw` by default.
+    pub bucket: String,
+    pub access_key: String,
+    pub secret_key: String,
+    /// `S3_CREATE_BUCKET=true` creates the bucket at startup if it's missing,
+    /// for development and CI.
+    pub create_bucket: bool,
+}
+
+/// 10 GiB.
+pub const DEFAULT_QUOTA_BYTES: i64 = 10 << 30;
+
+impl std::fmt::Debug for StorageConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StorageConfig")
+            .field("endpoint", &self.endpoint.as_str())
+            .field("public_endpoint", &self.public_endpoint.as_str())
+            .field("region", &self.region)
+            .field("bucket", &self.bucket)
+            .field("create_bucket", &self.create_bucket)
+            .finish_non_exhaustive()
+    }
 }
 
 /// A token bucket per client address: `burst` requests at once, then one
@@ -66,6 +108,8 @@ impl std::fmt::Debug for Config {
             .field("trust_proxy", &self.trust_proxy)
             .field("log_json", &self.log_json)
             .field("auth_rate_limit", &self.auth_rate_limit)
+            .field("storage", &self.storage)
+            .field("quota_bytes", &self.quota_bytes)
             .finish_non_exhaustive()
     }
 }
@@ -118,6 +162,51 @@ impl Config {
             }
         };
 
+        let url = |name: &'static str, value: String| {
+            let url = reqwest::Url::parse(&value).map_err(|e| ConfigError::Invalid {
+                name,
+                reason: format!("{e}"),
+            })?;
+            if !matches!(url.scheme(), "http" | "https") || url.host_str().is_none() {
+                return Err(ConfigError::Invalid {
+                    name,
+                    reason: "expected an http(s) URL with a host".into(),
+                });
+            }
+            Ok(url)
+        };
+        let optional = |name: &'static str| lookup(name).filter(|value| !value.is_empty());
+        let storage = match optional("S3_ENDPOINT") {
+            None => None,
+            Some(endpoint) => {
+                let endpoint = url("S3_ENDPOINT", endpoint)?;
+                let public_endpoint = match optional("S3_PUBLIC_ENDPOINT") {
+                    Some(value) => url("S3_PUBLIC_ENDPOINT", value)?,
+                    None => endpoint.clone(),
+                };
+                Some(StorageConfig {
+                    endpoint,
+                    public_endpoint,
+                    region: optional("S3_REGION").unwrap_or_else(|| "us-east-1".into()),
+                    bucket: optional("S3_BUCKET").unwrap_or_else(|| "oxidaw".into()),
+                    access_key: required("S3_ACCESS_KEY")?,
+                    secret_key: required("S3_SECRET_KEY")?,
+                    create_bucket: flag("S3_CREATE_BUCKET", false)?,
+                })
+            }
+        };
+        let quota_bytes = match optional("OXIDAW_QUOTA_BYTES") {
+            None => DEFAULT_QUOTA_BYTES,
+            Some(value) => value
+                .parse::<i64>()
+                .ok()
+                .filter(|bytes| *bytes >= 0)
+                .ok_or(ConfigError::Invalid {
+                    name: "OXIDAW_QUOTA_BYTES",
+                    reason: format!("expected a number of bytes, got {value:?}"),
+                })?,
+        };
+
         Ok(Self {
             database_url: required("DATABASE_URL")?,
             jwt_secret,
@@ -129,6 +218,8 @@ impl Config {
             trust_proxy: flag("OXIDAW_TRUST_PROXY", false)?,
             log_json,
             auth_rate_limit: RateLimit::AUTH_DEFAULT,
+            storage,
+            quota_bytes,
         })
     }
 }
@@ -160,7 +251,48 @@ mod tests {
         assert!(!c.trust_proxy);
         assert!(!c.log_json);
         assert_eq!(c.web_dir, None);
+        assert!(c.storage.is_none());
+        assert_eq!(c.quota_bytes, 10 * 1024 * 1024 * 1024);
         assert!(!format!("{c:?}").contains(SECRET));
+    }
+
+    #[test]
+    fn storage_settings() {
+        let c = config(&[
+            ("DATABASE_URL", "postgres://x"),
+            ("OXIDAW_JWT_SECRET", SECRET),
+            ("S3_ENDPOINT", "http://minio:9000"),
+            ("S3_PUBLIC_ENDPOINT", "http://localhost:9000"),
+            ("S3_ACCESS_KEY", "key"),
+            ("S3_SECRET_KEY", "storage-secret"),
+        ])
+        .unwrap();
+        let storage = c.storage.as_ref().unwrap();
+        assert_eq!(storage.endpoint.as_str(), "http://minio:9000/");
+        assert_eq!(storage.public_endpoint.as_str(), "http://localhost:9000/");
+        assert_eq!(storage.region, "us-east-1");
+        assert_eq!(storage.bucket, "oxidaw");
+        assert!(!storage.create_bucket);
+        assert!(!format!("{c:?}").contains("storage-secret"));
+
+        let no_keys = config(&[
+            ("DATABASE_URL", "postgres://x"),
+            ("OXIDAW_JWT_SECRET", SECRET),
+            ("S3_ENDPOINT", "http://minio:9000"),
+        ]);
+        assert_eq!(no_keys.err(), Some(ConfigError::Missing("S3_ACCESS_KEY")));
+        let bad = config(&[
+            ("DATABASE_URL", "postgres://x"),
+            ("OXIDAW_JWT_SECRET", SECRET),
+            ("S3_ENDPOINT", "minio:9000"),
+        ]);
+        assert!(matches!(
+            bad,
+            Err(ConfigError::Invalid {
+                name: "S3_ENDPOINT",
+                ..
+            })
+        ));
     }
 
     #[test]

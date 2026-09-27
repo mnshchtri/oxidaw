@@ -32,6 +32,7 @@ jobs:
     runs-on: ubuntu-latest
     # oxidaw-server's tests run against a real database: #[sqlx::test]
     # creates a fresh one per test from DATABASE_URL (ADR-0017 §7).
+    # The asset tests use MinIO; tests/common reads S3_* with these defaults.
     services:
       postgres:
         image: postgres:16-alpine
@@ -49,6 +50,18 @@ jobs:
       DATABASE_URL: postgres://oxidaw:oxidaw@localhost:5432/oxidaw
     steps:
       - uses: actions/checkout@v4
+      # Service containers can't take a command, and MinIO needs `server`.
+      - name: Start MinIO
+        run: |
+          docker run -d --name minio -p 9000:9000 \
+            -e MINIO_ROOT_USER=oxidaw -e MINIO_ROOT_PASSWORD=oxidaw12345 \
+            cgr.dev/chainguard/minio:latest server /data
+          for _ in $(seq 30); do
+            curl -sf http://localhost:9000/minio/health/live && exit 0
+            sleep 1
+          done
+          docker logs minio
+          exit 1
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace

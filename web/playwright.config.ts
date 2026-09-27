@@ -30,6 +30,12 @@ const apiServer = {
     DATABASE_URL: process.env.DATABASE_URL ?? 'postgres://oxidaw:oxidaw@localhost:5432/oxidaw',
     OXIDAW_JWT_SECRET: 'e2e secret, only for the Playwright run, 32+ bytes',
     OXIDAW_LISTEN: API_ADDRESS,
+    // The MinIO from deploy/docker-compose.yml, or CI's.
+    S3_ENDPOINT: process.env.S3_ENDPOINT ?? 'http://localhost:9000',
+    S3_BUCKET: 'oxidaw-e2e',
+    S3_ACCESS_KEY: process.env.S3_ACCESS_KEY ?? 'oxidaw',
+    S3_SECRET_KEY: process.env.S3_SECRET_KEY ?? 'oxidaw12345',
+    S3_CREATE_BUCKET: 'true',
   },
 };
 

@@ -493,7 +493,7 @@
         "tags": [
           "projects"
         ],
-        "summary": "Deletes a project and its history from the account.",
+        "summary": "Deletes a project, its history and its audio from the account.",
         "operationId": "delete",
         "parameters": [
           {
@@ -511,6 +511,220 @@
             "description": "Deleted"
           },
           "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/projects/{id}/assets": {
+      "post": {
+        "tags": [
+          "assets"
+        ],
+        "summary": "Starts or resumes an asset's upload.",
+        "operationId": "create",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewAsset"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetUpload"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Empty, or larger than 1 GiB",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No object storage configured",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "507": {
+            "description": "Over the account's quota",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/projects/{id}/assets/{assetId}": {
+      "get": {
+        "tags": [
+          "assets"
+        ],
+        "summary": "Where to download a ready asset from.",
+        "operationId": "download",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "assetId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetUrl"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "Not in the account, or not uploaded yet",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/projects/{id}/assets/{assetId}/complete": {
+      "post": {
+        "tags": [
+          "assets"
+        ],
+        "summary": "Checks an uploaded file and makes the asset ready. A file of the wrong\nsize or format is deleted, along with the asset.",
+        "operationId": "complete",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "assetId",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetUpload"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Nothing has been uploaded yet",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Wrong size, or not audio the app decodes",
             "content": {
               "application/problem+json": {
                 "schema": {
@@ -633,6 +847,59 @@
   },
   "components": {
     "schemas": {
+      "AssetStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "ready"
+        ]
+      },
+      "AssetUpload": {
+        "type": "object",
+        "description": "An asset's state and, while it's pending, where to upload it.",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "expiresIn": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Seconds the URL stays valid.",
+            "minimum": 0
+          },
+          "status": {
+            "$ref": "#/components/schemas/AssetStatus"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A presigned `PUT` for exactly `sizeBytes` bytes; only when pending."
+          }
+        }
+      },
+      "AssetUrl": {
+        "type": "object",
+        "description": "A presigned `GET` for a ready asset.",
+        "required": [
+          "url",
+          "expiresIn"
+        ],
+        "properties": {
+          "expiresIn": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "url": {
+            "type": "string"
+          }
+        }
+      },
       "Credentials": {
         "type": "object",
         "required": [
@@ -655,17 +922,40 @@
         "type": "object",
         "required": [
           "version",
-          "accounts"
+          "accounts",
+          "audio"
         ],
         "properties": {
           "accounts": {
             "type": "boolean",
             "description": "Whether accounts are available; the web app only offers them when\nthis answers `true`."
           },
+          "audio": {
+            "type": "boolean",
+            "description": "Whether accounts keep imported audio too; without object storage\nthey keep project documents only."
+          },
           "version": {
             "type": "string",
             "description": "The server's version.",
             "example": "0.1.0"
+          }
+        }
+      },
+      "NewAsset": {
+        "type": "object",
+        "required": [
+          "assetId",
+          "sizeBytes"
+        ],
+        "properties": {
+          "assetId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "sizeBytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The file's exact size; the upload URL only accepts this many bytes."
           }
         }
       },
@@ -836,6 +1126,10 @@
     {
       "name": "projects",
       "description": "Projects in the account, with revision checks and history"
+    },
+    {
+      "name": "assets",
+      "description": "Imported audio, uploaded and downloaded through presigned URLs"
     }
   ]
 }
