@@ -152,6 +152,25 @@ impl Storage {
         Ok(bytes)
     }
 
+    /// Uploads `bytes` to `key` (used by the export worker).
+    pub async fn upload(&self, key: &str, bytes: &[u8]) -> Result<(), StorageError> {
+        let url = self.url("PUT", Some(key), false, INTERNAL_LIFETIME, &[]);
+        let response = self
+            .http
+            .put(url)
+            .header(reqwest::header::CONTENT_TYPE, "application/octet-stream")
+            .body(bytes.to_vec())
+            .send()
+            .await?;
+        if !response.status().is_success() {
+            return Err(StorageError::Status {
+                operation: "PUT",
+                status: response.status(),
+            });
+        }
+        Ok(())
+    }
+
     /// Deletes the object; deleting one that isn't there succeeds.
     pub async fn delete(&self, key: &str) -> Result<(), StorageError> {
         let url = self.url("DELETE", Some(key), false, INTERNAL_LIFETIME, &[]);

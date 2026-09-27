@@ -42,6 +42,8 @@ pub struct Config {
     pub storage: Option<StorageConfig>,
     /// `OXIDAW_QUOTA_BYTES`: audio per account, 10 GiB by default.
     pub quota_bytes: i64,
+    /// `OXIDAW_EXPORT_WORKERS`: how many background render jobs run at once.
+    pub export_workers: usize,
 }
 
 /// An S3-compatible bucket, addressed path-style (`<endpoint>/<bucket>/<key>`),
@@ -110,6 +112,7 @@ impl std::fmt::Debug for Config {
             .field("auth_rate_limit", &self.auth_rate_limit)
             .field("storage", &self.storage)
             .field("quota_bytes", &self.quota_bytes)
+            .field("export_workers", &self.export_workers)
             .finish_non_exhaustive()
     }
 }
@@ -207,6 +210,18 @@ impl Config {
                 })?,
         };
 
+        let export_workers = match lookup("OXIDAW_EXPORT_WORKERS") {
+            None => 1,
+            Some(value) => value
+                .parse::<usize>()
+                .ok()
+                .filter(|n| *n > 0 && *n <= 8)
+                .ok_or(ConfigError::Invalid {
+                    name: "OXIDAW_EXPORT_WORKERS",
+                    reason: format!("expected 1–8, got {value:?}"),
+                })?,
+        };
+
         Ok(Self {
             database_url: required("DATABASE_URL")?,
             jwt_secret,
@@ -220,6 +235,7 @@ impl Config {
             auth_rate_limit: RateLimit::AUTH_DEFAULT,
             storage,
             quota_bytes,
+            export_workers,
         })
     }
 }
@@ -253,6 +269,7 @@ mod tests {
         assert_eq!(c.web_dir, None);
         assert!(c.storage.is_none());
         assert_eq!(c.quota_bytes, 10 * 1024 * 1024 * 1024);
+        assert_eq!(c.export_workers, 1);
         assert!(!format!("{c:?}").contains(SECRET));
     }
 

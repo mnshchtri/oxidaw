@@ -75,6 +75,11 @@ async fn run(config: Config) -> Result<(), BoxError> {
         Some(storage) => storage.ensure_bucket().await?,
         None => tracing::info!("no S3_ENDPOINT: accounts keep project documents, not audio"),
     }
+    // Start export workers and the sweeper when object storage is available.
+    if state.storage.is_some() {
+        oxidaw_server::exports::spawn_workers(state.clone(), config.export_workers);
+        oxidaw_server::exports::spawn_sweeper(state.clone());
+    }
     let router = app(state, &config);
     let listener = tokio::net::TcpListener::bind(config.listen)
         .await

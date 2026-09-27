@@ -1,12 +1,15 @@
 <script lang="ts">
-  // The Export dialog (ADR-0018 §5): a format and a tail, then the render
-  // Worker renders the session in this browser and the file downloads. The
-  // session keeps playing meanwhile. A popover under the toolbar button,
+  // The Export dialog (ADR-0018 §5, §6c): a format and a tail, then either
+  // the render Worker renders the session in this browser (the file downloads
+  // directly) or the job is submitted to the server (the user polls and
+  // downloads via a presigned URL). A popover under the toolbar button,
   // like the preset menu.
   import { exportStore } from '../audio/export.svelte';
+  import { serverExportStore } from '../audio/server-export.svelte';
   import { EXPORT_FORMATS, type ExportFormat } from '../audio/export-encode';
   import { DEFAULT_TAIL_SECONDS, MAX_TAIL_SECONDS } from '../audio/offline-render';
   import { sessionAudio } from '../audio/session-audio.svelte';
+  import { account } from '../account/account.svelte';
   import type { Project } from '../project/model';
 
   let { project }: { project: Project } = $props();
@@ -16,16 +19,26 @@
   let tail = $state(DEFAULT_TAIL_SECONDS);
 
   const job = $derived(exportStore.state);
+  const serverJob = $derived(serverExportStore.state);
+  const serverAvailable = $derived(serverExportStore.available);
   const tailValid = $derived(Number.isFinite(tail) && tail >= 0 && tail <= MAX_TAIL_SECONDS);
 
   function toggle(): void {
     open = !open;
-    if (open) exportStore.dismiss();
+    if (open) {
+      exportStore.dismiss();
+      serverExportStore.dismiss();
+    }
   }
 
   function start(event: SubmitEvent): void {
     event.preventDefault();
     if (tailValid) void exportStore.start(project, format, tail);
+  }
+
+  function startServer(event: SubmitEvent): void {
+    event.preventDefault();
+    if (tailValid) void serverExportStore.start(project, format, tail);
   }
 </script>
 
@@ -50,7 +63,7 @@
       <form onsubmit={start}>
         <label>
           Format
-          <select bind:value={format} disabled={exportStore.busy} data-testid="export-format">
+          <select bind:value={format} disabled={exportStore.busy || serverExportStore.busy} data-testid="export-format">
             {#each EXPORT_FORMATS as f (f.id)}
               <option value={f.id}>{f.label}</option>
             {/each}
@@ -64,7 +77,7 @@
             max={MAX_TAIL_SECONDS}
             step="0.5"
             bind:value={tail}
-            disabled={exportStore.busy}
+            disabled={exportStore.busy || serverExportStore.busy}
             title="Silence after the last clip, for reverb and delay to ring out"
             data-testid="export-tail"
           />
@@ -79,7 +92,7 @@
         {:else}
           <button
             type="submit"
-            disabled={!tailValid || !sessionAudio.canPlay}
+            disabled={!tailValid || !sessionAudio.canPlay || serverExportStore.busy}
             data-testid="export-start">Export in this browser</button
           >
         {/if}
@@ -90,6 +103,27 @@
         <p class="dim" data-testid="export-done">Downloaded {job.fileName}.</p>
       {:else if job.status === 'error'}
         <p class="error" role="alert" data-testid="export-error">{job.message}</p>
+      {/if}
+      {#if serverAvailable}
+        <form onsubmit={startServer}>
+          {#if serverJob.status === 'submitting'}
+            <p class="dim" data-testid="server-export-submitting">Submitting…</p>
+          {:else if serverJob.status === 'queued'}
+            <p class="dim" data-testid="server-export-queued">Queued…</p>
+          {:else if serverJob.status === 'rendering'}
+            <p class="dim" data-testid="server-export-rendering">Rendering on server…</p>
+          {:else if serverJob.status === 'done'}
+            <p class="dim" data-testid="server-export-done">Downloaded {serverJob.fileName}.</p>
+          {:else if serverJob.status === 'error'}
+            <p class="error" role="alert" data-testid="server-export-error">{serverJob.message}</p>
+          {:else}
+            <button
+              type="submit"
+              disabled={!tailValid || exportStore.busy}
+              data-testid="server-export-start">Render on the server</button
+            >
+          {/if}
+        </form>
       {/if}
     </div>
   {/if}
