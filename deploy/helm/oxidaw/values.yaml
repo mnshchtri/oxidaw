@@ -18,11 +18,14 @@ ingress:
     secretName: oxidaw-tls
   # Cross-origin isolation is required for SharedArrayBuffer (ADR-0002).
   # oxidaw-server is the source of truth for these headers (set via
-  # tower-http middleware, landing at M5) — this ingress annotation is a
+  # tower-http middleware) — this ingress annotation is a
   # deliberate belt-and-suspenders duplicate for an nginx-ingress front door,
   # not the primary mechanism. If it ever disagrees with the server, trust
   # the server and fix the annotation, not the other way around.
   crossOriginIsolationHeaders: true
+  # ingress-nginx refuses bodies over 1 MiB by default; project documents
+  # may be up to 8 MiB. Audio goes to storage directly, not through here.
+  proxyBodySize: 8m
 
 resources:
   requests:
@@ -32,7 +35,32 @@ resources:
     cpu: 500m
     memory: 512Mi
 
+# oxidaw-server's settings; deploy/README.md describes each one.
+config:
+  # Rate-limit by X-Forwarded-For. Only behind a proxy that overwrites it
+  # rather than appending to it (ingress-nginx does when its
+  # `compute-full-forwarded-for` is off, the default).
+  trustProxy: true
+  # Audio each account may store, in bytes (10 GiB).
+  quotaBytes: 10737418240
+  s3:
+    # Empty: accounts keep project documents but not audio.
+    endpoint: ""
+    # The endpoint as browsers reach it, if different; uploads and
+    # downloads go straight there, so it must allow CORS from `ingress.host`.
+    publicEndpoint: ""
+    region: us-east-1
+    bucket: oxidaw
+    createBucket: false
+
+# The Secret holding the credentials, created outside the chart, e.g.
+#   kubectl create secret generic oxidaw \
+#     --from-literal=DATABASE_URL=postgres://… \
+#     --from-literal=OXIDAW_JWT_SECRET="$(openssl rand -base64 48)" \
+#     --from-literal=S3_ACCESS_KEY=… --from-literal=S3_SECRET_KEY=…
+# Its keys become environment variables as they are.
+existingSecret: oxidaw
+
+# Any other environment variables.
 env:
   RUST_LOG: info
-  # DATABASE_URL / S3_* are intentionally absent here — they land at M5 as
-  # a Secret reference, not a plaintext values.yaml default.

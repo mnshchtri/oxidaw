@@ -244,6 +244,15 @@ Each phase ends green (fmt, clippy, all tests including the database ones, web c
 - **Failed uploads show why.** A refused upload (507, 422) sets *Sync failed*, and the server's detail is the status's tooltip. The change stays unsent until the next save or sign-in.
 - **Signing out deletes the account's projects' audio from OPFS** along with their documents, when the account has all of it.
 
+## Amendments during 5d (2026-09-27)
+
+- **No `POST /presets`: `PUT /presets/{id}` creates or replaces** (201 or 200), under the id the browser gave the preset. Moving a preset from the browser keeps its id, and a retried save can't make a duplicate. Another account's id answers 404, as everywhere.
+- **Presets have no revisions; the last save wins.** A preset is a few hundred bytes, edited from one menu, and a lost rename costs little. An account keeps at most 500 presets (422 beyond that). Presets are validated with `load_preset` and stored with defaults filled in, as the app loads them.
+- **The account's presets aren't cached in the browser.** Signed in, the rack's menus fetch *Yours* when they open, and saving, renaming or deleting one needs the server; a failure shows in the menu. Presets only this browser has are listed under *This browser*, each with **Move**, and can still be applied, renamed and deleted there. Slot menus list both.
+- **The Helm chart takes credentials from a Secret created outside it** (`existingSecret`, loaded with `envFrom`, so its keys are the variable names), and everything else from `values.yaml` under `config`. It doesn't install Postgres or MinIO: they're existing services it's pointed at, since hosting is out of scope (§9). `config.trustProxy` defaults to true, since the chart's ingress-nginx sets `X-Forwarded-For` to the client address rather than appending.
+- **The ingress raises ingress-nginx's 1 MiB body limit to 8 MiB** (`ingress.proxyBodySize`), which project documents need. Audio doesn't pass through it.
+- **The Dockerfile and compose needed no changes in 5d:** the image already builds the real server and serves `web/dist`, and 5c wired compose to MinIO.
+
 ## Links
 - [ADR-0006](0006-backend-stack.md): the stack; this ADR confirms OIDC stays deferred and replaces compile-time query checking.
 - [ADR-0008](0008-project-sessions-local-persistence.md): local persistence, which stays the working copy.

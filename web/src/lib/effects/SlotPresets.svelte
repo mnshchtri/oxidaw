@@ -11,7 +11,7 @@
   let { instance, name }: { instance: EffectInstance; name: string } = $props();
 
   const presets = $derived(
-    [...FACTORY_PRESETS, ...userPresets.list].filter((p) => isSlotPreset(p, instance.type)),
+    [...FACTORY_PRESETS, ...userPresets.all].filter((p) => isSlotPreset(p, instance.type)),
   );
   let saving = $state(false);
   let presetName = $state('');

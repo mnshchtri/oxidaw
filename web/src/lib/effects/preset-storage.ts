@@ -1,5 +1,6 @@
-// User effect presets (ADR-0011 §7), kept in this browser's IndexedDB
-// until M5 moves presets to the server.
+// User effect presets (ADR-0011 §7) kept in this browser's IndexedDB: all
+// of them when signed out, and the ones not moved to the account when
+// signed in (ADR-0017 §5).
 
 import { PRESET_STORE, request, store } from '../project/storage';
 import { validatePreset, type Preset, type UserPreset } from './presets';

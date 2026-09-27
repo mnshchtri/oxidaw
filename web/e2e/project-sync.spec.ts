@@ -2,7 +2,8 @@ import { test, expect, type APIRequestContext, type Page } from '@playwright/tes
 import { encodeWav } from '../src/lib/audio/wav';
 import { createProject } from './helpers';
 
-// Projects in the account against a real oxidaw-server (ADR-0017 §3).
+// Projects, audio and presets in the account against a real oxidaw-server
+// (ADR-0017 §3–§5).
 // Skipped unless OXIDAW_E2E_API is set; see playwright.config.ts.
 test.skip(!process.env.OXIDAW_E2E_API, 'needs oxidaw-server and Postgres (OXIDAW_E2E_API)');
 
@@ -147,4 +148,50 @@ test('a conflicting edit asks, and keeping this version wins', async ({ page }) 
   expect(((await versions.json()) as { name: string }[]).map((v) => v.name)).toContain(
     'Their edit',
   );
+});
+
+/** Opens the preset menu of an audio track's rack with one effect, in a new project. */
+async function presetMenu(page: Page, name: string) {
+  await createProject(page, name);
+  await page.getByTestId('empty-add-audio').click();
+  await page.getByTestId('track-fx-button').click();
+  const rack = page.getByTestId('effect-rack');
+  await rack.getByTestId('add-effect-button').click();
+  await rack.getByTestId('add-effect-eq3').click();
+  await rack.getByTestId('preset-menu-button').click();
+  return rack.getByTestId('preset-popover');
+}
+
+test('a preset saved before signing in moves to the account', async ({ page, browser }) => {
+  await page.goto('/');
+  let popover = await presetMenu(page, 'Presets here');
+  await popover.getByTestId('preset-name-input').fill('Before sign-in');
+  await popover.getByTestId('save-preset-button').click();
+  await expect(popover.getByTestId('user-preset')).toHaveText(/Before sign-in/);
+  await expect(page.getByTestId('save-state')).toHaveAttribute('data-save-state', 'saved');
+
+  const email = uniqueEmail();
+  await signIn(page.request, email, true);
+  await page.reload();
+  await page.getByTestId('track-fx-button').click();
+  const rack = page.getByTestId('effect-rack');
+  await rack.getByTestId('preset-menu-button').click();
+  popover = rack.getByTestId('preset-popover');
+  await expect(popover.getByTestId('user-preset')).toHaveCount(0);
+  await expect(popover.getByTestId('browser-preset')).toHaveText(/Before sign-in/);
+  await popover.getByTestId('move-preset-button').click();
+  await expect(popover.getByTestId('browser-preset')).toHaveCount(0);
+  await expect(popover.getByTestId('user-preset')).toHaveText(/Before sign-in/);
+
+  const other = await browser.newContext();
+  try {
+    const second = await other.newPage();
+    await signIn(second.request, email, false);
+    await second.goto('/');
+    await expect(second.getByTestId('account-email')).toHaveText(email);
+    const theirs = await presetMenu(second, 'Presets there');
+    await expect(theirs.getByTestId('user-preset')).toHaveText(/Before sign-in/);
+  } finally {
+    await other.close();
+  }
 });
