@@ -168,6 +168,7 @@ test('a preset saved before signing in moves to the account', async ({ page, bro
   await popover.getByTestId('preset-name-input').fill('Before sign-in');
   await popover.getByTestId('save-preset-button').click();
   await expect(popover.getByTestId('user-preset')).toHaveText(/Before sign-in/);
+  await expect(page.getByTestId('save-state')).toHaveAttribute('data-save-state', 'saved');
 
   const email = uniqueEmail();
   await signIn(page.request, email, true);
