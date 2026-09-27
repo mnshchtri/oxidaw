@@ -13,7 +13,7 @@ Status legend: ✅ done · 🔄 in progress · ⬜ not started
 | E — Clip editing, pulled ahead of R2 ([ADR-0013](adr/0013-clip-editing.md)) | ✅ E1 (basic editing) and E2 (fades, crossfades, clip gain, clipboard, marquee) done |
 | M4 — Timeline editing, undo/redo, recording | ✅ (all of it delivered in R and E) |
 | M5 — Backend: auth, project save/load, uploads, presets | ✅ ([ADR-0017](adr/0017-accounts-and-sync.md)); 5a–5d done |
-| M6 — Offline export + WASM/native parity test | ⬜ |
+| M6 — Offline export + WASM/native parity test | 🟡 ([ADR-0018](adr/0018-offline-export-and-parity.md)); 6a done |
 | M7 — MIDI, synth, drum machine, piano roll, automation | ⬜ |
 | M8 (stretch) — Real-time collaboration via CRDT | ⬜ |
 
@@ -228,6 +228,14 @@ Accounts are optional and the browser stays the working copy; an account project
 - [x] **5d — presets and deploy:** presets in the account; compose, Dockerfile and Helm wired to the real config.
 
 ## M6 — Offline export + parity test
+
+Designed in [ADR-0018](adr/0018-offline-export-and-parity.md):
+
+- [x] **6a — native render:** `CMD_SETTLE`; the tempo, span and effect-layout ports with shared vectors; `oxidaw_render::render`, WAV and FLAC writers and the CLI; the parity fixture and its native hash.
+- [ ] **6b — browser export:** the render Worker, the Export dialog and the parity e2e.
+- [ ] **6c — server export:** jobs, worker, endpoints, sweep and UI.
+
+The original scope:
 
 - `oxidaw-render` native CLI/library producing WAV/FLAC.
 - Port `playbackSpans` (visible spans plus automatic crossfades, [ADR-0016](adr/0016-fades-crossfades-clip-gain.md) §3) to Rust, tested against the TypeScript version on shared fixtures, so the render publishes the same clip records as the browser.

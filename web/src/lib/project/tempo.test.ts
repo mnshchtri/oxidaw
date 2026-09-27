@@ -14,6 +14,7 @@ interface Case {
   secondsToBeat: [number, number][];
   barToBeat: [number, number][];
   barBeat: [number, number, number][];
+  engineSegments: [number, number][];
 }
 
 const { cases } = JSON.parse(vectorsJson) as { cases: Case[] };
@@ -47,6 +48,11 @@ describe('shared tempo vectors', () => {
         const got = map.barBeat(beat);
         expect([got.bar, got.beat], `beat ${beat}`).toEqual([bar, grid]);
       }
+    });
+
+    it('engine tempo table', () => {
+      const got = map.engineSegments(c.sampleRate).map((s) => [s.startFrame, s.secondsPerBeat]);
+      expect(got).toEqual(c.engineSegments);
     });
   });
 });

@@ -14,7 +14,13 @@ name = "oxidaw_render"
 path = "src/lib.rs"
 
 [dependencies]
+flacenc = { version = "0.5.1", default-features = false }
 oxidaw-engine = { path = "../oxidaw-engine" }
 oxidaw-project = { path = "../oxidaw-project" }
+serde_json.workspace = true
+thiserror.workspace = true
+uuid.workspace = true
 
 [dev-dependencies]
+serde.workspace = true
+sha2 = "0.11.0"

@@ -39,11 +39,11 @@ pub const MAX_MAP_ENTRIES: usize = 1024;
 
 /// Inclusive track volume range, in dB. The bottom of the range is treated
 /// as silence (−∞ dB) by the engine rather than as literally −60 dB.
-pub const VOLUME_RANGE_DB: (f32, f32) = (-60.0, 6.0);
+pub const VOLUME_RANGE_DB: (f64, f64) = (-60.0, 6.0);
 
 /// Inclusive clip gain range, in dB (ADR-0016 §1). As with track volume,
 /// the bottom of the range means silence.
-pub const CLIP_GAIN_RANGE_DB: (f32, f32) = (-60.0, 12.0);
+pub const CLIP_GAIN_RANGE_DB: (f64, f64) = (-60.0, 12.0);
 
 /// Maximum project/track name length, in characters (not bytes).
 pub const MAX_NAME_CHARS: usize = 100;
@@ -153,7 +153,7 @@ pub struct Clip {
     /// `fade_in_frames + fade_out_frames` must not pass `length_frames`.
     pub fade_out_frames: u64,
     /// Clip gain in dB, within [`CLIP_GAIN_RANGE_DB`].
-    pub gain_db: f32,
+    pub gain_db: f64,
 }
 
 /// A tempo that holds from `beat` until the next point.
@@ -192,9 +192,9 @@ pub struct Track {
     /// Display color, `#rrggbb`.
     pub color: String,
     /// Channel volume in dB, within [`VOLUME_RANGE_DB`].
-    pub volume_db: f32,
+    pub volume_db: f64,
     /// Constant-power pan position, −1 (left) to +1 (right).
-    pub pan: f32,
+    pub pan: f64,
     /// Channel mute.
     pub muted: bool,
     /// Channel solo.
@@ -969,7 +969,7 @@ mod tests {
             |p| p.meter_map[1].bar = 0,
             |p| p.meter_map.clear(),
             |p| p.name = "   ".into(),
-            |p| p.tracks[0].volume_db = f32::NAN,
+            |p| p.tracks[0].volume_db = f64::NAN,
             |p| p.tracks[0].pan = 1.5,
             |p| p.tracks[0].color = "red".into(),
             |p| p.updated_at_ms = p.created_at_ms - 1,
@@ -989,7 +989,7 @@ mod tests {
             |p| p.tracks[0].clips[0].fade_out_frames = u64::MAX,
             |p| p.tracks[0].clips[0].gain_db = 12.5,
             |p| p.tracks[0].clips[0].gain_db = -61.0,
-            |p| p.tracks[0].clips[0].gain_db = f32::NAN,
+            |p| p.tracks[0].clips[0].gain_db = f64::NAN,
             |p| {
                 let clip = p.tracks[0].clips.remove(0);
                 p.tracks[1].clips.push(clip); // an instrument track

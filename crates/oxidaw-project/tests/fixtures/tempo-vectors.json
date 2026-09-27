@@ -1,5 +1,5 @@
 {
-  "about": "Shared tempo-map conversion vectors (docs/adr/0010-tempo-map.md). Expected values were computed with exact rational arithmetic; the Rust (oxidaw-project::tempo) and TypeScript (web/src/lib/project/tempo.ts) implementations must both reproduce them. barBeat rows are [beat, bar, gridBeat], all 0-based.",
+  "about": "Shared tempo-map conversion vectors (docs/adr/0010-tempo-map.md). Expected values were computed with exact rational arithmetic; the Rust (oxidaw-project::tempo) and TypeScript (web/src/lib/project/tempo.ts) implementations must both reproduce them. engineSegments rows are [startFrame, secondsPerBeat], one per tempo point (ADR-0018 \u00a72). barBeat rows are [beat, bar, gridBeat], all 0-based.",
   "cases": [
     {
       "name": "constant 120 BPM, 4/4, 48 kHz",
@@ -105,6 +105,12 @@
           39.75,
           9,
           3
+        ]
+      ],
+      "engineSegments": [
+        [
+          0,
+          0.5
         ]
       ]
     },
@@ -221,6 +227,20 @@
           20,
           5,
           0
+        ]
+      ],
+      "engineSegments": [
+        [
+          0,
+          0.6
+        ],
+        [
+          171990,
+          0.42857142857142855
+        ],
+        [
+          299565,
+          1.0
         ]
       ]
     },
@@ -369,6 +389,16 @@
           5,
           2
         ]
+      ],
+      "engineSegments": [
+        [
+          0,
+          3.0
+        ],
+        [
+          2880000,
+          0.06006006006006006
+        ]
       ]
     },
     {
@@ -443,6 +473,16 @@
           2,
           0,
           2
+        ]
+      ],
+      "engineSegments": [
+        [
+          0,
+          0.5
+        ],
+        [
+          4000,
+          1.0
         ]
       ]
     }

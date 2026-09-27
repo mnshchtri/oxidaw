@@ -33,11 +33,11 @@ use crate::metronome::{ClickSource, Metronome};
 use crate::shm::{
     self, BufferEntry, ClipEntry, Command, ShmView, Telemetry, CAPTURE_RECORD_BYTES,
     CAPTURE_RECORD_HEADER_BYTES, CAPTURE_STOPPED, CMD_ARRANGEMENT_SWAP, CMD_CAPTURE,
-    CMD_EFFECT_ENABLED, CMD_EFFECT_PARAM, CMD_METRONOME, CMD_METRONOME_GAIN, CMD_SET_FREQUENCY,
-    CMD_SET_GAIN, CMD_TRACK_GAIN, CMD_TRACK_MONITOR, CMD_TRACK_PAN, CMD_TRANSPORT_PLAY,
-    CMD_TRANSPORT_SEEK, CMD_TRANSPORT_STOP, COMMAND_RING_OVERFLOW_SEEN, COUNTING_IN,
-    DEFAULT_SECONDS_PER_BEAT, ENGINE_READY, INPUT_METER_INDEX, MAX_TRACKS, OUTPUT_CLIPPED, PLAYING,
-    RENDER_QUANTUM,
+    CMD_EFFECT_ENABLED, CMD_EFFECT_PARAM, CMD_METRONOME, CMD_METRONOME_GAIN, CMD_SETTLE,
+    CMD_SET_FREQUENCY, CMD_SET_GAIN, CMD_TRACK_GAIN, CMD_TRACK_MONITOR, CMD_TRACK_PAN,
+    CMD_TRANSPORT_PLAY, CMD_TRANSPORT_SEEK, CMD_TRANSPORT_STOP, COMMAND_RING_OVERFLOW_SEEN,
+    COUNTING_IN, DEFAULT_SECONDS_PER_BEAT, ENGINE_READY, INPUT_METER_INDEX, MAX_TRACKS,
+    OUTPUT_CLIPPED, PLAYING, RENDER_QUANTUM,
 };
 use oxidaw_dsp::effect::ProcessContext;
 use oxidaw_dsp::fade;
@@ -412,6 +412,7 @@ impl Engine {
             }
             CMD_METRONOME => self.metronome.enabled = cmd.value != 0.0,
             CMD_METRONOME_GAIN => self.metronome.set_gain(cmd.value),
+            CMD_SETTLE => self.settle(),
             CMD_TRANSPORT_SEEK => self.playhead = u64::from(cmd.target_id),
             CMD_ARRANGEMENT_SWAP => {
                 self.arrangement_generation = cmd.target_id;
@@ -727,6 +728,21 @@ impl Engine {
     fn frames_to_loop_end(&self) -> Option<u64> {
         let (_, end) = self.loop_region?;
         (self.rolling() && self.playhead < end).then(|| end - self.playhead)
+    }
+
+    /// `CMD_SETTLE`: every engine-level smoother jumps to its target, so
+    /// an offline render starts from the mix a session would have settled
+    /// on (ADR-0018 §1). Effects start settled already.
+    fn settle(&mut self) {
+        for smoother in [&mut self.freq_smoother, &mut self.gain_smoother] {
+            smoother.snap_to(smoother.target());
+        }
+        for track in &mut self.tracks {
+            for smoother in &mut track.smoothers {
+                smoother.snap_to(smoother.target());
+            }
+        }
+        self.metronome.settle();
     }
 
     /// Whether the song is playing: the transport runs and no count-in is
@@ -2315,6 +2331,35 @@ mod tests {
             let expected = if i % 4 == 0 { 6 } else { 4 };
             assert_eq!(zero_crossings(&samples, at), expected, "click {i}");
         }
+    }
+
+    #[test]
+    fn settle_skips_the_ramps() {
+        let mut region = new_region();
+        let view = unsafe { view_of(&mut region) };
+        view.init(SAMPLE_RATE as u32);
+        // The test tone at its default gain, so there's something to ramp.
+        let mut engine = Engine::new(SAMPLE_RATE);
+        let mut memory = Vec::new();
+        add_buffer(view, &mut memory, 0, &[1.0; 256], 1);
+        view.write_arrangement(1, &[clip(0, 0, 0, 256)]);
+        view.push_command(cmd(CMD_SET_GAIN, 0, 0.0)).unwrap();
+        view.push_command(cmd(CMD_TRACK_GAIN, 0, 0.0)).unwrap();
+        view.push_command(cmd(CMD_ARRANGEMENT_SWAP, 1, 0.0))
+            .unwrap();
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+        let ramped = render(&mut engine, view, &memory, 128);
+        assert!(ramped[0] != 0.0, "without settling the first frames ramp");
+
+        let mut settled_engine = Engine::new(SAMPLE_RATE);
+        view.push_command(cmd(CMD_SET_GAIN, 0, 0.0)).unwrap();
+        view.push_command(cmd(CMD_TRACK_GAIN, 0, 0.0)).unwrap();
+        view.push_command(cmd(CMD_ARRANGEMENT_SWAP, 1, 0.0))
+            .unwrap();
+        view.push_command(cmd(CMD_SETTLE, 0, 0.0)).unwrap();
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+        let settled = render(&mut settled_engine, view, &memory, 128);
+        assert!(settled.iter().all(|&s| s == 0.0), "{:?}", &settled[..8]);
     }
 
     #[test]

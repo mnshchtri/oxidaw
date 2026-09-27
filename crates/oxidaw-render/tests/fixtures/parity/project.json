@@ -1,0 +1,334 @@
+{
+  "schemaVersion": 8,
+  "id": "0a170000-0000-4000-8000-000000000003",
+  "name": "Parity fixture",
+  "createdAtMs": 1790000000000,
+  "updatedAtMs": 1790000000000,
+  "tempoMap": [
+    {
+      "beat": 0,
+      "bpm": 120
+    },
+    {
+      "beat": 2,
+      "bpm": 150
+    },
+    {
+      "beat": 5,
+      "bpm": 96
+    }
+  ],
+  "meterMap": [
+    {
+      "bar": 0,
+      "numerator": 4,
+      "denominator": 4
+    },
+    {
+      "bar": 1,
+      "numerator": 3,
+      "denominator": 4
+    }
+  ],
+  "sampleRate": 48000,
+  "tracks": [
+    {
+      "id": "0a170000-0000-4000-8000-00000000000d",
+      "name": "Pluck",
+      "kind": "audio",
+      "color": "#ffb020",
+      "volumeDb": -2,
+      "pan": -0.4,
+      "muted": false,
+      "soloed": false,
+      "input": "in1",
+      "monitor": false,
+      "clips": [
+        {
+          "id": "0a170000-0000-4000-8000-000000000004",
+          "assetId": "0a170000-0000-4000-8000-000000000001",
+          "startBeat": 0,
+          "offsetFrames": 0,
+          "lengthFrames": 28800,
+          "muted": false,
+          "lane": 0,
+          "fadeInFrames": 480,
+          "fadeOutFrames": 2400,
+          "gainDb": -1.5,
+          "name": "Pluck 1"
+        },
+        {
+          "id": "0a170000-0000-4000-8000-000000000005",
+          "assetId": "0a170000-0000-4000-8000-000000000001",
+          "startBeat": 1,
+          "offsetFrames": 1000,
+          "lengthFrames": 2000,
+          "muted": false,
+          "lane": 1,
+          "fadeInFrames": 0,
+          "fadeOutFrames": 0,
+          "gainDb": 0,
+          "name": "Hidden"
+        },
+        {
+          "id": "0a170000-0000-4000-8000-000000000006",
+          "assetId": "0a170000-0000-4000-8000-000000000001",
+          "startBeat": 1,
+          "offsetFrames": 4800,
+          "lengthFrames": 24000,
+          "muted": false,
+          "lane": 0,
+          "fadeInFrames": 0,
+          "fadeOutFrames": 0,
+          "gainDb": 0,
+          "name": "Pluck 2"
+        },
+        {
+          "id": "0a170000-0000-4000-8000-000000000007",
+          "assetId": "0a170000-0000-4000-8000-000000000001",
+          "startBeat": 3,
+          "offsetFrames": 0,
+          "lengthFrames": 10000,
+          "muted": true,
+          "lane": 1,
+          "fadeInFrames": 0,
+          "fadeOutFrames": 0,
+          "gainDb": 0,
+          "name": "Muted"
+        },
+        {
+          "id": "0a170000-0000-4000-8000-000000000008",
+          "assetId": "0a170000-0000-4000-8000-000000000001",
+          "startBeat": 3.5,
+          "offsetFrames": 0,
+          "lengthFrames": 28800,
+          "muted": false,
+          "lane": 0,
+          "fadeInFrames": 9600,
+          "fadeOutFrames": 4800,
+          "gainDb": 3,
+          "name": "Pluck 3"
+        }
+      ],
+      "effects": [
+        {
+          "id": "0a170000-0000-4000-8000-000000000009",
+          "type": "eq3",
+          "enabled": true,
+          "params": {
+            "low_gain": 4,
+            "mid_freq": 1800,
+            "mid_gain": -3
+          }
+        },
+        {
+          "id": "0a170000-0000-4000-8000-00000000000a",
+          "type": "compressor",
+          "enabled": true,
+          "params": {
+            "threshold": -24,
+            "ratio": 3,
+            "attack": 5,
+            "release": 80,
+            "makeup": 4
+          }
+        },
+        {
+          "id": "0a170000-0000-4000-8000-00000000000b",
+          "type": "gate",
+          "enabled": true,
+          "params": {
+            "threshold": -50,
+            "range": -30,
+            "hold": 20
+          }
+        },
+        {
+          "id": "0a170000-0000-4000-8000-00000000000c",
+          "type": "distortion",
+          "enabled": true,
+          "params": {
+            "drive": 18,
+            "shape": 2,
+            "tone": 8000,
+            "mix": 60
+          }
+        }
+      ]
+    },
+    {
+      "id": "0a170000-0000-4000-8000-000000000014",
+      "name": "Pad",
+      "kind": "audio",
+      "color": "#2fd9c4",
+      "volumeDb": 0,
+      "pan": 0.3,
+      "muted": false,
+      "soloed": false,
+      "input": "in1",
+      "monitor": false,
+      "clips": [
+        {
+          "id": "0a170000-0000-4000-8000-00000000000e",
+          "assetId": "0a170000-0000-4000-8000-000000000002",
+          "startBeat": 2.5,
+          "offsetFrames": 2400,
+          "lengthFrames": 26000,
+          "muted": false,
+          "lane": 0,
+          "fadeInFrames": 1200,
+          "fadeOutFrames": 6000,
+          "gainDb": 2.5,
+          "name": "Pad 1"
+        },
+        {
+          "id": "0a170000-0000-4000-8000-00000000000f",
+          "assetId": "0a170000-0000-4000-8000-000000000002",
+          "startBeat": 5.5,
+          "offsetFrames": 0,
+          "lengthFrames": 28800,
+          "muted": false,
+          "lane": 0,
+          "fadeInFrames": 0,
+          "fadeOutFrames": 0,
+          "gainDb": -4,
+          "name": "Pad 2"
+        }
+      ],
+      "effects": [
+        {
+          "id": "0a170000-0000-4000-8000-000000000010",
+          "type": "parametric_eq",
+          "enabled": true,
+          "params": {
+            "band1_shape": 1,
+            "band1_freq": 150,
+            "band1_gain": 3,
+            "band3_gain": -2.5
+          }
+        },
+        {
+          "id": "0a170000-0000-4000-8000-000000000011",
+          "type": "delay",
+          "enabled": true,
+          "params": {
+            "sync": 3,
+            "feedback": 45,
+            "mode": 1,
+            "mix": 35
+          }
+        },
+        {
+          "id": "0a170000-0000-4000-8000-000000000012",
+          "type": "chorus",
+          "enabled": true,
+          "params": {
+            "rate": 1.2,
+            "depth": 3,
+            "mix": 40
+          }
+        },
+        {
+          "id": "0a170000-0000-4000-8000-000000000013",
+          "type": "eq3",
+          "enabled": false,
+          "params": {
+            "high_gain": 6
+          }
+        }
+      ]
+    },
+    {
+      "id": "0a170000-0000-4000-8000-000000000016",
+      "name": "Muted",
+      "kind": "audio",
+      "color": "#ff4f9a",
+      "volumeDb": 0,
+      "pan": 0,
+      "muted": true,
+      "soloed": false,
+      "input": "in1",
+      "monitor": false,
+      "clips": [
+        {
+          "id": "0a170000-0000-4000-8000-000000000015",
+          "assetId": "0a170000-0000-4000-8000-000000000002",
+          "startBeat": 0,
+          "offsetFrames": 0,
+          "lengthFrames": 20000,
+          "muted": false,
+          "lane": 0,
+          "fadeInFrames": 0,
+          "fadeOutFrames": 0,
+          "gainDb": 0,
+          "name": "Silent"
+        }
+      ],
+      "effects": []
+    },
+    {
+      "id": "0a170000-0000-4000-8000-000000000017",
+      "name": "Keys",
+      "kind": "instrument",
+      "color": "#8a7dff",
+      "volumeDb": -3,
+      "pan": 0,
+      "muted": false,
+      "soloed": false,
+      "input": "in1",
+      "monitor": false,
+      "clips": [],
+      "effects": []
+    }
+  ],
+  "assets": [
+    {
+      "id": "0a170000-0000-4000-8000-000000000001",
+      "name": "Pluck",
+      "fileName": "pluck-mono-44k.wav",
+      "mimeType": "audio/wav",
+      "sizeBytes": 52964,
+      "sourceSampleRate": 44100,
+      "channels": 1,
+      "frames": 28800
+    },
+    {
+      "id": "0a170000-0000-4000-8000-000000000002",
+      "name": "Pad",
+      "fileName": "pad-stereo-48k.wav",
+      "mimeType": "audio/wav",
+      "sizeBytes": 115244,
+      "sourceSampleRate": 48000,
+      "channels": 2,
+      "frames": 28800
+    }
+  ],
+  "loop": {
+    "startBeat": 1,
+    "endBeat": 3
+  },
+  "loopEnabled": true,
+  "punchEnabled": false,
+  "masterEffects": [
+    {
+      "id": "0a170000-0000-4000-8000-000000000018",
+      "type": "limiter",
+      "enabled": true,
+      "params": {
+        "input": 3,
+        "ceiling": -0.5,
+        "release": 60
+      }
+    },
+    {
+      "id": "0a170000-0000-4000-8000-000000000019",
+      "type": "reverb",
+      "enabled": true,
+      "params": {
+        "predelay": 20,
+        "decay": 1500,
+        "mix": 20
+      }
+    }
+  ]
+}

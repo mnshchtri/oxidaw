@@ -1,0 +1,2267 @@
+{
+  "about": "Shared playback-span vectors (ADR-0016 §3, ADR-0018 §2). Expected spans come from web/src/lib/audio/visible-spans.ts, whose own tests check them by hand; oxidaw-render must reproduce them. Clip fields are frames; `silent` marks the punch hole.",
+  "cases": [
+    {
+      "name": "clips apart",
+      "autoFrames": 10,
+      "clips": [
+        {
+          "start": 0,
+          "length": 100,
+          "muted": false,
+          "fadeIn": 5,
+          "fadeOut": 7,
+          "silent": false
+        },
+        {
+          "start": 200,
+          "length": 50,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [
+          {
+            "start": 0,
+            "end": 100,
+            "fadeIn": 5,
+            "fadeOut": 7
+          }
+        ],
+        [
+          {
+            "start": 200,
+            "end": 250,
+            "fadeIn": 0,
+            "fadeOut": 0
+          }
+        ]
+      ]
+    },
+    {
+      "name": "overlap at the end",
+      "autoFrames": 10,
+      "clips": [
+        {
+          "start": 0,
+          "length": 100,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 60,
+          "length": 100,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [
+          {
+            "start": 0,
+            "end": 70,
+            "fadeIn": 0,
+            "fadeOut": 10
+          }
+        ],
+        [
+          {
+            "start": 60,
+            "end": 160,
+            "fadeIn": 10,
+            "fadeOut": 0
+          }
+        ]
+      ]
+    },
+    {
+      "name": "nested on top",
+      "autoFrames": 10,
+      "clips": [
+        {
+          "start": 0,
+          "length": 300,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 100,
+          "length": 100,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [
+          {
+            "start": 0,
+            "end": 110,
+            "fadeIn": 0,
+            "fadeOut": 10
+          },
+          {
+            "start": 190,
+            "end": 300,
+            "fadeIn": 10,
+            "fadeOut": 0
+          }
+        ],
+        [
+          {
+            "start": 100,
+            "end": 200,
+            "fadeIn": 10,
+            "fadeOut": 10
+          }
+        ]
+      ]
+    },
+    {
+      "name": "covered by several",
+      "autoFrames": 10,
+      "clips": [
+        {
+          "start": 10,
+          "length": 80,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 0,
+          "length": 50,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 50,
+          "length": 50,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [],
+        [
+          {
+            "start": 0,
+            "end": 50,
+            "fadeIn": 0,
+            "fadeOut": 0
+          }
+        ],
+        [
+          {
+            "start": 50,
+            "end": 100,
+            "fadeIn": 0,
+            "fadeOut": 0
+          }
+        ]
+      ]
+    },
+    {
+      "name": "gaps between covering clips",
+      "autoFrames": 10,
+      "clips": [
+        {
+          "start": 0,
+          "length": 100,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 10,
+          "length": 10,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 50,
+          "length": 10,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 90,
+          "length": 30,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [
+          {
+            "start": 0,
+            "end": 15,
+            "fadeIn": 0,
+            "fadeOut": 5
+          },
+          {
+            "start": 15,
+            "end": 55,
+            "fadeIn": 5,
+            "fadeOut": 5
+          },
+          {
+            "start": 55,
+            "end": 100,
+            "fadeIn": 5,
+            "fadeOut": 10
+          }
+        ],
+        [
+          {
+            "start": 10,
+            "end": 20,
+            "fadeIn": 5,
+            "fadeOut": 5
+          }
+        ],
+        [
+          {
+            "start": 50,
+            "end": 60,
+            "fadeIn": 5,
+            "fadeOut": 5
+          }
+        ],
+        [
+          {
+            "start": 90,
+            "end": 120,
+            "fadeIn": 10,
+            "fadeOut": 0
+          }
+        ]
+      ]
+    },
+    {
+      "name": "own fade becomes the crossfade",
+      "autoFrames": 10,
+      "clips": [
+        {
+          "start": 0,
+          "length": 300,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 100,
+          "length": 200,
+          "muted": false,
+          "fadeIn": 60,
+          "fadeOut": 0,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [
+          {
+            "start": 0,
+            "end": 160,
+            "fadeIn": 0,
+            "fadeOut": 60
+          }
+        ],
+        [
+          {
+            "start": 100,
+            "end": 300,
+            "fadeIn": 60,
+            "fadeOut": 0
+          }
+        ]
+      ]
+    },
+    {
+      "name": "half the upper span",
+      "autoFrames": 10,
+      "clips": [
+        {
+          "start": 0,
+          "length": 100,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 50,
+          "length": 12,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [
+          {
+            "start": 0,
+            "end": 56,
+            "fadeIn": 0,
+            "fadeOut": 6
+          },
+          {
+            "start": 56,
+            "end": 100,
+            "fadeIn": 6,
+            "fadeOut": 0
+          }
+        ],
+        [
+          {
+            "start": 50,
+            "end": 62,
+            "fadeIn": 6,
+            "fadeOut": 6
+          }
+        ]
+      ]
+    },
+    {
+      "name": "audio under the upper clip",
+      "autoFrames": 10,
+      "clips": [
+        {
+          "start": 0,
+          "length": 54,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 50,
+          "length": 100,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [
+          {
+            "start": 0,
+            "end": 54,
+            "fadeIn": 0,
+            "fadeOut": 4
+          }
+        ],
+        [
+          {
+            "start": 50,
+            "end": 150,
+            "fadeIn": 4,
+            "fadeOut": 0
+          }
+        ]
+      ]
+    },
+    {
+      "name": "comp",
+      "autoFrames": 10,
+      "clips": [
+        {
+          "start": 0,
+          "length": 300,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 0,
+          "length": 300,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 0,
+          "length": 300,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 100,
+          "length": 100,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [],
+        [],
+        [
+          {
+            "start": 0,
+            "end": 110,
+            "fadeIn": 0,
+            "fadeOut": 10
+          },
+          {
+            "start": 190,
+            "end": 300,
+            "fadeIn": 10,
+            "fadeOut": 0
+          }
+        ],
+        [
+          {
+            "start": 100,
+            "end": 200,
+            "fadeIn": 10,
+            "fadeOut": 10
+          }
+        ]
+      ]
+    },
+    {
+      "name": "crossfade wins over the own fade",
+      "autoFrames": 10,
+      "clips": [
+        {
+          "start": 50,
+          "length": 100,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 0,
+          "length": 60,
+          "muted": false,
+          "fadeIn": 55,
+          "fadeOut": 0,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [
+          {
+            "start": 50,
+            "end": 150,
+            "fadeIn": 10,
+            "fadeOut": 0
+          }
+        ],
+        [
+          {
+            "start": 0,
+            "end": 60,
+            "fadeIn": 50,
+            "fadeOut": 10
+          }
+        ]
+      ]
+    },
+    {
+      "name": "muted clip",
+      "autoFrames": 10,
+      "clips": [
+        {
+          "start": 0,
+          "length": 300,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 100,
+          "length": 100,
+          "muted": true,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [
+          {
+            "start": 0,
+            "end": 300,
+            "fadeIn": 0,
+            "fadeOut": 0
+          }
+        ],
+        []
+      ]
+    },
+    {
+      "name": "punch hole",
+      "autoFrames": 10,
+      "clips": [
+        {
+          "start": 0,
+          "length": 300,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 100,
+          "length": 100,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": true
+        }
+      ],
+      "expected": [
+        [
+          {
+            "start": 0,
+            "end": 110,
+            "fadeIn": 0,
+            "fadeOut": 10
+          },
+          {
+            "start": 190,
+            "end": 300,
+            "fadeIn": 10,
+            "fadeOut": 0
+          }
+        ],
+        [
+          {
+            "start": 100,
+            "end": 200,
+            "fadeIn": 10,
+            "fadeOut": 10
+          }
+        ]
+      ]
+    },
+    {
+      "name": "no room for a crossfade",
+      "autoFrames": 10,
+      "clips": [
+        {
+          "start": 0,
+          "length": 100,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 50,
+          "length": 1,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [
+          {
+            "start": 0,
+            "end": 50,
+            "fadeIn": 0,
+            "fadeOut": 0
+          },
+          {
+            "start": 51,
+            "end": 100,
+            "fadeIn": 0,
+            "fadeOut": 0
+          }
+        ],
+        [
+          {
+            "start": 50,
+            "end": 51,
+            "fadeIn": 0,
+            "fadeOut": 0
+          }
+        ]
+      ]
+    },
+    {
+      "name": "touching clips",
+      "autoFrames": 480,
+      "clips": [
+        {
+          "start": 0,
+          "length": 48000,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 100,
+          "silent": false
+        },
+        {
+          "start": 48000,
+          "length": 48000,
+          "muted": false,
+          "fadeIn": 30,
+          "fadeOut": 0,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [
+          {
+            "start": 0,
+            "end": 48000,
+            "fadeIn": 0,
+            "fadeOut": 100
+          }
+        ],
+        [
+          {
+            "start": 48000,
+            "end": 96000,
+            "fadeIn": 30,
+            "fadeOut": 0
+          }
+        ]
+      ]
+    },
+    {
+      "name": "empty clip",
+      "autoFrames": 10,
+      "clips": [
+        {
+          "start": 0,
+          "length": 0,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 0,
+          "length": 50,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [],
+        [
+          {
+            "start": 0,
+            "end": 50,
+            "fadeIn": 0,
+            "fadeOut": 0
+          }
+        ]
+      ]
+    },
+    {
+      "name": "random stack 1",
+      "autoFrames": 19,
+      "clips": [
+        {
+          "start": 305,
+          "length": 123,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": true
+        },
+        {
+          "start": 275,
+          "length": 307,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 183,
+          "length": 388,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 184,
+          "silent": false
+        },
+        {
+          "start": 391,
+          "length": 259,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": true
+        },
+        {
+          "start": 39,
+          "length": 131,
+          "muted": false,
+          "fadeIn": 99,
+          "fadeOut": 9,
+          "silent": false
+        },
+        {
+          "start": 485,
+          "length": 140,
+          "muted": true,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 541,
+          "length": 282,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 159,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [],
+        [],
+        [
+          {
+            "start": 183,
+            "end": 410,
+            "fadeIn": 0,
+            "fadeOut": 19
+          }
+        ],
+        [
+          {
+            "start": 391,
+            "end": 541,
+            "fadeIn": 19,
+            "fadeOut": 0
+          }
+        ],
+        [
+          {
+            "start": 39,
+            "end": 170,
+            "fadeIn": 99,
+            "fadeOut": 9
+          }
+        ],
+        [],
+        [
+          {
+            "start": 541,
+            "end": 823,
+            "fadeIn": 0,
+            "fadeOut": 159
+          }
+        ]
+      ]
+    },
+    {
+      "name": "random stack 2",
+      "autoFrames": 12,
+      "clips": [
+        {
+          "start": 183,
+          "length": 106,
+          "muted": true,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 111,
+          "length": 175,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 2,
+          "silent": false
+        },
+        {
+          "start": 586,
+          "length": 293,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 107,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [],
+        [
+          {
+            "start": 111,
+            "end": 286,
+            "fadeIn": 0,
+            "fadeOut": 2
+          }
+        ],
+        [
+          {
+            "start": 586,
+            "end": 879,
+            "fadeIn": 0,
+            "fadeOut": 107
+          }
+        ]
+      ]
+    },
+    {
+      "name": "random stack 3",
+      "autoFrames": 22,
+      "clips": [
+        {
+          "start": 550,
+          "length": 236,
+          "muted": false,
+          "fadeIn": 119,
+          "fadeOut": 97,
+          "silent": false
+        },
+        {
+          "start": 97,
+          "length": 119,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [
+          {
+            "start": 550,
+            "end": 786,
+            "fadeIn": 119,
+            "fadeOut": 97
+          }
+        ],
+        [
+          {
+            "start": 97,
+            "end": 216,
+            "fadeIn": 0,
+            "fadeOut": 0
+          }
+        ]
+      ]
+    },
+    {
+      "name": "random stack 4",
+      "autoFrames": 40,
+      "clips": [
+        {
+          "start": 362,
+          "length": 230,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 239,
+          "length": 390,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [],
+        [
+          {
+            "start": 239,
+            "end": 629,
+            "fadeIn": 0,
+            "fadeOut": 0
+          }
+        ]
+      ]
+    },
+    {
+      "name": "random stack 5",
+      "autoFrames": 24,
+      "clips": [
+        {
+          "start": 154,
+          "length": 65,
+          "muted": false,
+          "fadeIn": 23,
+          "fadeOut": 17,
+          "silent": false
+        },
+        {
+          "start": 373,
+          "length": 388,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": true
+        },
+        {
+          "start": 445,
+          "length": 396,
+          "muted": false,
+          "fadeIn": 261,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 351,
+          "length": 244,
+          "muted": true,
+          "fadeIn": 0,
+          "fadeOut": 156,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [
+          {
+            "start": 154,
+            "end": 219,
+            "fadeIn": 23,
+            "fadeOut": 17
+          }
+        ],
+        [
+          {
+            "start": 373,
+            "end": 445,
+            "fadeIn": 0,
+            "fadeOut": 0
+          }
+        ],
+        [
+          {
+            "start": 445,
+            "end": 841,
+            "fadeIn": 261,
+            "fadeOut": 0
+          }
+        ],
+        []
+      ]
+    },
+    {
+      "name": "random stack 6",
+      "autoFrames": 1,
+      "clips": [
+        {
+          "start": 494,
+          "length": 243,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 387,
+          "length": 378,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 490,
+          "length": 44,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [],
+        [
+          {
+            "start": 387,
+            "end": 491,
+            "fadeIn": 0,
+            "fadeOut": 1
+          },
+          {
+            "start": 533,
+            "end": 765,
+            "fadeIn": 1,
+            "fadeOut": 0
+          }
+        ],
+        [
+          {
+            "start": 490,
+            "end": 534,
+            "fadeIn": 1,
+            "fadeOut": 1
+          }
+        ]
+      ]
+    },
+    {
+      "name": "random stack 7",
+      "autoFrames": 37,
+      "clips": [
+        {
+          "start": 3,
+          "length": 54,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 403,
+          "length": 208,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 223,
+          "length": 390,
+          "muted": false,
+          "fadeIn": 176,
+          "fadeOut": 0,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [
+          {
+            "start": 3,
+            "end": 57,
+            "fadeIn": 0,
+            "fadeOut": 0
+          }
+        ],
+        [],
+        [
+          {
+            "start": 223,
+            "end": 613,
+            "fadeIn": 176,
+            "fadeOut": 0
+          }
+        ]
+      ]
+    },
+    {
+      "name": "random stack 8",
+      "autoFrames": 38,
+      "clips": [
+        {
+          "start": 81,
+          "length": 353,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 166,
+          "length": 68,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 45,
+          "silent": false
+        },
+        {
+          "start": 377,
+          "length": 380,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 260,
+          "length": 57,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 4,
+          "silent": true
+        },
+        {
+          "start": 431,
+          "length": 266,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 374,
+          "length": 10,
+          "muted": true,
+          "fadeIn": 1,
+          "fadeOut": 0,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [
+          {
+            "start": 81,
+            "end": 200,
+            "fadeIn": 0,
+            "fadeOut": 34
+          },
+          {
+            "start": 200,
+            "end": 288,
+            "fadeIn": 34,
+            "fadeOut": 28
+          },
+          {
+            "start": 289,
+            "end": 404,
+            "fadeIn": 28,
+            "fadeOut": 27
+          }
+        ],
+        [
+          {
+            "start": 166,
+            "end": 234,
+            "fadeIn": 34,
+            "fadeOut": 34
+          }
+        ],
+        [
+          {
+            "start": 377,
+            "end": 469,
+            "fadeIn": 27,
+            "fadeOut": 38
+          },
+          {
+            "start": 659,
+            "end": 757,
+            "fadeIn": 38,
+            "fadeOut": 0
+          }
+        ],
+        [
+          {
+            "start": 260,
+            "end": 317,
+            "fadeIn": 28,
+            "fadeOut": 28
+          }
+        ],
+        [
+          {
+            "start": 431,
+            "end": 697,
+            "fadeIn": 38,
+            "fadeOut": 38
+          }
+        ],
+        []
+      ]
+    },
+    {
+      "name": "random stack 9",
+      "autoFrames": 5,
+      "clips": [
+        {
+          "start": 335,
+          "length": 348,
+          "muted": true,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 25,
+          "length": 94,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 41,
+          "silent": true
+        }
+      ],
+      "expected": [
+        [],
+        [
+          {
+            "start": 25,
+            "end": 119,
+            "fadeIn": 0,
+            "fadeOut": 41
+          }
+        ]
+      ]
+    },
+    {
+      "name": "random stack 10",
+      "autoFrames": 3,
+      "clips": [
+        {
+          "start": 125,
+          "length": 316,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 272,
+          "length": 313,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 266,
+          "silent": false
+        },
+        {
+          "start": 514,
+          "length": 252,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 64,
+          "length": 135,
+          "muted": false,
+          "fadeIn": 30,
+          "fadeOut": 0,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [
+          {
+            "start": 196,
+            "end": 275,
+            "fadeIn": 3,
+            "fadeOut": 3
+          }
+        ],
+        [
+          {
+            "start": 272,
+            "end": 517,
+            "fadeIn": 3,
+            "fadeOut": 3
+          }
+        ],
+        [
+          {
+            "start": 514,
+            "end": 766,
+            "fadeIn": 3,
+            "fadeOut": 0
+          }
+        ],
+        [
+          {
+            "start": 64,
+            "end": 199,
+            "fadeIn": 30,
+            "fadeOut": 3
+          }
+        ]
+      ]
+    },
+    {
+      "name": "random stack 11",
+      "autoFrames": 27,
+      "clips": [
+        {
+          "start": 372,
+          "length": 286,
+          "muted": false,
+          "fadeIn": 25,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 533,
+          "length": 302,
+          "muted": false,
+          "fadeIn": 291,
+          "fadeOut": 11,
+          "silent": false
+        },
+        {
+          "start": 101,
+          "length": 55,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": true
+        },
+        {
+          "start": 306,
+          "length": 263,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 59,
+          "length": 117,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 84,
+          "silent": false
+        },
+        {
+          "start": 212,
+          "length": 158,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 43,
+          "length": 330,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 287,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [],
+        [
+          {
+            "start": 542,
+            "end": 835,
+            "fadeIn": 27,
+            "fadeOut": 11
+          }
+        ],
+        [],
+        [
+          {
+            "start": 306,
+            "end": 569,
+            "fadeIn": 67,
+            "fadeOut": 27
+          }
+        ],
+        [],
+        [],
+        [
+          {
+            "start": 43,
+            "end": 373,
+            "fadeIn": 0,
+            "fadeOut": 67
+          }
+        ]
+      ]
+    },
+    {
+      "name": "random stack 12",
+      "autoFrames": 3,
+      "clips": [
+        {
+          "start": 420,
+          "length": 43,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 268,
+          "length": 67,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 52,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [
+          {
+            "start": 420,
+            "end": 463,
+            "fadeIn": 0,
+            "fadeOut": 0
+          }
+        ],
+        [
+          {
+            "start": 268,
+            "end": 335,
+            "fadeIn": 0,
+            "fadeOut": 52
+          }
+        ]
+      ]
+    },
+    {
+      "name": "random stack 13",
+      "autoFrames": 36,
+      "clips": [
+        {
+          "start": 263,
+          "length": 80,
+          "muted": true,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 526,
+          "length": 11,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 361,
+          "length": 242,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 490,
+          "length": 222,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [],
+        [],
+        [
+          {
+            "start": 361,
+            "end": 526,
+            "fadeIn": 0,
+            "fadeOut": 36
+          }
+        ],
+        [
+          {
+            "start": 490,
+            "end": 712,
+            "fadeIn": 36,
+            "fadeOut": 0
+          }
+        ]
+      ]
+    },
+    {
+      "name": "random stack 14",
+      "autoFrames": 28,
+      "clips": [
+        {
+          "start": 441,
+          "length": 303,
+          "muted": false,
+          "fadeIn": 94,
+          "fadeOut": 168,
+          "silent": false
+        },
+        {
+          "start": 286,
+          "length": 206,
+          "muted": false,
+          "fadeIn": 35,
+          "fadeOut": 64,
+          "silent": false
+        },
+        {
+          "start": 33,
+          "length": 295,
+          "muted": false,
+          "fadeIn": 173,
+          "fadeOut": 0,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [
+          {
+            "start": 441,
+            "end": 744,
+            "fadeIn": 51,
+            "fadeOut": 168
+          }
+        ],
+        [
+          {
+            "start": 300,
+            "end": 492,
+            "fadeIn": 28,
+            "fadeOut": 51
+          }
+        ],
+        [
+          {
+            "start": 33,
+            "end": 328,
+            "fadeIn": 173,
+            "fadeOut": 28
+          }
+        ]
+      ]
+    },
+    {
+      "name": "random stack 15",
+      "autoFrames": 24,
+      "clips": [
+        {
+          "start": 598,
+          "length": 29,
+          "muted": false,
+          "fadeIn": 18,
+          "fadeOut": 8,
+          "silent": false
+        },
+        {
+          "start": 70,
+          "length": 144,
+          "muted": false,
+          "fadeIn": 118,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 392,
+          "length": 167,
+          "muted": false,
+          "fadeIn": 18,
+          "fadeOut": 0,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [
+          {
+            "start": 598,
+            "end": 627,
+            "fadeIn": 18,
+            "fadeOut": 8
+          }
+        ],
+        [
+          {
+            "start": 70,
+            "end": 214,
+            "fadeIn": 118,
+            "fadeOut": 0
+          }
+        ],
+        [
+          {
+            "start": 392,
+            "end": 559,
+            "fadeIn": 18,
+            "fadeOut": 0
+          }
+        ]
+      ]
+    },
+    {
+      "name": "random stack 16",
+      "autoFrames": 40,
+      "clips": [
+        {
+          "start": 273,
+          "length": 280,
+          "muted": true,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 289,
+          "length": 393,
+          "muted": false,
+          "fadeIn": 108,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 205,
+          "length": 258,
+          "muted": false,
+          "fadeIn": 25,
+          "fadeOut": 0,
+          "silent": true
+        }
+      ],
+      "expected": [
+        [],
+        [
+          {
+            "start": 423,
+            "end": 682,
+            "fadeIn": 40,
+            "fadeOut": 0
+          }
+        ],
+        [
+          {
+            "start": 205,
+            "end": 463,
+            "fadeIn": 25,
+            "fadeOut": 40
+          }
+        ]
+      ]
+    },
+    {
+      "name": "random stack 17",
+      "autoFrames": 10,
+      "clips": [
+        {
+          "start": 299,
+          "length": 188,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 476,
+          "length": 115,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 59,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [
+          {
+            "start": 299,
+            "end": 486,
+            "fadeIn": 0,
+            "fadeOut": 10
+          }
+        ],
+        [
+          {
+            "start": 476,
+            "end": 591,
+            "fadeIn": 10,
+            "fadeOut": 59
+          }
+        ]
+      ]
+    },
+    {
+      "name": "random stack 18",
+      "autoFrames": 21,
+      "clips": [
+        {
+          "start": 40,
+          "length": 12,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 211,
+          "length": 348,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 466,
+          "length": 144,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 192,
+          "length": 373,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 417,
+          "length": 362,
+          "muted": true,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 255,
+          "length": 7,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 2,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [
+          {
+            "start": 40,
+            "end": 52,
+            "fadeIn": 0,
+            "fadeOut": 0
+          }
+        ],
+        [],
+        [
+          {
+            "start": 544,
+            "end": 610,
+            "fadeIn": 21,
+            "fadeOut": 0
+          }
+        ],
+        [
+          {
+            "start": 192,
+            "end": 258,
+            "fadeIn": 0,
+            "fadeOut": 3
+          },
+          {
+            "start": 259,
+            "end": 565,
+            "fadeIn": 3,
+            "fadeOut": 21
+          }
+        ],
+        [],
+        [
+          {
+            "start": 255,
+            "end": 262,
+            "fadeIn": 3,
+            "fadeOut": 3
+          }
+        ]
+      ]
+    },
+    {
+      "name": "random stack 19",
+      "autoFrames": 11,
+      "clips": [
+        {
+          "start": 302,
+          "length": 7,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 30,
+          "length": 331,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 109,
+          "length": 398,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 506,
+          "length": 232,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 120,
+          "length": 236,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 175,
+          "silent": false
+        },
+        {
+          "start": 271,
+          "length": 338,
+          "muted": false,
+          "fadeIn": 89,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 232,
+          "length": 291,
+          "muted": false,
+          "fadeIn": 260,
+          "fadeOut": 0,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [],
+        [
+          {
+            "start": 30,
+            "end": 114,
+            "fadeIn": 0,
+            "fadeOut": 5
+          }
+        ],
+        [
+          {
+            "start": 109,
+            "end": 131,
+            "fadeIn": 5,
+            "fadeOut": 11
+          }
+        ],
+        [
+          {
+            "start": 598,
+            "end": 738,
+            "fadeIn": 11,
+            "fadeOut": 0
+          }
+        ],
+        [
+          {
+            "start": 120,
+            "end": 356,
+            "fadeIn": 11,
+            "fadeOut": 124
+          }
+        ],
+        [
+          {
+            "start": 512,
+            "end": 609,
+            "fadeIn": 11,
+            "fadeOut": 11
+          }
+        ],
+        [
+          {
+            "start": 232,
+            "end": 523,
+            "fadeIn": 124,
+            "fadeOut": 11
+          }
+        ]
+      ]
+    },
+    {
+      "name": "random stack 20",
+      "autoFrames": 36,
+      "clips": [
+        {
+          "start": 153,
+          "length": 10,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 511,
+          "length": 194,
+          "muted": false,
+          "fadeIn": 173,
+          "fadeOut": 0,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [
+          {
+            "start": 153,
+            "end": 163,
+            "fadeIn": 0,
+            "fadeOut": 0
+          }
+        ],
+        [
+          {
+            "start": 511,
+            "end": 705,
+            "fadeIn": 173,
+            "fadeOut": 0
+          }
+        ]
+      ]
+    },
+    {
+      "name": "random stack 21",
+      "autoFrames": 32,
+      "clips": [
+        {
+          "start": 403,
+          "length": 240,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 176,
+          "length": 223,
+          "muted": true,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 88,
+          "length": 328,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 299,
+          "silent": false
+        },
+        {
+          "start": 497,
+          "length": 217,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 73,
+          "silent": false
+        },
+        {
+          "start": 472,
+          "length": 266,
+          "muted": false,
+          "fadeIn": 213,
+          "fadeOut": 36,
+          "silent": false
+        },
+        {
+          "start": 442,
+          "length": 189,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 389,
+          "length": 88,
+          "muted": false,
+          "fadeIn": 23,
+          "fadeOut": 0,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [],
+        [],
+        [
+          {
+            "start": 88,
+            "end": 416,
+            "fadeIn": 0,
+            "fadeOut": 27
+          }
+        ],
+        [],
+        [
+          {
+            "start": 599,
+            "end": 738,
+            "fadeIn": 32,
+            "fadeOut": 36
+          }
+        ],
+        [
+          {
+            "start": 445,
+            "end": 631,
+            "fadeIn": 32,
+            "fadeOut": 32
+          }
+        ],
+        [
+          {
+            "start": 389,
+            "end": 477,
+            "fadeIn": 27,
+            "fadeOut": 32
+          }
+        ]
+      ]
+    },
+    {
+      "name": "random stack 22",
+      "autoFrames": 18,
+      "clips": [
+        {
+          "start": 436,
+          "length": 79,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 291,
+          "length": 211,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 18,
+          "silent": false
+        },
+        {
+          "start": 380,
+          "length": 70,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 58,
+          "length": 267,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [
+          {
+            "start": 484,
+            "end": 515,
+            "fadeIn": 18,
+            "fadeOut": 0
+          }
+        ],
+        [
+          {
+            "start": 307,
+            "end": 398,
+            "fadeIn": 18,
+            "fadeOut": 18
+          },
+          {
+            "start": 432,
+            "end": 502,
+            "fadeIn": 18,
+            "fadeOut": 18
+          }
+        ],
+        [
+          {
+            "start": 380,
+            "end": 450,
+            "fadeIn": 18,
+            "fadeOut": 18
+          }
+        ],
+        [
+          {
+            "start": 58,
+            "end": 325,
+            "fadeIn": 0,
+            "fadeOut": 18
+          }
+        ]
+      ]
+    },
+    {
+      "name": "random stack 23",
+      "autoFrames": 3,
+      "clips": [
+        {
+          "start": 455,
+          "length": 265,
+          "muted": false,
+          "fadeIn": 222,
+          "fadeOut": 40,
+          "silent": false
+        },
+        {
+          "start": 412,
+          "length": 20,
+          "muted": false,
+          "fadeIn": 13,
+          "fadeOut": 3,
+          "silent": false
+        },
+        {
+          "start": 557,
+          "length": 367,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 27,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [
+          {
+            "start": 455,
+            "end": 560,
+            "fadeIn": 102,
+            "fadeOut": 3
+          }
+        ],
+        [
+          {
+            "start": 412,
+            "end": 432,
+            "fadeIn": 13,
+            "fadeOut": 3
+          }
+        ],
+        [
+          {
+            "start": 557,
+            "end": 924,
+            "fadeIn": 3,
+            "fadeOut": 27
+          }
+        ]
+      ]
+    },
+    {
+      "name": "random stack 24",
+      "autoFrames": 4,
+      "clips": [
+        {
+          "start": 447,
+          "length": 282,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 106,
+          "silent": false
+        },
+        {
+          "start": 435,
+          "length": 385,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 394,
+          "length": 32,
+          "muted": true,
+          "fadeIn": 4,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 303,
+          "length": 274,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 354,
+          "length": 244,
+          "muted": false,
+          "fadeIn": 0,
+          "fadeOut": 12,
+          "silent": false
+        },
+        {
+          "start": 247,
+          "length": 239,
+          "muted": false,
+          "fadeIn": 232,
+          "fadeOut": 0,
+          "silent": false
+        },
+        {
+          "start": 335,
+          "length": 268,
+          "muted": false,
+          "fadeIn": 150,
+          "fadeOut": 0,
+          "silent": false
+        }
+      ],
+      "expected": [
+        [],
+        [
+          {
+            "start": 599,
+            "end": 820,
+            "fadeIn": 4,
+            "fadeOut": 0
+          }
+        ],
+        [],
+        [],
+        [],
+        [
+          {
+            "start": 247,
+            "end": 469,
+            "fadeIn": 88,
+            "fadeOut": 134
+          }
+        ],
+        [
+          {
+            "start": 335,
+            "end": 603,
+            "fadeIn": 134,
+            "fadeOut": 4
+          }
+        ]
+      ]
+    }
+  ]
+}

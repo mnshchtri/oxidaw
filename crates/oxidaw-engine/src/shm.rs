@@ -166,6 +166,11 @@ pub const CMD_METRONOME: u32 = 7;
 /// Sets the metronome's **linear** gain, clamped to `[0, 1]` and smoothed
 /// (v5).
 pub const CMD_METRONOME_GAIN: u32 = 8;
+/// Every engine-level smoother (test tone, track gain and pan, click gain)
+/// jumps to its target (ADR-0018 §1): an offline render starts from a
+/// settled mix instead of ramping from the defaults. `target_id`/`value`
+/// ignored. A new tag, not a layout change: older engines ignore it.
+pub const CMD_SETTLE: u32 = 9;
 /// Sets track slot `target_id`'s gain, linear, clamped to `[0, 4]` (v2).
 /// Mute/solo arrive already folded in as `0`.
 pub const CMD_TRACK_GAIN: u32 = 256;
@@ -1591,6 +1596,7 @@ mod tests {
         assert_eq!(CLICK_TABLE_OFFSET + 2 * CLICK_TABLE_LEN, SHM_BYTES);
         assert_eq!(CMD_METRONOME, 7);
         assert_eq!(CMD_METRONOME_GAIN, 8);
+        assert_eq!(CMD_SETTLE, 9);
         assert_eq!(COUNTING_IN, 0x10);
     }
 

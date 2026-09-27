@@ -385,7 +385,8 @@ Tags:
 | `6` | `CMD_ARRANGEMENT_SWAP` | generation (`u32`); table = `generation & 1` | ignored |
 | `7` | `CMD_METRONOME` | `0` | `≠ 0` = click on the grid while the transport runs, `0` = off (v5) |
 | `8` | `CMD_METRONOME_GAIN` | `0` | **linear** click gain, clamped `[0, 1]`, smoothed (v5) |
-| `9`–`255` | reserved — transport/global | | |
+| `9` | `CMD_SETTLE` | `0` | ignored — every engine smoother jumps to its target; an offline render sends it before Play (ADR-0018 §1) |
+| `10`–`255` | reserved — transport/global | | |
 | `256` | `CMD_TRACK_GAIN` | track slot | **linear** gain, clamped `[0, 4]`; mute/solo folded in by the UI |
 | `257` | `CMD_TRACK_PAN` | track slot | pan, clamped `[-1, 1]` |
 | `258` | `CMD_EFFECT_PARAM` | `instance_slot << 8 \| param_index` | plain value in the parameter's unit; the effect clamps and smooths it |
