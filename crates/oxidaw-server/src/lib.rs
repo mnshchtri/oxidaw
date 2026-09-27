@@ -8,6 +8,7 @@ pub mod auth;
 pub mod config;
 pub mod error;
 pub mod openapi;
+pub mod projects;
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -106,6 +107,21 @@ pub fn app(state: AppState, config: &Config) -> Router {
         .route("/meta", get(meta))
         .route("/me", get(auth::me))
         .route("/openapi.json", get(openapi::serve))
+        .route("/projects", get(projects::list))
+        .route(
+            "/projects/{id}",
+            get(projects::get)
+                .put(projects::put)
+                .delete(projects::delete)
+                // Documents get more room than other bodies. This layer runs
+                // after the router-wide one, so its limit wins.
+                .layer(DefaultBodyLimit::max(projects::DOCUMENT_LIMIT)),
+        )
+        .route("/projects/{id}/versions", get(projects::versions))
+        .route(
+            "/projects/{id}/versions/{revision}/restore",
+            post(projects::restore),
+        )
         .nest("/auth", auth_routes)
         .fallback(|| async { ApiError::NotFound });
 

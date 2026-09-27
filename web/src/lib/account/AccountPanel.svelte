@@ -4,6 +4,9 @@
   // when signed in. The form switches between signing in and creating an
   // account; passwords are 10 to 128 characters and nothing else. The
   // form opens as a popover under the button.
+  // Signing out uploads unsent changes, then removes the account's
+  // projects from this browser; if the upload fails, it asks first.
+  import { sync } from '../sync/sync.svelte';
   import { account, accountErrorMessage } from './account.svelte';
 
   const PASSWORD_MIN = 10;
@@ -15,6 +18,7 @@
   let password = $state('');
   let busy = $state(false);
   let error = $state<string | null>(null);
+  let unsent = $state(false);
 
   function show(which: 'login' | 'register'): void {
     mode = which;
@@ -38,9 +42,17 @@
     }
   }
 
-  async function signOut(): Promise<void> {
+  async function signOut(force = false): Promise<void> {
     busy = true;
+    error = null;
     try {
+      if (!force && !(await sync.flushAll())) {
+        unsent = true;
+        return;
+      }
+      unsent = false;
+      const user = account.user;
+      if (user) await sync.forget(user.id);
       await account.logout();
     } catch (e) {
       error = accountErrorMessage(e);
@@ -54,9 +66,27 @@
   <div class="account" data-testid="account-panel">
     {#if account.user}
       <span class="email" data-testid="account-email">{account.user.email}</span>
-      <button type="button" disabled={busy} onclick={signOut} data-testid="sign-out-button">
+      <button type="button" disabled={busy} onclick={() => signOut()} data-testid="sign-out-button">
         Sign out
       </button>
+      {#if unsent}
+        <div class="account-form" role="alertdialog" data-testid="unsent-changes">
+          <p>
+            Some changes couldn't be uploaded, and signing out removes your account's projects from
+            this browser. Sign out anyway and lose them?
+          </p>
+          <div class="actions">
+            <span class="spacer"></span>
+            <button type="button" onclick={() => (unsent = false)}>Stay signed in</button>
+            <button type="button" class="danger" disabled={busy} onclick={() => signOut(true)}>
+              Sign out anyway
+            </button>
+          </div>
+        </div>
+      {/if}
+      {#if error}
+        <p class="error" role="alert" data-testid="account-error">{error}</p>
+      {/if}
     {:else}
       <button
         type="button"
@@ -72,7 +102,7 @@
       <form class="account-form" onsubmit={submit} data-testid="account-form">
         <h2>{mode === 'register' ? 'Create an account' : 'Sign in'}</h2>
         <p class="note">
-          Projects stay in this browser for now; keeping them in your account comes next.
+          Keep projects in your account to open them in any browser you sign in to.
         </p>
         <label>
           Email

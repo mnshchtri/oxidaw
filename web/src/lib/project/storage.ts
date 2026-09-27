@@ -2,15 +2,17 @@
 // project documents, keyed by project id. Imported audio lives in OPFS
 // (../audio/opfs.ts, ADR-0009); only JSON documents are stored here. The
 // same database holds user effect presets (../effects/preset-storage.ts,
-// ADR-0011 §7) in a second store.
+// ADR-0011 §7) in a second store, and which projects are kept in an
+// account (../sync, ADR-0017 §3) in a third.
 
 import { deleteProjectFiles } from '../audio/opfs';
 import { migrateProject, validateProject, type Project } from './model';
 
 const DB_NAME = 'oxidaw';
-const DB_VERSION = 2;
+const DB_VERSION = 3;
 const STORE = 'projects';
 export const PRESET_STORE = 'presets';
+export const SYNC_STORE = 'sync';
 
 export interface ProjectSummary {
   id: string;
@@ -33,9 +35,9 @@ function openDb(): Promise<IDBDatabase> {
   dbPromise ??= new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     // Runs for a new database and for each version bump. Version 2 added
-    // the presets store; an existing store is kept.
+    // the presets store, version 3 the sync store; existing stores are kept.
     req.onupgradeneeded = () => {
-      for (const name of [STORE, PRESET_STORE]) {
+      for (const name of [STORE, PRESET_STORE, SYNC_STORE]) {
         if (!req.result.objectStoreNames.contains(name)) {
           req.result.createObjectStore(name, { keyPath: 'id' });
         }

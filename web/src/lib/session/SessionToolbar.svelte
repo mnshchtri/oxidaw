@@ -26,6 +26,7 @@
   } from './actions';
   import { snap } from './snap.svelte';
   import { formatBarsBeats, formatClock } from './timecode';
+  import { sync } from '../sync/sync.svelte';
 
   let {
     project,
@@ -53,6 +54,16 @@
     saving: 'Saving…',
     error: 'Save failed',
   } as const;
+
+  // Only for projects in the account; the rest are just saved.
+  const SYNC_LABELS = {
+    syncing: 'Syncing…',
+    synced: 'Synced',
+    offline: 'Offline — will sync',
+    conflict: 'Changed elsewhere',
+    error: 'Sync failed',
+  } as const;
+  const syncState = $derived(sync.status[project.id] ?? null);
 
   function commitTempo(input: HTMLInputElement): void {
     const bpm = Number(input.value);
@@ -283,6 +294,14 @@
       data-testid="save-state"
       data-save-state={sessionStore.saveState}>{SAVE_LABELS[sessionStore.saveState]}</span
     >
+    {#if syncState}
+      <span
+        class="save-state"
+        class:error={syncState === 'error' || syncState === 'conflict'}
+        data-testid="sync-state"
+        data-sync-state={syncState}>{SYNC_LABELS[syncState]}</span
+      >
+    {/if}
     <button
       type="button"
       class="panel-toggle"

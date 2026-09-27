@@ -10,6 +10,8 @@
   import { recording } from '../audio/recording.svelte';
   import { sessionAudio } from '../audio/session-audio.svelte';
   import { sessionStore } from '../project/session-store.svelte';
+  import ConflictDialog from '../sync/ConflictDialog.svelte';
+  import { sync } from '../sync/sync.svelte';
   import { hubHref } from '../router.svelte';
   import Mixer from './Mixer.svelte';
   import EffectRack from '../effects/EffectRack.svelte';
@@ -61,6 +63,7 @@
     untrack(() => {
       if (sessionStore.project) sessionAudio.open(sessionStore.project);
     });
+    void sync.watch(readyProjectId);
     return () => {
       recording.abort();
       sessionAudio.close();
@@ -169,6 +172,9 @@
       bind:engineOpen
       bind:inputOpen
     />
+    {#if sync.conflict?.id === sessionStore.project.id}
+      <ConflictDialog />
+    {/if}
     {#if !sessionAudio.canPlay}
       <p class="notice" data-testid="playback-unavailable">
         Clips can't play in this browser session: clip playback needs cross-origin isolation

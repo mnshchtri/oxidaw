@@ -44,6 +44,13 @@ pub enum ApiError {
     /// 409.
     #[error("{0}")]
     Conflict(&'static str),
+    /// 412: `If-Match` names a revision that isn't the current one. The
+    /// response's `ETag` is the current revision.
+    #[error("the project has changed since revision {expected}")]
+    PreconditionFailed { expected: i64, current: i64 },
+    /// 428: changing an existing resource needs `If-Match`.
+    #[error("{0}")]
+    PreconditionRequired(&'static str),
     /// 413.
     #[error("the request body is too large")]
     PayloadTooLarge,
@@ -64,6 +71,8 @@ impl ApiError {
             Self::Forbidden(_) => StatusCode::FORBIDDEN,
             Self::NotFound => StatusCode::NOT_FOUND,
             Self::Conflict(_) => StatusCode::CONFLICT,
+            Self::PreconditionFailed { .. } => StatusCode::PRECONDITION_FAILED,
+            Self::PreconditionRequired(_) => StatusCode::PRECONDITION_REQUIRED,
             Self::PayloadTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
             Self::TooManyRequests { .. } => StatusCode::TOO_MANY_REQUESTS,
             Self::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
@@ -118,6 +127,9 @@ impl IntoResponse for ApiError {
         match self {
             Self::Unauthorized(_) => {
                 headers.insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+            }
+            Self::PreconditionFailed { current, .. } => {
+                headers.insert(header::ETAG, crate::projects::etag(current));
             }
             Self::TooManyRequests {
                 retry_after: Some(seconds),
