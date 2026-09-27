@@ -25,6 +25,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends pkg-config libs
     && rm -rf /var/lib/apt/lists/*
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
+COPY vendor/ vendor/
 RUN cargo build --release -p oxidaw-server
 
 # ---- Stage 3: minimal runtime ----
