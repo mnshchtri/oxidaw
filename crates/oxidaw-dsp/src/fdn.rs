@@ -48,15 +48,25 @@ impl Fdn {
     /// recirculation path decays at the same rate per second whatever its
     /// length.
     pub fn set_decay(&mut self, sample_rate: f32, t60_seconds: f32) {
+        if t60_seconds <= 0.0 || !t60_seconds.is_finite() || sample_rate <= 0.0 || !sample_rate.is_finite() {
+            for gain in &mut self.gains {
+                *gain = 0.0;
+            }
+            return;
+        }
         let per_sample = -3.0 / (t60_seconds * sample_rate);
         for (gain, &length) in self.gains.iter_mut().zip(&self.lengths) {
             *gain = libm::powf(10.0, per_sample * length as f32);
         }
     }
 
-    /// Sets the damping lowpass's cutoff: above it, each pass loses more,
+        /// Sets the damping lowpass's cutoff: above it, each pass loses more,
     /// so the high end dies away first. `f32::INFINITY` turns it off.
     pub fn set_damping(&mut self, sample_rate: f32, cutoff_hz: f32) {
+        if sample_rate <= 0.0 || !sample_rate.is_finite() || cutoff_hz <= 0.0 || cutoff_hz.is_nan() {
+            self.damping = 0.0;
+            return;
+        }
         self.damping = libm::expf(-core::f32::consts::TAU * cutoff_hz / sample_rate);
     }
 
@@ -121,5 +131,17 @@ mod tests {
         let at = |level: f64| (0..edc.len()).find(|&i| db(i) < level).unwrap();
         let t60 = (at(-35.0) - at(-5.0)) as f64 / f64::from(rate) * 2.0;
         assert!((t60 - 1.0).abs() < 0.05, "T60 {t60} s");
+    }
+
+    #[test]
+    fn invalid_decay_and_damping_times_degrade_gracefully() {
+        let lengths = [1499, 1787, 2011, 2203, 2521, 2803, 3163, 3511];
+        let mut fdn = Fdn::new(lengths);
+        fdn.set_decay(48_000.0, -1.0);
+        for &gain in &fdn.gains {
+            assert_eq!(gain, 0.0);
+        }
+        fdn.set_damping(48_000.0, -100.0);
+        assert_eq!(fdn.damping, 0.0);
     }
 }
