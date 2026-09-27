@@ -53,9 +53,7 @@ impl Fdn {
             || sample_rate <= 0.0
             || !sample_rate.is_finite()
         {
-            for gain in &mut self.gains {
-                *gain = 0.0;
-            }
+            self.gains.fill(0.0);
             return;
         }
         let per_sample = -3.0 / (t60_seconds * sample_rate);
