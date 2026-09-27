@@ -28,8 +28,11 @@ jobs:
       # below) catches it instead of frontend CI silently testing/shipping a
       # stale engine. See web/scripts/build-wasm-engine.mjs and
       # docs/dsp/wasm-abi.md for why nightly + build-std is required.
-      - uses: dtolnay/rust-toolchain@nightly
+      - id: nightly
+        run: echo "toolchain=$(cat ../wasm-nightly.txt)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ steps.nightly.outputs.toolchain }}
           targets: wasm32-unknown-unknown
           components: rust-src
       - uses: Swatinem/rust-cache@v2
@@ -87,8 +90,11 @@ jobs:
       # non-silence (advancing block_counter, RMS > 0) against the real
       # oxidaw-wasm engine on the SharedArrayBuffer path (hello-audio.spec.ts),
       # so the artifact under test must be current.
-      - uses: dtolnay/rust-toolchain@nightly
+      - id: nightly
+        run: echo "toolchain=$(cat ../wasm-nightly.txt)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
         with:
+          toolchain: ${{ steps.nightly.outputs.toolchain }}
           targets: wasm32-unknown-unknown
           components: rust-src
       - uses: Swatinem/rust-cache@v2

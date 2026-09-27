@@ -13,19 +13,28 @@
 //
 //   npm run build:wasm-engine
 //
-// Requires: `rustup toolchain install nightly --component rust-src` once
-// (see .cargo/config.toml's header comment for the full explanation of why
-// nightly + build-std is required here).
+// The nightly is pinned in the repo's `wasm-nightly.txt`, which CI reads
+// too: different nightlies can emit different bytes, and CI diffs its build
+// against the committed file. Requires, once per pin:
+//
+//   rustup toolchain install "$(cat wasm-nightly.txt)" \
+//     --component rust-src --target wasm32-unknown-unknown
+//
+// (see .cargo/config.toml's header comment for why nightly + build-std is
+// required here).
 
 import { spawnSync } from 'node:child_process';
-import { copyFile, stat } from 'node:fs/promises';
+import { copyFile, readFile, stat } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const OUT_DIR = fileURLToPath(new URL('../src/lib/audio/wasm-engine/', import.meta.url));
+const TOOLCHAIN = (
+  await readFile(new URL('../../wasm-nightly.txt', import.meta.url), 'utf8')
+).trim();
 
 const CARGO_ARGS = [
-  '+nightly',
+  `+${TOOLCHAIN}`,
   'build',
   '--target',
   'wasm32-unknown-unknown',
