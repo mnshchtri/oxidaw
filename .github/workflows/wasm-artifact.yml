@@ -1,0 +1,48 @@
+name: wasm-artifact
+
+# TEMPORARY: regenerates the committed wasm engine on a Linux runner and
+# commits it, because `build-std` embeds the host's rustup path, so the
+# artifact can only be reproduced on the same platform CI builds it on. Once
+# the artifact matches again this workflow is deleted.
+
+on:
+  workflow_dispatch:
+
+defaults:
+  run:
+    working-directory: web
+
+jobs:
+  rebuild:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - id: nightly
+        run: echo "toolchain=$(cat ../wasm-nightly.txt)" >> "$GITHUB_OUTPUT"
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ steps.nightly.outputs.toolchain }}
+          targets: wasm32-unknown-unknown
+          components: rust-src
+      - uses: Swatinem/rust-cache@v2
+      - run: npm ci
+      - run: npm run build:wasm-engine
+      - name: Commit the regenerated artifact
+        run: |
+          cd ..
+          if git diff --quiet -- web/src/lib/audio/wasm-engine/oxidaw-engine.wasm; then
+            echo "already up to date"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add web/src/lib/audio/wasm-engine/oxidaw-engine.wasm
+          git commit -m "chore: rebuild the wasm engine with $(cat wasm-nightly.txt)"
+          git push origin HEAD:main
