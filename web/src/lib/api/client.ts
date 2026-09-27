@@ -10,13 +10,16 @@ export class ApiError extends Error {
   readonly status: number;
   readonly title: string;
   readonly detail: string | null;
+  /** The response's `ETag`: on a 412, the revision the server has. */
+  readonly etag: string | null;
 
-  constructor(status: number, title: string, detail: string | null) {
+  constructor(status: number, title: string, detail: string | null, etag: string | null = null) {
     super(detail ?? title);
     this.name = 'ApiError';
     this.status = status;
     this.title = title;
     this.detail = detail;
+    this.etag = etag;
   }
 }
 
@@ -33,7 +36,7 @@ export async function problemFrom(response: Response): Promise<ApiError> {
       // A broken body still leaves the status to go on.
     }
   }
-  return new ApiError(response.status, title, detail);
+  return new ApiError(response.status, title, detail, response.headers.get('etag'));
 }
 
 /** Where the client gets its access token, and a new one after a 401. */
@@ -59,14 +62,24 @@ export class ApiClient {
 
   /** An authenticated call: JSON in and out, `undefined` for a 204. */
   async request<T>(method: string, path: string, options: RequestOptions = {}): Promise<T> {
+    return (await this.exchange<T>(method, path, options)).body;
+  }
+
+  /** Like `request`, with the response's `ETag`. */
+  async exchange<T>(
+    method: string,
+    path: string,
+    options: RequestOptions = {},
+  ): Promise<{ body: T; etag: string | null }> {
     let response = await this.#send(method, path, options, this.#tokens.token());
     if (response.status === 401) {
       const token = await this.#tokens.refresh();
       if (token !== null) response = await this.#send(method, path, options, token);
     }
     if (!response.ok) throw await problemFrom(response);
-    if (response.status === 204) return undefined as T;
-    return (await response.json()) as T;
+    const etag = response.headers.get('etag');
+    if (response.status === 204) return { body: undefined as T, etag };
+    return { body: (await response.json()) as T, etag };
   }
 
   #send(

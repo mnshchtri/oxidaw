@@ -17,6 +17,8 @@ class SessionStore {
   project = $state<Project | null>(null);
   history = $state<History | null>(null);
   saveState = $state<SaveState>('saved');
+  /** Called after each successful save; the sync engine listens here. */
+  onSaved: ((project: Project) => void) | null = null;
 
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private openId: string | null = null;
@@ -100,6 +102,7 @@ class SessionStore {
     this.saveState = 'saving';
     try {
       await saveProject(project);
+      this.onSaved?.(project);
       if (this.project !== project) return; // closed while saving
       // An edit that landed while saving has already set 'pending' and
       // scheduled its own save; don't overwrite that with 'saved'.

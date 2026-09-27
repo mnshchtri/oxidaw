@@ -6,8 +6,8 @@ use axum::response::IntoResponse;
 use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi};
 
-use crate::auth;
 use crate::error::Problem;
+use crate::{auth, projects};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -23,12 +23,19 @@ use crate::error::Problem;
         auth::refresh,
         auth::logout,
         auth::me,
+        projects::list,
+        projects::get,
+        projects::put,
+        projects::delete,
+        projects::versions,
+        projects::restore,
     ),
     components(schemas(Problem)),
     modifiers(&BearerAuth),
     tags(
         (name = "meta", description = "What this server offers"),
         (name = "auth", description = "Accounts and sessions"),
+        (name = "projects", description = "Projects in the account, with revision checks and history"),
     ),
 )]
 pub struct ApiDoc;

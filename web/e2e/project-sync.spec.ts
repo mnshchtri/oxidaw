@@ -1,0 +1,113 @@
+import { test, expect, type APIRequestContext, type Page } from '@playwright/test';
+import { createProject } from './helpers';
+
+// Projects in the account against a real oxidaw-server (ADR-0017 §3).
+// Skipped unless OXIDAW_E2E_API is set; see playwright.config.ts.
+test.skip(!process.env.OXIDAW_E2E_API, 'needs oxidaw-server and Postgres (OXIDAW_E2E_API)');
+
+const PASSWORD = 'correct horse battery';
+
+function uniqueEmail(): string {
+  return `e2e-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@example.com`;
+}
+
+/** Signs a browser context in through the API; its cookie resumes the session on load. */
+async function signIn(
+  request: APIRequestContext,
+  email: string,
+  register: boolean,
+): Promise<string> {
+  const reply = await request.post(`/api/v1/auth/${register ? 'register' : 'login'}`, {
+    data: { email, password: PASSWORD },
+  });
+  expect(reply.ok()).toBe(true);
+  return ((await reply.json()) as { accessToken: string }).accessToken;
+}
+
+async function rename(page: Page, name: string): Promise<void> {
+  const input = page.getByTestId('session-project-name');
+  await input.fill(name);
+  await input.press('Enter');
+}
+
+function projectId(page: Page): string {
+  return page.url().split('/').at(-1)!;
+}
+
+/** Creates a project, moves it into the account, and opens it again. */
+async function projectInAccount(page: Page, name: string): Promise<string> {
+  await createProject(page, name);
+  const id = projectId(page);
+  await page.getByTestId('back-to-hub').click();
+  const item = page.locator(`[data-project-id="${id}"]`);
+  await item.getByTestId('move-to-account').click();
+  await expect(item.getByTestId('project-location')).toHaveText('Account');
+  await item.getByRole('link').click();
+  await expect(page.getByTestId('sync-state')).toHaveAttribute('data-sync-state', 'synced');
+  return id;
+}
+
+test('a project moved to the account opens in another browser', async ({ page, browser }) => {
+  const email = uniqueEmail();
+  await signIn(page.request, email, true);
+  await page.goto('/');
+  await expect(page.getByTestId('account-email')).toHaveText(email);
+
+  await projectInAccount(page, 'Shared song');
+  await rename(page, 'Shared song, edited');
+  await expect(page.getByTestId('sync-state')).toHaveAttribute('data-sync-state', 'syncing');
+  await expect(page.getByTestId('sync-state')).toHaveAttribute('data-sync-state', 'synced');
+
+  const other = await browser.newContext();
+  try {
+    const second = await other.newPage();
+    await signIn(second.request, email, false);
+    await second.goto('/');
+    const item = second.getByTestId('project-item');
+    await expect(item).toHaveCount(1);
+    await expect(item).toContainText('Shared song, edited');
+    await expect(item).toContainText('not downloaded yet');
+    await item.getByRole('link').click();
+    await expect(second.getByTestId('session-project-name')).toHaveValue('Shared song, edited');
+    await expect(second.getByTestId('sync-state')).toHaveAttribute('data-sync-state', 'synced');
+  } finally {
+    await other.close();
+  }
+
+  // Signing out takes the account's projects out of this browser.
+  await page.getByTestId('back-to-hub').click();
+  await page.getByTestId('sign-out-button').click();
+  await expect(page.getByTestId('sign-in-button')).toBeVisible();
+  await expect(page.getByTestId('no-projects')).toBeVisible();
+});
+
+test('a conflicting edit asks, and keeping this version wins', async ({ page }) => {
+  const token = await signIn(page.request, uniqueEmail(), true);
+  await page.goto('/');
+  const id = await projectInAccount(page, 'Contested');
+
+  // Another browser uploads first.
+  const auth = { Authorization: `Bearer ${token}` };
+  const current = await page.request.get(`/api/v1/projects/${id}`, { headers: auth });
+  const doc = (await current.json()) as Record<string, unknown>;
+  const theirs = await page.request.put(`/api/v1/projects/${id}`, {
+    headers: { ...auth, 'If-Match': current.headers()['etag']! },
+    data: { ...doc, name: 'Their edit' },
+  });
+  expect(theirs.status()).toBe(200);
+
+  await rename(page, 'My edit');
+  await expect(page.getByTestId('conflict-dialog')).toBeVisible();
+  await expect(page.getByTestId('sync-state')).toHaveAttribute('data-sync-state', 'conflict');
+  await page.getByTestId('conflict-keep-mine').click();
+  await expect(page.getByTestId('conflict-dialog')).toHaveCount(0);
+  await expect(page.getByTestId('sync-state')).toHaveAttribute('data-sync-state', 'synced');
+
+  const after = await page.request.get(`/api/v1/projects/${id}`, { headers: auth });
+  expect(((await after.json()) as { name: string }).name).toBe('My edit');
+  // Their edit is kept in the history.
+  const versions = await page.request.get(`/api/v1/projects/${id}/versions`, { headers: auth });
+  expect(((await versions.json()) as { name: string }[]).map((v) => v.name)).toContain(
+    'Their edit',
+  );
+});

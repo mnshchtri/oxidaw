@@ -1,10 +1,13 @@
 <script lang="ts">
   // The landing page (docs/adr/0008): lists this browser's projects and
   // creates new ones. Projects live in IndexedDB; when the server offers
-  // accounts (ADR-0017), the account panel signs in. Syncing projects to
-  // the account arrives in M5b.
-  import { onMount } from 'svelte';
+  // accounts (ADR-0017), the account panel signs in, and signed in, the
+  // list merges this browser's projects with the account's. A project can
+  // be moved into the account; one that's only in the account, or newer
+  // there, is downloaded when opened.
   import AccountPanel from '../account/AccountPanel.svelte';
+  import { account } from '../account/account.svelte';
+  import { listRecords, sync, type RemoteProject, type SyncRecord } from '../sync/sync.svelte';
   import Icon from '../ui/Icon.svelte';
   import {
     createProject,
@@ -13,19 +16,28 @@
     TIME_SIGNATURE_DENOMINATORS,
     validateProject,
   } from '../project/model';
-  import {
-    deleteProject,
-    listProjects,
-    requestPersistentStorage,
-    saveProject,
-    type ProjectSummary,
-  } from '../project/storage';
+  import { listProjects, requestPersistentStorage, saveProject } from '../project/storage';
   import { router, sessionHref } from '../router.svelte';
 
   const SAMPLE_RATES = [44_100, 48_000, 88_200, 96_000];
 
-  let projects = $state<ProjectSummary[] | null>(null);
+  interface Entry {
+    id: string;
+    name: string;
+    updatedAtMs: number;
+    trackCount: number;
+    /** Stored in this browser. */
+    local: boolean;
+    /** Kept in the signed-in account. */
+    inAccount: boolean;
+    remote: RemoteProject | null;
+    record: SyncRecord | null;
+  }
+
+  let projects = $state<Entry[] | null>(null);
   let listError = $state<string | null>(null);
+  let remoteError = $state<string | null>(null);
+  let busyId = $state<string | null>(null);
 
   let creating = $state(false);
   let form = $state(structuredClone(DEFAULT_PROJECT_OPTIONS));
@@ -34,17 +46,86 @@
   let confirmingDeleteId = $state<string | null>(null);
 
   async function refresh(): Promise<void> {
+    const userId = account.user?.id ?? null;
     try {
-      projects = await listProjects();
+      const [local, records] = await Promise.all([listProjects(), listRecords()]);
+      let remote: RemoteProject[] = [];
+      if (userId) {
+        try {
+          remote = await sync.listRemote();
+          remoteError = null;
+        } catch (error) {
+          remoteError = error instanceof Error ? error.message : String(error);
+        }
+      } else {
+        remoteError = null;
+      }
+      const mine = new Map(records.filter((r) => r.userId === userId).map((r) => [r.id, r]));
+      const byId = new Map(remote.map((r) => [r.id, r]));
+      const entries: Entry[] = local.map((p) => ({
+        ...p,
+        local: true,
+        inAccount: userId !== null && (mine.has(p.id) || byId.has(p.id)),
+        remote: byId.get(p.id) ?? null,
+        record: mine.get(p.id) ?? null,
+      }));
+      const localIds = new Set(local.map((p) => p.id));
+      for (const r of remote) {
+        if (localIds.has(r.id)) continue;
+        entries.push({ ...r, local: false, inAccount: true, remote: r, record: null });
+      }
+      projects = entries.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
       listError = null;
     } catch (error) {
       listError = error instanceof Error ? error.message : String(error);
     }
   }
 
-  onMount(() => {
+  // On mount, and again on signing in or out.
+  $effect(() => {
+    if (account.user) void sync.resume();
     void refresh();
   });
+
+  /** Whether the account has a copy this browser should fetch before opening. */
+  function needsDownload(entry: Entry): boolean {
+    if (!entry.remote) return false;
+    if (!entry.local) return true;
+    // Newer in the account, with nothing unsent here. With unsent changes,
+    // the upload finds the conflict and asks.
+    return (
+      entry.record !== null &&
+      !entry.record.dirty &&
+      entry.record.revision !== entry.remote.revision
+    );
+  }
+
+  async function open(event: MouseEvent, entry: Entry): Promise<void> {
+    if (!needsDownload(entry)) return; // the link navigates
+    event.preventDefault();
+    busyId = entry.id;
+    try {
+      await sync.download(entry.id);
+      router.go(sessionHref(entry.id));
+    } catch (error) {
+      listError = error instanceof Error ? error.message : String(error);
+    } finally {
+      busyId = null;
+    }
+  }
+
+  async function moveToAccount(id: string): Promise<void> {
+    busyId = id;
+    try {
+      await sync.moveToAccount(id);
+      remoteError = null;
+    } catch (error) {
+      remoteError = error instanceof Error ? error.message : String(error);
+    } finally {
+      busyId = null;
+    }
+    await refresh();
+  }
 
   function openForm(): void {
     form = structuredClone(DEFAULT_PROJECT_OPTIONS);
@@ -72,10 +153,10 @@
     router.go(sessionHref(project.id));
   }
 
-  async function remove(id: string): Promise<void> {
+  async function remove(entry: Entry): Promise<void> {
     confirmingDeleteId = null;
     try {
-      await deleteProject(id);
+      await sync.deleteEverywhere(entry.id, entry.inAccount);
     } catch (error) {
       listError = error instanceof Error ? error.message : String(error);
     }
@@ -164,7 +245,19 @@
 
   <section class="projects">
     <h2>Your projects</h2>
-    <p class="note">Projects are saved in this browser only. Clearing site data removes them.</p>
+    {#if account.user}
+      <p class="note">
+        Projects in your account sync as you work and open in any browser you sign in to. Imported
+        audio stays in this browser for now. The rest are saved in this browser only.
+      </p>
+    {:else}
+      <p class="note">Projects are saved in this browser only. Clearing site data removes them.</p>
+    {/if}
+    {#if remoteError}
+      <p class="error" role="alert" data-testid="remote-error">
+        Your account's projects: {remoteError}
+      </p>
+    {/if}
 
     {#if listError}
       <p class="error" role="alert">Could not read projects: {listError}</p>
@@ -175,20 +268,44 @@
     {:else}
       <ul class="project-list" data-testid="project-list">
         {#each projects as project (project.id)}
-          <li data-testid="project-item">
-            <a href={sessionHref(project.id)} class="project-link">
+          <li data-testid="project-item" data-project-id={project.id}>
+            <a
+              href={sessionHref(project.id)}
+              class="project-link"
+              aria-busy={busyId === project.id}
+              onclick={(e) => open(e, project)}
+            >
               <span class="project-name">{project.name}</span>
               <span class="meta">
                 {project.trackCount}
                 {project.trackCount === 1 ? 'track' : 'tracks'} · edited {formatDate(
                   project.updatedAtMs,
                 )}
+                {#if !project.local}· not downloaded yet{/if}
               </span>
             </a>
+            {#if account.user}
+              <span
+                class="location"
+                class:in-account={project.inAccount}
+                data-testid="project-location"
+                >{project.inAccount ? 'Account' : 'This browser'}</span
+              >
+              {#if !project.inAccount}
+                <button
+                  type="button"
+                  disabled={busyId !== null}
+                  onclick={() => moveToAccount(project.id)}
+                  data-testid="move-to-account">Move to account</button
+                >
+              {/if}
+            {/if}
             {#if confirmingDeleteId === project.id}
               <span class="confirm">
-                Delete permanently?
-                <button type="button" class="danger" onclick={() => remove(project.id)}>
+                {project.inAccount
+                  ? 'Delete from your account and this browser?'
+                  : 'Delete permanently?'}
+                <button type="button" class="danger" onclick={() => remove(project)}>
                   Delete
                 </button>
                 <button type="button" onclick={() => (confirmingDeleteId = null)}>Keep</button>
@@ -350,6 +467,20 @@
   .meta {
     font-size: 0.75rem;
     color: var(--dw-text-dim);
+  }
+
+  .location {
+    font-size: 0.7rem;
+    padding: 0.1rem 0.45rem;
+    border: 1px solid var(--dw-border);
+    border-radius: 999px;
+    color: var(--dw-text-dim);
+    white-space: nowrap;
+  }
+
+  .location.in-account {
+    border-color: var(--dw-accent);
+    color: var(--dw-accent);
   }
 
   .confirm {

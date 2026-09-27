@@ -213,6 +213,23 @@ Each phase ends green (fmt, clippy, all tests including the database ones, web c
 - **Tests insert the connection address themselves.** axum's `MockConnectInfo` only feeds axum's own extractor, and the rate limiter reads the `ConnectInfo` extension directly.
 - **The Helm chart is unchanged until 5d.** The Dockerfile already sets `OXIDAW_WEB_DIR` and JSON logs, and the compose file has a development secret and points Vite's proxy at the server.
 
+## Amendments during 5b (2026-09-27)
+
+- **Deletes are hard deletes; there's no `deleted_at` column.** A project deleted in one browser answers 404 to the next upload from another, which then keeps it as a browser-only project instead of uploading it back. A tombstone would only matter for resurrecting deleted projects, which nothing offers. Versions go with the project (`ON DELETE CASCADE`).
+- **`PUT` without `If-Match` on an existing project answers 428** (Precondition Required), not 412. The client sent no revision, so there's nothing to conflict with; it has to fetch first. `If-Match` on a project that doesn't exist answers 404. Two first uploads racing insert with `ON CONFLICT DO NOTHING`, and the loser gets 428.
+- **`If-Match` takes strong tags only (`"7"`).** Weak or malformed tags answer 400.
+- **`PUT ?snapshot=true` forces a snapshot** of the document being replaced. **Keep this version** uses it, so the other browser's work is in the history, not lost. A restore always snapshots the current document first, so a restore can be undone.
+- **Another owner's id answers 404 on every route,** `PUT` included, whether creating or replacing.
+- **Project documents may be up to 8 MiB.** The `/projects/{id}` route sets its own `DefaultBodyLimit`, which wins over the router's 1 MiB default.
+- **Uploads are validated with `oxidaw_project::load` and stored as it re-serializes them,** so older documents are stored migrated. An unversioned body is a 422 ("missing schemaVersion"); a versioned one that isn't a project is a 400.
+- **Summaries carry `updatedAtMs` from the document** (when it was last edited, in any browser), not the row's `updated_at`, so the hub sorts account and browser projects on the same clock. Version summaries carry `createdAtMs`.
+- **Restore answers with the new revision, not the document.** The web app fetches the document when it opens the project. There's no Versions popover in the hub yet; the history is reachable through the API, and the UI for it is a follow-up.
+- **The toolbar shows sync status next to the save status,** only for account projects: *Syncing…* (also while an upload waits out its 2 s delay), *Synced*, *Offline — will sync*, *Changed elsewhere* and *Sync failed*. Browser-only projects keep showing just the save status.
+- **Retries back off from 5 s, doubling to 5 minutes,** and run at once on the `online` event. While a conflict is open, no uploads are made for that project.
+- **Moving a project to the account is all or nothing.** If the first upload fails, the sync record is removed and the project stays browser-only.
+- **Opening a project downloads it first** when it isn't in this browser, or when the account's revision is newer and this copy has no unsent changes. With unsent changes, the upload finds the conflict instead.
+- **Signing out removes the account's project documents,** but imported audio stays in OPFS until 5c uploads audio. Until then, a project opened in another browser has its tracks and clips but not their sound.
+
 ## Links
 - [ADR-0006](0006-backend-stack.md): the stack; this ADR confirms OIDC stays deferred and replaces compile-time query checking.
 - [ADR-0008](0008-project-sessions-local-persistence.md): local persistence, which stays the working copy.
