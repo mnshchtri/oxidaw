@@ -354,7 +354,10 @@ mod tests {
         let tail = render(&mut pool, 12_000);
         assert!(!pool.is_active());
         assert!(tail.iter().rev().take(100).all(|&s| s == 0.0));
-        assert!(held.iter().chain(&tail).all(|s| s.is_finite() && s.abs() < 1.0));
+        assert!(held
+            .iter()
+            .chain(&tail)
+            .all(|s| s.is_finite() && s.abs() < 1.0));
     }
 
     #[test]

@@ -2805,7 +2805,9 @@ mod tests {
         // Twenty notes at once, more than the pool's sixteen voices, plus a
         // run of staggered ones: allocation and stealing must come out the
         // same however the blocks cut the frames.
-        let mut notes: Vec<_> = (0..20).map(|i| note(0, 40 + i * 2, 500, 6000 + i * 37)).collect();
+        let mut notes: Vec<_> = (0..20)
+            .map(|i| note(0, 40 + i * 2, 500, 6000 + i * 37))
+            .collect();
         notes.extend((0..30).map(|i| note(0, 50 + i % 12, 800 + i * 211, 1500)));
         notes.sort_by_key(|n| (n.track_slot, n.start_frame));
         let run = |block: usize| {
@@ -2840,7 +2842,8 @@ mod tests {
 
         // Seek past the first note's start but before the second's: only
         // the second sounds.
-        view.push_command(cmd(CMD_TRANSPORT_SEEK, 9_000, 0.0)).unwrap();
+        view.push_command(cmd(CMD_TRANSPORT_SEEK, 9_000, 0.0))
+            .unwrap();
         view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
         let out = render_in_blocks(&mut engine, view, 3_000, 128);
         assert!(out[..=1000].iter().all(|&s| s == 0.0));
@@ -2854,8 +2857,10 @@ mod tests {
         view.write_arrangement(1, &[]);
         view.write_notes(1, &[note(0, 69, 1000, 500)]);
         view.write_loop(1, Some((1000, 4000)));
-        view.push_command(cmd(CMD_ARRANGEMENT_SWAP, 1, 0.0)).unwrap();
-        view.push_command(cmd(CMD_TRANSPORT_SEEK, 1000, 0.0)).unwrap();
+        view.push_command(cmd(CMD_ARRANGEMENT_SWAP, 1, 0.0))
+            .unwrap();
+        view.push_command(cmd(CMD_TRANSPORT_SEEK, 1000, 0.0))
+            .unwrap();
         view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
         let out = render_in_blocks(&mut engine, view, 8_000, 128);
         // Each pass starts on its first frame: 0, 3000 and 6000 here.
@@ -2872,7 +2877,10 @@ mod tests {
         view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
         view.push_command(cmd(CMD_TRACK_GAIN, 3, 0.0)).unwrap();
         // Track 3 is muted: nothing sounds, though its voices run.
-        engine.tracks[3].smoothers.iter_mut().for_each(|s| s.snap_to(0.0));
+        engine.tracks[3]
+            .smoothers
+            .iter_mut()
+            .for_each(|s| s.snap_to(0.0));
         let out = render_in_blocks(&mut engine, view, 2_000, 128);
         assert!(out.iter().all(|&s| s == 0.0));
     }
