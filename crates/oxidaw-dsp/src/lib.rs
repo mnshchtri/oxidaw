@@ -36,6 +36,7 @@ pub mod lfo;
 pub mod osc;
 pub mod oversample;
 pub mod smoothing;
+pub mod synth;
 
 /// Placeholder to be replaced by real DSP primitives starting at M2/M3.
 ///
