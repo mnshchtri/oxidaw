@@ -206,6 +206,13 @@ export class MessagePortTransport implements TransportChannel {
   setTrackMonitor(): boolean {
     return true;
   }
+  // The fallback engine has no voices (ADR-0019 §3): nothing to audition.
+  noteOn(): boolean {
+    return true;
+  }
+  noteOff(): boolean {
+    return true;
+  }
   // The v1 fallback engine has no metronome, and Record (the only
   // count-in) needs the shared path, so `play` ignores a count-in too.
   setMetronome(): boolean {

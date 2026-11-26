@@ -343,6 +343,11 @@ describe('v4 capture block (ADR-0012 §3)', () => {
     expect(CAPTURE_STOPPED).toBe(0xffff_ffff);
   });
 
+  it('commands 262 and 263 are the live note on and off', () => {
+    expect(CommandTag.NOTE_ON).toBe(262);
+    expect(CommandTag.NOTE_OFF).toBe(263);
+  });
+
   it('commands 260 and 261, and the input meter is entry 65', () => {
     expect(CommandTag.CAPTURE).toBe(260);
     expect(CommandTag.TRACK_MONITOR).toBe(261);
