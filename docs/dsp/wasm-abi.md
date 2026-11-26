@@ -177,7 +177,7 @@ own static buffer and the thing that hands the address back out).
 
 Signature is unchanged from ADR-0001/§10.1's 3-parameter form — no 4th
 `expected_layout_version` parameter was added. See
-["`oxidaw_init`'s `-2` path is currently unreachable"](#3-oxidaw_inits--2-oxidaw_err_layout_version-path-is-unreachable)
+["`oxidaw_init`'s `-2` path is currently unreachable"](#3-oxidaw_inits--2oxidaw_err_layout_version-path-is-unreachable)
 below for what that implies about the return codes.
 
 Returns:

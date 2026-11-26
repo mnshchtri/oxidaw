@@ -364,7 +364,21 @@
           grid-template-columns: 1fr;
         }
       }
+      .grid.four {
+        grid-template-columns: repeat(4, 1fr);
+      }
+      @media (max-width: 1000px) {
+        .grid.four {
+          grid-template-columns: repeat(2, 1fr);
+        }
+      }
+      @media (max-width: 600px) {
+        .grid.four {
+          grid-template-columns: 1fr;
+        }
+      }
       .card {
+        display: block;
         position: relative;
         padding: 30px;
         border-radius: 20px;
@@ -525,6 +539,9 @@
         );
         z-index: -1;
       }
+      footer a:hover {
+        color: var(--text);
+      }
       footer {
         border-top: 1px solid var(--line);
         padding: 32px 0;
@@ -568,6 +585,7 @@
           <li><a href="#demo">Demo</a></li>
           <li><a href="#features">Features</a></li>
           <li><a href="#engine">Engine</a></li>
+          <li><a href="/docs/">Docs</a></li>
         </ul>
         <a class="btn primary" href="/app/">Launch app →</a>
       </div>
@@ -594,6 +612,7 @@
         <div class="cta">
           <a class="btn primary" href="/app/">Open Oxidaw →</a>
           <a class="btn ghost" href="#demo">▶ Watch the demo</a>
+          <a class="btn ghost" href="/docs/">Read the docs</a>
         </div>
         <div class="eq" aria-hidden="true"></div>
       </div>
@@ -744,6 +763,44 @@
       </div>
     </section>
 
+    <section id="docs">
+      <div class="wrap">
+        <div class="reveal center">
+          <div class="eyebrow">Read the source of truth</div>
+          <h2>Nothing about it is <span class="grad">a mystery</span></h2>
+          <p class="sub">
+            Architecture, every design decision and the DSP maths are written down and ship with the
+            site.
+          </p>
+        </div>
+        <div class="grid four">
+          <a class="card reveal" href="/docs/architecture/">
+            <div class="ic">◈</div>
+            <h3>Architecture</h3>
+            <p>How the UI, the audio thread, the WASM engine and the server fit together.</p>
+          </a>
+          <a class="card reveal" href="/docs/adr/">
+            <div class="ic">§</div>
+            <h3>Decisions</h3>
+            <p>
+              <span data-adr-count>19</span> architecture decision records: what was chosen, what
+              was rejected and why.
+            </p>
+          </a>
+          <a class="card reveal" href="/docs/dsp/">
+            <div class="ic">∿</div>
+            <h3>DSP notes</h3>
+            <p>Filters, dynamics, reverb and oversampling, with the derivations behind them.</p>
+          </a>
+          <a class="card reveal" href="/docs/milestones/">
+            <div class="ic">➜</div>
+            <h3>Roadmap</h3>
+            <p>What is built, what is in progress and what comes next.</p>
+          </a>
+        </div>
+      </div>
+    </section>
+
     <section class="final">
       <div class="wrap reveal">
         <h2>Press <span class="grad">record.</span></h2>
@@ -754,11 +811,22 @@
 
     <footer>
       <div class="wrap">
-        <span>© 2026 Oxidaw</span><span>Built with Rust 🦀 and WebAssembly</span>
+        <span>© 2026 Oxidaw · <a href="/docs/">Docs</a></span
+        ><span>Built with Rust 🦀 and WebAssembly</span>
       </div>
     </footer>
 
     <script>
+      // ADR count from the generated docs, when present
+      fetch('/docs/meta.json')
+        .then((r) => (r.ok ? r.json() : null))
+        .then((m) => {
+          if (m && m.adrCount)
+            document
+              .querySelectorAll('[data-adr-count]')
+              .forEach((e) => (e.textContent = m.adrCount));
+        })
+        .catch(() => {});
       // equalizer bars
       const eq = document.querySelector('.eq');
       for (let i = 0; i < 48; i++) {
