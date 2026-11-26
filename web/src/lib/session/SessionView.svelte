@@ -17,6 +17,7 @@
   import EffectRack from '../effects/EffectRack.svelte';
   import { rack } from '../effects/rack.svelte';
   import SessionToolbar from './SessionToolbar.svelte';
+  import PianoRoll from './PianoRoll.svelte';
   import Timeline from './Timeline.svelte';
   import { TempoMap } from '../project/tempo';
   import {
@@ -31,6 +32,7 @@
     togglePunch,
   } from './actions';
   import { clipboard } from './clipboard.svelte';
+  import { pianoRoll } from './piano-roll.svelte';
   import { selection } from './selection.svelte';
   import { snap } from './snap.svelte';
   import { playheadSeconds } from './timecode';
@@ -69,6 +71,7 @@
       sessionAudio.close();
       selection.current = null;
       rack.target = null;
+      pianoRoll.close();
     };
   });
 
@@ -217,6 +220,9 @@
       </p>
     {/if}
     <Timeline project={sessionStore.project} {playheadSec} />
+    {#if pianoRoll.clipId !== null}
+      <PianoRoll project={sessionStore.project} />
+    {/if}
     {#if rack.target}
       <EffectRack project={sessionStore.project} />
     {/if}

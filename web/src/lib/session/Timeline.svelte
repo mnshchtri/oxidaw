@@ -35,6 +35,8 @@
   import { compRange, splitClips } from '../project/edits';
   import AddTrackMenu from './AddTrackMenu.svelte';
   import Clip from './Clip.svelte';
+  import NoteClip from './NoteClip.svelte';
+  import { pianoRoll } from './piano-roll.svelte';
   import LoopStrip from './LoopStrip.svelte';
   import TrackHeader from './TrackHeader.svelte';
   import {
@@ -46,6 +48,7 @@
     clipTiming,
     compLane,
     copySelection,
+    createNoteClip,
     cutSelection,
     deleteSelection,
     duplicateSelection,
@@ -147,6 +150,11 @@
   // here rather than at each use narrows the type for the whole template.
   const clipsByTrack = $derived(
     new Map(view.tracks.map((t) => [t.id, t.clips.filter(isAudioClip)])),
+  );
+  // Note clips, drawn by `NoteClip`: they have no waveform or take lanes, and
+  // none of the audio clip gestures apply to them yet.
+  const noteClipsByTrack = $derived(
+    new Map(view.tracks.map((t) => [t.id, t.clips.filter((c) => !isAudioClip(c))])),
   );
   const pxPerFrame = $derived(PX_PER_SECOND / project.sampleRate);
   const playheadPx = $derived(playheadSec * PX_PER_SECOND);
@@ -596,8 +604,20 @@
     };
   }
 
-  /** Double-clicking empty space on an audio track's row shows or hides its take lanes. */
+  /**
+   * Double-clicking empty space on an audio track's row shows or hides its
+   * take lanes; on an instrument track's row it adds a note clip there and
+   * opens the piano roll on it.
+   */
   function onLaneDoubleClick(event: MouseEvent, track: Track): void {
+    if (track.kind === 'instrument') {
+      if ((event.target as Element).closest('[data-testid="clip"]')) return;
+      const lane = event.currentTarget as HTMLElement;
+      const beat = tempo.frameToBeat(frameAt(lane, event.clientX), project.sampleRate);
+      const id = createNoteClip(track.id, beat);
+      if (id) pianoRoll.open(id);
+      return;
+    }
     if (track.kind !== 'audio' || (event.target as Element).closest('[data-testid="clip"]')) return;
     expandedTracks.toggle(track.id);
   }
@@ -815,6 +835,27 @@
             onselect={(additive) => onClipSelect(clip.id, additive)}
             onmenu={(event) => onClipMenu(event, clip.id)}
             onrename={(name) => onClipRename(clip.id, name)}
+          />
+        {/each}
+        {#each noteClipsByTrack.get(track.id) ?? [] as clip (clip.id)}
+          <NoteClip
+            {clip}
+            startFrame={startFrames.get(clip.id) ?? 0}
+            {pxPerFrame}
+            lengthBeats={Math.max(
+              1e-6,
+              tempo.frameToBeat(
+                (startFrames.get(clip.id) ?? 0) + clip.lengthFrames,
+                project.sampleRate,
+              ) - clip.startBeat,
+            )}
+            selected={selection.hasClip(clip.id)}
+            open={pianoRoll.clipId === clip.id}
+            onpress={(additive) => onClipSelect(clip.id, additive)}
+            onopen={() => {
+              selection.selectClips([clip.id]);
+              pianoRoll.open(clip.id);
+            }}
           />
         {/each}
       </div>
