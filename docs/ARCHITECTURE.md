@@ -277,11 +277,11 @@ The dialog only offers the server when the account is signed in, `/meta` says th
 
 ## 10. Shared-memory layout (ADR-0001 / ADR-0002)
 
-**Layout version 7 — normative. Frozen as of editing phase E2a** ([ADR-0016](adr/0016-fades-crossfades-clip-gain.md)); v7 changes no offset and no size: it gives meaning to the last three reserved words of each clip record (gain and fades, §10.7). v6 changed no offset and no size either: it gives meaning to two previously reserved words of each arrangement header (the loop region, §10.7) and one previously reserved word of each capture record header (the loop pass, §10.9). v5 was a strict extension of R1's v4: the first `0x29740` bytes are byte-identical to v4 apart from two newly assigned command tags, a meaning for `CMD_TRANSPORT_PLAY`'s previously ignored `target_id` and one new status flag, and v5 appends the click grid tables (§10.10). v4 extended M3's v3, which extended M2's v2, which extended M1's v1: v4's first `0x29680` bytes are byte-identical to v3 apart from two newly assigned command tags and the input meter in a previously unused meters entry, and v4 appends the capture block (§10.9). v3 itself kept the first `0x15580` bytes of v2 apart from one previously reserved header word (`0x003C`) and appended §10.8. This section is the single source of truth for the Rust↔TypeScript shared-memory contract. Rust defines it as `#[repr(C)]` structs with compile-time size/offset assertions; TypeScript mirrors it as a `LAYOUT` constant with a unit test asserting every offset below. Neither side may change a number here without changing this table and bumping `layout_version`.
+**Layout version 8 — normative. Frozen as of M7 phase 7a.2** ([ADR-0019](adr/0019-midi-notes-and-a-piano-roll.md)); v8 appends the note tables (§10.11) after the click grid tables and changes nothing before `0x2A7C0`, so every earlier offset is as in v7. v7 ([ADR-0016](adr/0016-fades-crossfades-clip-gain.md)) changes no offset and no size: it gives meaning to the last three reserved words of each clip record (gain and fades, §10.7). v6 changed no offset and no size either: it gives meaning to two previously reserved words of each arrangement header (the loop region, §10.7) and one previously reserved word of each capture record header (the loop pass, §10.9). v5 was a strict extension of R1's v4: the first `0x29740` bytes are byte-identical to v4 apart from two newly assigned command tags, a meaning for `CMD_TRANSPORT_PLAY`'s previously ignored `target_id` and one new status flag, and v5 appends the click grid tables (§10.10). v4 extended M3's v3, which extended M2's v2, which extended M1's v1: v4's first `0x29680` bytes are byte-identical to v3 apart from two newly assigned command tags and the input meter in a previously unused meters entry, and v4 appends the capture block (§10.9). v3 itself kept the first `0x15580` bytes of v2 apart from one previously reserved header word (`0x003C`) and appended §10.8. This section is the single source of truth for the Rust↔TypeScript shared-memory contract. Rust defines it as `#[repr(C)]` structs with compile-time size/offset assertions; TypeScript mirrors it as a `LAYOUT` constant with a unit test asserting every offset below. Neither side may change a number here without changing this table and bumping `layout_version`.
 
 The `SharedArrayBuffer`-backed WASM linear memory holds three regions:
 
-- **Control block** — the command ring, the telemetry block, the meters, the buffer/arrangement tables, the effect/tempo tables, the capture block and the click grid tables, specified byte-for-byte in §10.1–§10.10 below.
+- **Control block** — the command ring, the telemetry block, the meters, the buffer/arrangement tables, the effect/tempo tables, the capture block, the click grid tables and the note tables, specified byte-for-byte in §10.1–§10.10 below.
 - **Audio sample memory** — decoded PCM buffers, one `memory.grow` each, written by the main thread at import/session-open and read-only from the audio thread thereafter — no locking needed. Located through the buffer table (§10.7).
 - **Effect memory** (v3) — per-instance delay/reverb buffers, grown the same way but written by the audio thread; located through the effect table (§10.8).
 - **Capture ring** (v4) — input records for recording, grown once when a session opens, written by the audio thread and consumed by the recorder Worker; located through the capture block (§10.9).
@@ -313,7 +313,7 @@ The control block is a statically reserved, 64-byte-aligned region inside the mo
 | Constant | Value |
 |---|---|
 | `OXIDAW_SHM_MAGIC` | `0x5744584F` (`"OXDW"`, little-endian) |
-| `OXIDAW_LAYOUT_VERSION` | `6` |
+| `OXIDAW_LAYOUT_VERSION` | `8` |
 | `OXIDAW_COMMAND_CAPACITY` | `1024` slots (power of two — required) |
 | `OXIDAW_COMMAND_SLOT_SIZE` | `16` bytes |
 | `OXIDAW_MAX_CHANNELS` | `2` (layout v1) |
@@ -325,7 +325,8 @@ The control block is a statically reserved, 64-byte-aligned region inside the mo
 | `OXIDAW_MAX_EFFECT_PARAMS` | `16` parameters per effect — v3 |
 | `OXIDAW_MAX_TEMPO_SEGMENTS` | `1024` segments per tempo table — v3 |
 | `OXIDAW_MAX_CLICK_SEGMENTS` | `128` segments per click grid table — v5 |
-| `OXIDAW_SHM_BYTES` | `174016` (`0x2A7C0`) |
+| `OXIDAW_MAX_NOTES` | `1024` notes per note table — v8 |
+| `OXIDAW_SHM_BYTES` | `223296` (`0x36840`) |
 
 All multi-byte values are **little-endian** (wasm32 linear memory is LE). TypeScript should use typed-array views for the hot path — `Uint32Array` / `Float32Array` over the `SharedArrayBuffer` — and reserve `DataView` (with `littleEndian = true` passed explicitly) for tests. The base pointer is 64-byte aligned and every field is naturally 4-byte aligned, which is what the atomic accesses below require.
 
@@ -546,6 +547,28 @@ Segment (16 B), sorted by `start_frame`:
 
 Click `n` of a segment sits at `start_frame + round(n × frames_per_click)`; a segment ends where the next one starts. The UI thread builds the grid from the tempo and meter maps: one click per grid beat (the signature's denominator note), one segment per stretch of constant tempo and meter, starting at its first click. `f64` because an `f32` period drifts by frames over a long segment.
 
+### 10.11 Note tables — `0x2A7C0`–`0x3683F` (v8)
+
+| Region | Offset | Size | Written by | Contents |
+|---|---|---|---|---|
+| note table A | `0x2A7C0` | `0x6040` | UI thread | `0x40` header `{ count u32 }` + `MAX_NOTES × 24 B` records |
+| note table B | `0x30800` | `0x6040` | UI thread | same |
+
+Note record (24 B), sorted by `track_slot` and then `start_frame`:
+
+| Offset | Type | Field |
+|---|---|---|
+| `+0` | `u32` | `track_slot` |
+| `+4` | `u32` | `note_id` — the note's position in the table; informational, the engine never reads it |
+| `+8` | `u32` | `pitch` — MIDI note number, clamped to 127 |
+| `+12` | `f32` | `velocity` — `0..=1` |
+| `+16` | `u32` | `start_frame` |
+| `+20` | `u32` | `length_frames` — held for this long (at least 1); the voice's release follows |
+
+The header has no room left (`0x0000`–`0x003F` is full), so, like the tempo and click tables, the tables have no header field: the offsets are constants. Table `generation & 1` is read on `CMD_ARRANGEMENT_SWAP`, together with the clips, effects, tempo and click grid, so a clip and the notes beside it change in the same block (ADR-0019 §2). The engine finds each slot's run of notes in one pass and stops at the first record out of `(track_slot, start_frame)` order.
+
+**Voices.** Each track slot owns 16 voices (`oxidaw_dsp::synth::VoicePool`). A note starts on its exact `start_frame` and is released on `start_frame + length_frames`, both decided per frame, so the output doesn't depend on how the host cuts blocks. A new note takes the lowest-numbered idle voice, else the voice whose note ends earliest (lowest index among equals). Voices sum into the track's bus before its inserts, gain and pan. A seek, a loop wrap or a stop releases them; a new table makes each track find its next note again but leaves sounding voices alone. A project that has notes and no clips plays for as long as its last note (`oxidaw-render`'s `end_frame` and the web's `arrangementEnd` count both tables).
+
 **Publishing.** Written with the clip, effect and tempo tables of the same index before the one `CMD_ARRANGEMENT_SWAP` (§10.8), so all four switch together.
 
 **Count-in.** `CMD_TRANSPORT_PLAY` with a non-zero `target_id` from a standstill sets `PLAYING` and `COUNTING_IN`, and plays that many frames of clicks with the playhead held: clicks at the spacing and meter of the segment at the playhead (0.5 s and 4 per bar without a grid), counted back from the end so the song's downbeat follows the last one by one spacing. Clips, the test tone and capture timestamps wait with the playhead (capture records carry `0xFFFFFFFF`). `CMD_TRANSPORT_STOP` cancels it.
@@ -565,7 +588,7 @@ This unlocks `SharedArrayBuffer` (ADR-0002) and unthrottled `performance.now()`,
 
 ## 12. What's not decided yet
 
-- ~~Exact shared-memory struct layout (byte-level) — finalized at M1.~~ **Decided:** layout v1 froze at M1; v2 (audio sample memory, meters, arrangement tables — ADR-0009), v3 (effects and tempo tables — ADR-0011), v4 (capture — ADR-0012), v5 (metronome and count-in — ADR-0014), v6 (loop region and pass — ADR-0015) and v7 (clip gain and fades — ADR-0016) are frozen in §10 above.
+- ~~Exact shared-memory struct layout (byte-level) — finalized at M1.~~ **Decided:** layout v1 froze at M1; v2 (audio sample memory, meters, arrangement tables — ADR-0009), v3 (effects and tempo tables — ADR-0011), v4 (capture — ADR-0012), v5 (metronome and count-in — ADR-0014), v6 (loop region and pass — ADR-0015) and v7 (clip gain and fades — ADR-0016) and v8 (note tables — ADR-0019) are frozen in §10 above.
 - Reverb algorithm choice (Freeverb vs. FDN) — to be decided and documented in `docs/dsp/reverb.md` at M3, per the brief's request to "pick and justify."
 - OIDC federation — explicitly deferred per [ADR-0006](adr/0006-backend-stack.md); revisit if a concrete identity-provider requirement appears.
 - M8 collaborative-undo design — explicitly deferred per [ADR-0007](adr/0007-project-model-undo-crdt-readiness.md); gets its own ADR if M8 is undertaken.
