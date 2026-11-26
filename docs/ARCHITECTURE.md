@@ -256,21 +256,17 @@ sequenceDiagram
         UI->>API: GET /api/v1/projects/{id}/exports
         API-->>UI: each job's status, error and output_bytes
     end
-    Worker->>DB: claim a pending job
-(FOR UPDATE SKIP LOCKED, attempts+1)
+    Worker->>DB: claim a pending job (FOR UPDATE SKIP LOCKED, attempts+1)
     Worker->>DB: read the document at the job's pinned revision
     Worker->>S3: read the project's audio
     Worker->>Worker: oxidaw_render::render + encode, off the runtime
     Worker->>S3: upload exports/<account>/<job>.<ext>
     Worker->>DB: finish it (done, output_key, output_bytes)
-    Note over Worker,DB: a job whose heartbeat stops for 10 minutes is
-reclaimed and claimed again, up to 3 attempts, and only
-the current attempt may write the result
+    Note over Worker,DB: a job whose heartbeat stops for 10 minutes is reclaimed and claimed again, up to 3 attempts, and only the current attempt may write the result
     UI->>API: GET /api/v1/exports/{id}/download
     API-->>UI: {url, expiresIn, filename}
     UI->>S3: download the file straight from storage
-    Note over API,DB: DELETE /api/v1/exports/{id} takes the file and the row;
-the sweep takes finished jobs past OXIDAW_EXPORT_RETENTION_DAYS
+    Note over API,DB: DELETE /api/v1/exports/{id} takes the file and the row, the sweep takes finished jobs past OXIDAW_EXPORT_RETENTION_DAYS
 ```
 
 The dialog only offers the server when the account is signed in, `/meta` says the server has object storage, and the project is in the account — a project this browser has never synced has nothing on the server to render.
