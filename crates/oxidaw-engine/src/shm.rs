@@ -192,6 +192,14 @@ pub const CMD_CAPTURE: u32 = 260;
 /// Sets which input track slot `target_id` monitors (v4): `value` 0 off,
 /// 1 input 1, 2 input 2, 3 both as stereo. Anything else is ignored.
 pub const CMD_TRACK_MONITOR: u32 = 261;
+/// Starts a live note on track slot `target_id` (ADR-0019 §3, v8): `value`
+/// is `pitch + velocity * 0.99` with pitch in `0..=127` and velocity in
+/// `0.0..=1.0`, so the whole part is the pitch and the fraction the
+/// velocity. The note holds until a matching [`CMD_NOTE_OFF`]. It sounds
+/// whether or not the transport runs and is not part of the arrangement.
+pub const CMD_NOTE_ON: u32 = 262;
+/// Releases the live notes of pitch `value` on track slot `target_id`.
+pub const CMD_NOTE_OFF: u32 = 263;
 
 /// One command slot's payload, decoded from its 16 bytes. `target_id`
 /// addresses parameters/voices numerically (never by name/string — see

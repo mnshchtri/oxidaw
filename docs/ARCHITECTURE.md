@@ -404,7 +404,9 @@ Tags:
 | `259` | `CMD_EFFECT_ENABLED` | instance slot | `0` = bypass, anything else = enable (5 ms crossfade) |
 | `260` | `CMD_CAPTURE` | `0` | `1` = append input records to the capture ring, `0` = stop (v4) |
 | `261` | `CMD_TRACK_MONITOR` | track slot | `0` off, `1` input 1, `2` input 2, `3` both: mixed into the track before its inserts, even while stopped (v4) |
-| `262`–`1023` | reserved — graph/effect commands | | |
+| `262` | `CMD_NOTE_ON` | track slot | `pitch + velocity * 0.99` (pitch `0..=127`, velocity `0.0..=1.0`): a live note on the track's own live voice pool, held until its off, sounding whether or not the transport runs (v8, ADR-0019 §3). Not part of the arrangement, so it never changes a render |
+| `263` | `CMD_NOTE_OFF` | track slot | the pitch to release (v8) |
+| `264`–`1023` | reserved — graph/effect commands | | |
 
 `CMD_SET_GAIN` carries linear amplitude, not dB. The UI's slider is in dB and the UI converts (`10 ** (dB / 20)`) before writing, so the audio thread never evaluates a transcendental per command. The engine smooths both frequency and gain per-sample toward the target (principle §1.2) — the ring carries targets, not ramps. The engine must consume and ignore tags it does not recognise rather than stopping the drain, so a newer UI against an older engine degrades instead of deadlocking.
 
