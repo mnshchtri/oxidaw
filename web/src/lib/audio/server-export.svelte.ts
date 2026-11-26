@@ -4,7 +4,7 @@
 // object storage.
 
 import { account } from '../account/account.svelte';
-import { API_BASE, ApiError } from '../api/client';
+import { ApiError } from '../api/client';
 import type { Project } from '../project/model';
 import type { ExportFormat } from './export-encode';
 
