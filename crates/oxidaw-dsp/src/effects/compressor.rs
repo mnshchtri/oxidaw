@@ -331,12 +331,18 @@ mod tests {
         // Expected output level = threshold + (overshoot / ratio) = -20 + (8 / 4) = -18 dB.
         // Gain reduction = output - input = -18 - (-12) = -6 dB.
         let gr_at_12 = static_gain_db(-12.0, threshold_db, ratio_4, knee_db);
-        assert!((gr_at_12 + 6.0).abs() < 1e-5, "Expected -6 dB gain reduction, got {gr_at_12}");
+        assert!(
+            (gr_at_12 + 6.0).abs() < 1e-5,
+            "Expected -6 dB gain reduction, got {gr_at_12}"
+        );
         // Above threshold (0 dB): Overshoot is 20 dB.
         // Expected output level = -20 + (20 / 4) = -15 dB.
         // Gain reduction = -15 - 0 = -15 dB.
         let gr_at_0 = static_gain_db(0.0, threshold_db, ratio_4, knee_db);
-        assert!((gr_at_0 + 15.0).abs() < 1e-5, "Expected -15 dB gain reduction, got {gr_at_0}");
+        assert!(
+            (gr_at_0 + 15.0).abs() < 1e-5,
+            "Expected -15 dB gain reduction, got {gr_at_0}"
+        );
 
         // 2. Ratio 2:1
         let ratio_2 = 2.0;
@@ -344,6 +350,9 @@ mod tests {
         // Expected output level = -20 + (10 / 2) = -15 dB.
         // Gain reduction = -15 - (-10) = -5 dB.
         let gr_at_10 = static_gain_db(-10.0, threshold_db, ratio_2, knee_db);
-        assert!((gr_at_10 + 5.0).abs() < 1e-5, "Expected -5 dB gain reduction, got {gr_at_10}");
+        assert!(
+            (gr_at_10 + 5.0).abs() < 1e-5,
+            "Expected -5 dB gain reduction, got {gr_at_10}"
+        );
     }
 }

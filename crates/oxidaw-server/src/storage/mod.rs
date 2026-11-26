@@ -200,7 +200,7 @@ impl Storage {
 
     /// Uploads `bytes` to `key` (used by the export worker).
     pub async fn upload(&self, key: &str, bytes: &[u8]) -> Result<(), StorageError> {
-        let url = self.url("PUT", Some(key), false, INTERNAL_LIFETIME, &[]);
+        let url = self.url("PUT", Some(key), false, INTERNAL_LIFETIME, &[], &[]);
         let response = self
             .http
             .put(url)

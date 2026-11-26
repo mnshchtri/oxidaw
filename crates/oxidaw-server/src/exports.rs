@@ -1,5 +1,5 @@
 //! Server-side exports (ADR-0018 §6).
-//! 
+//!
 //! Rendering happens in `oxidaw-render`, the same code the browser runs as
 //! wasm, so a file rendered here and one exported from the dialog are the
 //! same render (the parity test pins that). The difference is where the
@@ -21,8 +21,8 @@ use std::time::Duration;
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
 use time::OffsetDateTime;
+use tokio::sync::watch;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -36,8 +36,6 @@ use crate::AppState;
 pub const MAX_UNFINISHED_JOBS: i64 = 3;
 /// How often a worker looks for a job to claim.
 const POLL: Duration = Duration::from_millis(500);
-/// How often a worker checks for a shutdown signal.
-const SHUTDOWN_CHECK: Duration = Duration::from_millis(100);
 /// A `running` job whose heartbeat is older than this has lost its worker
 /// and is claimed again. Longer than [`HEARTBEAT`], so only a worker that
 /// is really gone loses its job.
@@ -560,8 +558,8 @@ async fn poll(state: AppState, mut shutdown: watch::Receiver<()>) {
         }
         let job = loop {
             match claim(&state).await {
-                Ok(Some(job)) => break job,
-                Ok(None) => break,
+                Ok(Some(job)) => break Some(job),
+                Ok(None) => break None,
                 Err(error) => {
                     tracing::error!(%error, "couldn't claim an export job; retrying");
                     tokio::time::sleep(DB_RETRY).await;

@@ -6,10 +6,10 @@
 use std::process::ExitCode;
 
 use oxidaw_server::config::Config;
-use tokio::sync::watch;
 use oxidaw_server::{app, auth, exports, serve, AppState, MIGRATOR};
 use sqlx::postgres::PgPoolOptions;
 use tokio::io::AsyncBufReadExt;
+use tokio::sync::watch;
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
