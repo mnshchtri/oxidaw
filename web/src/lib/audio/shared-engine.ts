@@ -1,6 +1,6 @@
-// SharedEngineView — main-thread access to the regions layout v2–v5 add
-// (ADR-0009, ADR-0011, ADR-0012, ADR-0014): the buffer, arrangement,
-// effect, tempo and click grid tables it writes, the capture ring's placement, and the meters the engine
+// SharedEngineView — main-thread access to the regions layout v2–v8 add
+// (ADR-0009, ADR-0011, ADR-0012, ADR-0014, ADR-0019): the buffer, arrangement,
+// effect, tempo, click grid and note tables it writes, the capture ring's placement, and the meters the engine
 // writes. Only exists on the SharedArrayBuffer path; the MessagePort
 // fallback has no shared memory and so no clip playback.
 //
@@ -16,7 +16,12 @@ import {
   CLICK_HEADER_SIZE,
   CLICK_SEGMENT_SIZE,
   OXIDAW_MAX_CLICK_SEGMENTS,
+  OXIDAW_MAX_NOTES,
   OXIDAW_SHM_BYTES,
+  noteTableOffset,
+  NOTE_ENTRY_SIZE,
+  NOTE_FIELD_OFFSET,
+  NOTE_HEADER_SIZE,
   effectTableOffset,
   EFFECT_FIELD_OFFSET,
   EFFECT_HEADER_SIZE,
@@ -60,6 +65,18 @@ export interface ClipEntry {
   /** Measured from the record's own edges. */
   fadeInFrames: number;
   fadeOutFrames: number;
+}
+
+export interface NoteEntry {
+  trackSlot: number;
+  /** The note's position in the table; the engine never reads it. */
+  noteId: number;
+  /** MIDI pitch, 0 to 127. */
+  pitch: number;
+  /** 0 to 1. */
+  velocity: number;
+  startFrame: number;
+  lengthFrames: number;
 }
 
 /** A loop region in timeline frames, `endFrame` exclusive. */
@@ -143,13 +160,41 @@ export class SharedEngineView {
   }
 
   /**
-   * One past the last frame any clip in arrangement table `table & 1`
-   * plays; 0 when it has none. The offline render (ADR-0018 §1) reads it
-   * back to know where the song ends.
+   * Replaces note table `table & 1`. `notes` must be sorted by `trackSlot`,
+   * then `startFrame` (the engine stops at the first note out of order).
+   */
+  writeNotes(table: number, notes: readonly NoteEntry[]): void {
+    if (notes.length > OXIDAW_MAX_NOTES) throw new RangeError(`${notes.length} notes`);
+    const base = noteTableOffset(table);
+    notes.forEach((note, i) => {
+      const word = (base + NOTE_HEADER_SIZE + i * NOTE_ENTRY_SIZE) / 4;
+      this.u32[word + NOTE_FIELD_OFFSET.TRACK_SLOT / 4] = note.trackSlot;
+      this.u32[word + NOTE_FIELD_OFFSET.NOTE_ID / 4] = note.noteId;
+      this.u32[word + NOTE_FIELD_OFFSET.PITCH / 4] = note.pitch;
+      this.f32[word + NOTE_FIELD_OFFSET.VELOCITY / 4] = note.velocity;
+      this.u32[word + NOTE_FIELD_OFFSET.START_FRAME / 4] = note.startFrame;
+      this.u32[word + NOTE_FIELD_OFFSET.LENGTH_FRAMES / 4] = note.lengthFrames;
+    });
+    this.u32[base / 4] = notes.length;
+  }
+
+  /**
+   * One past the last frame any clip in arrangement table `table & 1`, or
+   * any note in the note table beside it, plays; 0 when it has none. The
+   * offline render (ADR-0018 §1) reads it back to know where the song ends.
    */
   arrangementEnd(table: number): number {
     const base = arrangementTableOffset(table);
     let end = 0;
+    const notes = noteTableOffset(table);
+    for (let i = 0; i < this.u32[notes / 4]; i++) {
+      const word = (notes + NOTE_HEADER_SIZE + i * NOTE_ENTRY_SIZE) / 4;
+      end = Math.max(
+        end,
+        this.u32[word + NOTE_FIELD_OFFSET.START_FRAME / 4] +
+          this.u32[word + NOTE_FIELD_OFFSET.LENGTH_FRAMES / 4],
+      );
+    }
     for (let i = 0; i < this.u32[base / 4]; i++) {
       const word = (base + ARRANGEMENT_HEADER_SIZE + i * CLIP_ENTRY_SIZE) / 4;
       end = Math.max(

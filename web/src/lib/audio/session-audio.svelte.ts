@@ -69,7 +69,12 @@ export interface RecordingTarget {
   sampleRate: number;
 }
 
-const NO_SYNC_PROBLEMS: SyncStatus = { tracksWithoutSlot: 0, clipsDropped: 0, effectsDropped: 0 };
+const NO_SYNC_PROBLEMS: SyncStatus = {
+  tracksWithoutSlot: 0,
+  clipsDropped: 0,
+  notesDropped: 0,
+  effectsDropped: 0,
+};
 
 class SessionAudio {
   /** Per asset id. Assets not in here haven't been seen yet. */
@@ -407,6 +412,7 @@ class SessionAudio {
     if (
       status.tracksWithoutSlot !== this.syncStatus.tracksWithoutSlot ||
       status.clipsDropped !== this.syncStatus.clipsDropped ||
+      status.notesDropped !== this.syncStatus.notesDropped ||
       status.effectsDropped !== this.syncStatus.effectsDropped
     ) {
       this.syncStatus = status;

@@ -44,7 +44,7 @@ export function renderLength(endFrame: number, sampleRate: number, tailSeconds: 
   if (!(tailSeconds >= 0 && tailSeconds <= MAX_TAIL_SECONDS)) {
     throw new RenderError(`The tail must be 0 to ${MAX_TAIL_SECONDS} seconds.`);
   }
-  if (endFrame === 0) throw new RenderError('Nothing to export: no clip plays.');
+  if (endFrame === 0) throw new RenderError('Nothing to export: no clip or note plays.');
   // The tail is never negative, so `Math.round` agrees with Rust's.
   const frames = endFrame + Math.round(tailSeconds * sampleRate);
   if (frames > MAX_SECONDS * sampleRate) {

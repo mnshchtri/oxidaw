@@ -4,10 +4,10 @@
 // acknowledged the previous publish — so the table being written is never
 // the one being read. Until then the change simply waits for a later frame.
 //
-// One swap switches four tables together (ADR-0011 §3, ADR-0014 §1):
-// clips, effect chains (built by EffectSync), the tempo table and the
-// click grid. The engine reads all four from table `generation & 1`, so
-// every publish writes all four. The loop region (ADR-0015 §2) lives in
+// One swap switches five tables together (ADR-0011 §3, ADR-0014 §1,
+// ADR-0019 §2): clips, effect chains (built by EffectSync), the tempo
+// table, the click grid and the notes. The engine reads all five from
+// table `generation & 1`, so every publish writes all five. The loop region (ADR-0015 §2) lives in
 // the arrangement header, so it's published the same way.
 
 import {
@@ -23,12 +23,13 @@ import {
   dbToLinear,
   OXIDAW_MAX_CLICK_SEGMENTS,
   OXIDAW_MAX_CLIPS,
+  OXIDAW_MAX_NOTES,
   OXIDAW_MAX_TEMPO_SEGMENTS,
   OXIDAW_MAX_TRACKS,
 } from './layout';
 import type { SampleBank } from './sample-bank';
 import { playbackSpans, type FadedClip } from './visible-spans';
-import type { ClipEntry, LoopFrames, TempoEntry } from './shared-engine';
+import type { ClipEntry, LoopFrames, NoteEntry, TempoEntry } from './shared-engine';
 import type { MonitorMode, TransportChannel } from './transport';
 
 const U32_MAX = 0xffff_ffff;
@@ -47,10 +48,12 @@ export type ArrangementTarget = Pick<
 };
 
 export interface SyncStatus {
-  /** Audio tracks beyond the engine's 64 slots; they don't play. */
+  /** Audio and instrument tracks beyond the engine's 64 slots; they don't play. */
   tracksWithoutSlot: number;
   /** Clips that didn't fit the 1024-clip table or the u32 frame range; they don't play. */
   clipsDropped: number;
+  /** Notes that didn't fit the 1024-note table or the u32 frame range; they don't play. */
+  notesDropped: number;
   /** Effects beyond the 256-instance pool, or without effect memory; they don't play. */
   effectsDropped: number;
 }
@@ -87,6 +90,7 @@ export class ArrangementSync {
   private buffersWritten = 0;
   private published = 0;
   private publishedClips: ClipEntry[] = [];
+  private publishedNotes: NoteEntry[] = [];
   private publishedTempo: TempoEntry[] = [];
   private publishedClicks: ClickSegment[] = [];
   private publishedLoop: LoopFrames | null = null;
@@ -118,11 +122,18 @@ export class ArrangementSync {
     recordingOn: ReadonlySet<string> = new Set(),
   ): SyncStatus {
     if (target !== this.target) this.reset(target);
-    const status: SyncStatus = { tracksWithoutSlot: 0, clipsDropped: 0, effectsDropped: 0 };
+    const status: SyncStatus = {
+      tracksWithoutSlot: 0,
+      clipsDropped: 0,
+      notesDropped: 0,
+      effectsDropped: 0,
+    };
     // `>>> 0` compares as u32, matching the engine's wrapping counter.
     const acked = ackedGeneration >>> 0 === this.published >>> 0;
     if (acked) this.effects.settled();
-    const audioTracks = project.tracks.filter((t) => t.kind === 'audio');
+    // Audio tracks play clips and instrument tracks play notes (ADR-0019);
+    // both take a slot, and slots are shared with `Layout::of` in Rust.
+    const audioTracks = project.tracks.filter(hasSlot);
     this.assignSlots(audioTracks.map((t) => t.id));
 
     // Gain and pan go first: commands apply in order, so a newly
@@ -151,9 +162,31 @@ export class ArrangementSync {
     const tempo = TempoMap.of(project);
     const region = loopFrames(project, tempo);
     const clips: ClipEntry[] = [];
+    const notes: NoteEntry[] = [];
     for (const track of audioTracks) {
       const slot = this.slots.get(track.id);
       if (slot === undefined) continue;
+      // A muted note clip plays nothing, like a muted audio clip.
+      for (const clip of track.clips) {
+        if (clip.muted) continue;
+        for (const note of clip.notes ?? []) {
+          const startFrame = tempo.beatToFrame(note.startBeat, project.sampleRate);
+          const endFrame = tempo.beatToFrame(note.startBeat + note.lengthBeats, project.sampleRate);
+          const lengthFrames = Math.max(1, endFrame - startFrame);
+          if (startFrame + lengthFrames > U32_MAX) {
+            status.notesDropped += 1;
+            continue;
+          }
+          notes.push({
+            trackSlot: slot,
+            noteId: 0,
+            pitch: note.pitch,
+            velocity: Math.fround(note.velocity),
+            startFrame,
+            lengthFrames,
+          });
+        }
+      }
       // The latest clip on top hides what's under it (ADR-0013 §2): each
       // clip becomes one entry per part of it that plays, crossfaded where
       // parts meet (ADR-0016 §3).
@@ -178,9 +211,8 @@ export class ArrangementSync {
       }
       const spans = playbackSpans(stacked, autoCrossfadeFrames(project.sampleRate));
       track.clips.forEach((clip, i) => {
-        // Only audio tracks are in `audioTracks`, so every clip here has an
-        // asset; a note clip has none and is skipped until the note table
-        // exists (ADR-0019 §4). Same shape as `Layout::of` in Rust.
+        // A note clip has no asset (its notes were collected above).
+        // Same shape as `Layout::of` in Rust.
         if (!isAudioClip(clip)) return;
         const bufferId = bufferIdOf(clip.assetId);
         if (bufferId === undefined) return; // still loading, or failed
@@ -210,6 +242,16 @@ export class ArrangementSync {
       clips.length = OXIDAW_MAX_CLIPS;
     }
 
+    // The engine indexes each slot's notes as one run sorted by start, and
+    // breaks ties in project order: `sort` is stable. Note ids are the
+    // position in the table.
+    notes.sort((a, b) => a.trackSlot - b.trackSlot || a.startFrame - b.startFrame);
+    if (notes.length > OXIDAW_MAX_NOTES) {
+      status.notesDropped += notes.length - OXIDAW_MAX_NOTES;
+      notes.length = OXIDAW_MAX_NOTES;
+    }
+    notes.forEach((note, i) => (note.noteId = i));
+
     const effects = this.effects.layout(project, (id) => this.slots.get(id), project.sampleRate);
     status.effectsDropped = effects.dropped;
     const tempoSegments = tempo
@@ -223,6 +265,7 @@ export class ArrangementSync {
     const changed =
       !sameLoop(loop, this.publishedLoop) ||
       !sameClips(clips, this.publishedClips) ||
+      !sameNotes(notes, this.publishedNotes) ||
       this.effects.changed(effects) ||
       !sameTempo(tempoSegments, this.publishedTempo) ||
       !sameClicks(clickSegments, this.publishedClicks);
@@ -232,6 +275,7 @@ export class ArrangementSync {
       }
       const generation = (this.published + 1) >>> 0;
       target.shared.writeArrangement(generation & 1, clips);
+      target.shared.writeNotes(generation & 1, notes);
       target.shared.writeLoop(generation & 1, loop);
       target.shared.writeEffects(generation & 1, effects.entries);
       target.shared.writeTempo(generation & 1, tempoSegments);
@@ -239,6 +283,7 @@ export class ArrangementSync {
       target.swapArrangement(generation);
       this.published = generation;
       this.publishedClips = clips;
+      this.publishedNotes = notes;
       this.publishedLoop = loop;
       this.publishedTempo = tempoSegments;
       this.publishedClicks = clickSegments;
@@ -263,7 +308,8 @@ export class ArrangementSync {
     const wanted: MonitorMode[] = [];
     for (const track of audioTracks) {
       const slot = this.slots.get(track.id);
-      if (slot !== undefined) wanted[slot] = monitorOf(track);
+      // Only audio tracks take the input; an instrument track plays notes.
+      if (slot !== undefined && track.kind === 'audio') wanted[slot] = monitorOf(track);
     }
     for (let slot = 0; slot < OXIDAW_MAX_TRACKS; slot++) {
       const mode = wanted[slot] ?? 0;
@@ -282,6 +328,7 @@ export class ArrangementSync {
     this.buffersWritten = 0;
     this.published = 0;
     this.publishedClips = [];
+    this.publishedNotes = [];
     this.publishedLoop = null;
     this.publishedTempo = [];
     this.publishedClicks = [];
@@ -301,6 +348,11 @@ export class ArrangementSync {
       used.add(next);
     }
   }
+}
+
+/** Whether a track plays through an engine slot: audio and instrument tracks do. */
+function hasSlot(track: Track): boolean {
+  return track.kind === 'audio' || track.kind === 'instrument';
 }
 
 /** The project's loop region in frames; `null` without one or past the u32 range. */
@@ -328,6 +380,20 @@ function sameClips(a: ClipEntry[], b: ClipEntry[]): boolean {
         x.gain === b[i].gain &&
         x.fadeInFrames === b[i].fadeInFrames &&
         x.fadeOutFrames === b[i].fadeOutFrames,
+    )
+  );
+}
+
+function sameNotes(a: NoteEntry[], b: NoteEntry[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every(
+      (x, i) =>
+        x.trackSlot === b[i].trackSlot &&
+        x.pitch === b[i].pitch &&
+        x.velocity === b[i].velocity &&
+        x.startFrame === b[i].startFrame &&
+        x.lengthFrames === b[i].lengthFrames,
     )
   );
 }
