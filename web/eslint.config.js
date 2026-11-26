@@ -30,6 +30,13 @@ export default tseslint.config(
     },
   },
   {
+    // Browser behaviour shipped with the generated docs pages.
+    files: ['docs-assets/**/*.js'],
+    languageOptions: {
+      globals: globals.browser,
+    },
+  },
+  {
     // Node-run build scripts (not part of the browser bundle).
     files: ['scripts/**/*.mjs'],
     languageOptions: {
@@ -51,6 +58,13 @@ export default tseslint.config(
     },
   },
   {
-    ignores: ['dist/', 'build/', '.svelte-kit/', 'playwright-report/', 'test-results/'],
+    ignores: [
+      'dist/',
+      'build/',
+      'public/docs/',
+      '.svelte-kit/',
+      'playwright-report/',
+      'test-results/',
+    ],
   },
 );

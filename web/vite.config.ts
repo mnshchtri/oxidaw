@@ -1,8 +1,10 @@
+import { readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 // vitest/config re-exports vite's defineConfig with the `test` option typed in,
 // so we don't need a separate vitest.config.ts.
 import { defineConfig } from 'vitest/config';
+import type { Connect, Plugin } from 'vite';
 // Explicit .ts extension: tsconfig.node.json is `module: nodenext`, which
 // rejects extensionless relative imports, and Vite's native config loader
 // warns without one. `allowImportingTsExtensions` covers the TS side.
@@ -37,9 +39,37 @@ const apiProxy = {
   '/api': { target: process.env.OXIDAW_API_URL ?? 'http://localhost:8080' },
 };
 
+// The generated docs (scripts/build-docs.mjs) live in public/docs/ as
+// <page>/index.html. Production hosts serve a directory's index.html, but the
+// dev server's SPA fallback would answer `/docs/architecture/` with the
+// landing page, so serve those files straight from disk (which also keeps
+// working when the docs are regenerated while the server runs).
+const docsDirectoryIndex = (): Plugin => {
+  const serve =
+    (root: string): Connect.NextHandleFunction =>
+    (req, res, next) => {
+      const path = req.url?.split('?')[0] ?? '';
+      if (!path.startsWith('/docs/') || !path.endsWith('/') || path.includes('..')) return next();
+      readFile(resolve(import.meta.dirname, root, `.${path}`, 'index.html'))
+        .then((html) => {
+          res.setHeader('Content-Type', 'text/html; charset=utf-8');
+          for (const [name, value] of Object.entries(crossOriginIsolationHeaders)) {
+            res.setHeader(name, value);
+          }
+          res.end(html);
+        })
+        .catch(() => next());
+    };
+  return {
+    name: 'oxidaw-docs-directory-index',
+    configureServer: (server) => void server.middlewares.use(serve('public')),
+    configurePreviewServer: (server) => void server.middlewares.use(serve('dist')),
+  };
+};
+
 // https://vite.dev/config/
 export default defineConfig({
-  plugins: [svelte()],
+  plugins: [docsDirectoryIndex(), svelte()],
   // Two pages: the marketing landing at `/` and the DAW at `/app/`.
   build: {
     rollupOptions: {
