@@ -1,197 +1,809 @@
 <!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Oxidaw — a DAW that lives in your browser</title>
-<meta name="description" content="Oxidaw is a browser-based digital audio workstation with a Rust DSP core: WebAssembly in the browser, native for offline export, bit-for-bit the same engine.">
-<link rel="icon" type="image/svg+xml" href="/favicon.svg">
-<link rel="icon" href="/favicon.ico" sizes="any">
-<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
-<link rel="apple-touch-icon" href="/apple-touch-icon.png">
-<meta name="theme-color" content="#07080b">
-<style>
-:root{--bg:#07080b;--panel:#0e1016;--line:rgba(255,255,255,.08);--text:#eceef3;--dim:#8d94a8;--amber:#ffb020;--blue:#4f8cff;--cyan:#5ee0ff;
---grad:linear-gradient(100deg,var(--amber),#ff6a3d 45%,var(--blue));--mono:ui-monospace,'SFMono-Regular','Cascadia Code',Consolas,monospace}
-*{box-sizing:border-box}html{scroll-behavior:smooth}
-body{margin:0;background:var(--bg);color:var(--text);font:16px/1.6 system-ui,-apple-system,'Segoe UI',sans-serif;-webkit-font-smoothing:antialiased;overflow-x:hidden}
-a{color:inherit;text-decoration:none}
-.wrap{max-width:1180px;margin:0 auto;padding:0 24px}
-/* nav */
-nav{position:fixed;inset:0 0 auto;z-index:50;backdrop-filter:blur(14px);background:rgba(7,8,11,.55);border-bottom:1px solid var(--line)}
-nav .wrap{display:flex;align-items:center;justify-content:space-between;height:64px}
-.logo{display:flex;align-items:center;gap:10px;font-weight:700;letter-spacing:-.02em;font-size:1.15rem}
-.logo img{width:28px;height:28px;border-radius:8px;box-shadow:0 0 20px rgba(255,140,50,.45)}
-nav ul{display:flex;gap:28px;list-style:none;margin:0;padding:0;color:var(--dim);font-size:.92rem}
-nav ul a:hover{color:var(--text)}
-.btn{display:inline-flex;align-items:center;gap:8px;padding:.7rem 1.3rem;border-radius:999px;font-weight:600;font-size:.95rem;border:1px solid var(--line);transition:.25s}
-.btn.primary{background:var(--text);color:#0a0b0f;border-color:transparent}
-.btn.primary:hover{box-shadow:0 0 0 6px rgba(255,176,32,.18),0 10px 40px rgba(255,140,50,.35);transform:translateY(-1px)}
-.btn.ghost{background:rgba(255,255,255,.04)}.btn.ghost:hover{background:rgba(255,255,255,.1)}
-nav .btn{padding:.5rem 1.05rem;font-size:.88rem}
-@media(max-width:720px){nav ul{display:none}}
-/* hero */
-.hero{position:relative;min-height:100svh;display:grid;place-items:center;text-align:center;padding:120px 0 80px;isolation:isolate}
-.hero video{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:-3;opacity:.5;filter:saturate(1.2)}
-.hero::before{content:"";position:absolute;inset:0;z-index:-2;background:radial-gradient(70% 60% at 50% 40%,rgba(7,8,11,.2),var(--bg) 95%),linear-gradient(to bottom,rgba(7,8,11,.5),transparent 40%,var(--bg))}
-.hero::after{content:"";position:absolute;width:900px;height:900px;left:50%;top:-30%;translate:-50% 0;z-index:-1;background:radial-gradient(closest-side,rgba(255,150,40,.22),transparent);animation:pulse 6s ease-in-out infinite}
-@keyframes pulse{50%{opacity:.5;scale:1.1}}
-.pill{display:inline-flex;align-items:center;gap:10px;padding:.4rem .95rem;border-radius:999px;border:1px solid var(--line);background:rgba(255,255,255,.05);backdrop-filter:blur(8px);font-size:.82rem;color:var(--dim);font-family:var(--mono)}
-.pill b{width:7px;height:7px;border-radius:50%;background:#4ade80;box-shadow:0 0 10px #4ade80;animation:blink 2s infinite}
-@keyframes blink{50%{opacity:.3}}
-h1{font-size:clamp(2.8rem,8vw,6.2rem);line-height:1;letter-spacing:-.045em;margin:1.6rem 0 1.4rem;font-weight:800}
-.grad{background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent}
-.lead{max-width:640px;margin:0 auto 2.4rem;color:#b5bacb;font-size:clamp(1.05rem,2vw,1.28rem)}
-.cta{display:flex;gap:14px;justify-content:center;flex-wrap:wrap}
-.eq{display:flex;gap:4px;justify-content:center;align-items:flex-end;height:46px;margin-top:4rem}
-.eq span{width:4px;border-radius:2px;background:var(--grad);animation:eq 1.2s ease-in-out infinite;height:20%}
-@keyframes eq{50%{height:100%}}
-/* sections */
-section{padding:110px 0;position:relative}
-.eyebrow{font-family:var(--mono);font-size:.78rem;letter-spacing:.18em;text-transform:uppercase;color:var(--amber)}
-h2{font-size:clamp(2rem,4.5vw,3.3rem);line-height:1.08;letter-spacing:-.035em;margin:.8rem 0 1rem;font-weight:750}
-.sub{color:var(--dim);max-width:620px;font-size:1.1rem}
-.center{text-align:center}.center .sub{margin:0 auto}
-/* player */
-.player{position:relative;margin-top:56px;border-radius:22px;padding:10px;background:linear-gradient(145deg,rgba(255,255,255,.14),rgba(255,255,255,.02));box-shadow:0 60px 140px -30px rgba(255,130,40,.28),0 0 0 1px var(--line)}
-.player .screen{position:relative;border-radius:14px;overflow:hidden;background:#000;aspect-ratio:16/9}
-.player video{width:100%;height:100%;display:block;object-fit:cover}
-.play{position:absolute;inset:0;display:grid;place-items:center;background:linear-gradient(to top,rgba(0,0,0,.55),rgba(0,0,0,.1));cursor:pointer;border:0;width:100%;transition:opacity .35s}
-.play.hide{opacity:0;pointer-events:none}
-.play span{width:92px;height:92px;border-radius:50%;display:grid;place-items:center;background:rgba(255,255,255,.14);backdrop-filter:blur(14px);border:1px solid rgba(255,255,255,.3);transition:.3s}
-.play:hover span{scale:1.1;background:rgba(255,176,32,.35)}
-.play svg{width:34px;margin-left:5px;fill:#fff}
-.bar{position:absolute;left:0;right:0;bottom:0;height:3px;background:rgba(255,255,255,.12)}
-.bar i{display:block;height:100%;width:0;background:var(--grad)}
-/* features */
-.grid{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:60px}
-@media(max-width:900px){.grid{grid-template-columns:1fr}}
-.card{position:relative;padding:30px;border-radius:20px;background:var(--panel);border:1px solid var(--line);overflow:hidden;transition:.35s}
-.card::before{content:"";position:absolute;inset:0;background:radial-gradient(400px circle at var(--x,50%) var(--y,0%),rgba(255,176,32,.12),transparent 60%);opacity:0;transition:.3s}
-.card:hover{border-color:rgba(255,176,32,.35);transform:translateY(-4px)}.card:hover::before{opacity:1}
-.card .ic{width:44px;height:44px;border-radius:12px;display:grid;place-items:center;background:rgba(255,176,32,.1);color:var(--amber);font-size:1.3rem;margin-bottom:1.2rem}
-.card h3{margin:0 0 .5rem;font-size:1.2rem;letter-spacing:-.01em}.card p{margin:0;color:var(--dim);font-size:.97rem}
-/* split w/ brand video */
-.split{display:grid;grid-template-columns:1fr 1.1fr;gap:64px;align-items:center}
-@media(max-width:900px){.split{grid-template-columns:1fr;gap:36px}}
-.clip{border-radius:20px;overflow:hidden;border:1px solid var(--line);aspect-ratio:16/9;box-shadow:0 40px 100px -30px rgba(79,140,255,.35)}
-.clip video{width:100%;height:100%;object-fit:cover;display:block}
-.list{list-style:none;padding:0;margin:2rem 0 0;display:grid;gap:14px}
-.list li{display:flex;gap:14px;color:#c4c9d8}.list li::before{content:"";flex:none;width:8px;height:8px;margin-top:.65rem;border-radius:50%;background:var(--grad)}
-/* pipeline */
-.pipe{display:flex;align-items:stretch;justify-content:center;gap:14px;margin-top:56px;flex-wrap:wrap}
-.node{flex:1 1 200px;max-width:260px;padding:22px;border-radius:16px;border:1px solid var(--line);background:var(--panel);text-align:left}
-.node code{font-family:var(--mono);color:var(--cyan);font-size:.82rem}
-.node h4{margin:.4rem 0 .3rem}.node p{margin:0;color:var(--dim);font-size:.9rem}
-.arrow{align-self:center;color:var(--dim);font-size:1.4rem}
-@media(max-width:900px){.arrow{display:none}.node{max-width:none}}
-/* final cta */
-.final{text-align:center;overflow:hidden}
-.final::before{content:"";position:absolute;left:50%;top:50%;width:1000px;height:500px;translate:-50% -50%;background:radial-gradient(closest-side,rgba(79,140,255,.2),rgba(255,140,50,.1) 60%,transparent);z-index:-1}
-footer{border-top:1px solid var(--line);padding:32px 0;color:var(--dim);font-size:.88rem}
-footer .wrap{display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px}
-.reveal{opacity:0;translate:0 28px;transition:opacity .8s,translate .8s}.reveal.in{opacity:1;translate:0 0}
-@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}.reveal{opacity:1;translate:0}}
-</style>
-</head>
-<body>
-<nav><div class="wrap">
-  <a class="logo" href="#top"><img src="/logo.svg" alt="" width="28" height="28">Oxidaw</a>
-  <ul><li><a href="#demo">Demo</a></li><li><a href="#features">Features</a></li><li><a href="#engine">Engine</a></li></ul>
-  <a class="btn primary" href="/app/">Launch app →</a>
-</div></nav>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Oxidaw — a DAW that lives in your browser</title>
+    <meta
+      name="description"
+      content="Oxidaw is a browser-based digital audio workstation with a Rust DSP core: WebAssembly in the browser, native for offline export, bit-for-bit the same engine."
+    />
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="icon" href="/favicon.ico" sizes="any" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <meta name="theme-color" content="#07080b" />
+    <style>
+      :root {
+        --bg: #07080b;
+        --panel: #0e1016;
+        --line: rgba(255, 255, 255, 0.08);
+        --text: #eceef3;
+        --dim: #8d94a8;
+        --amber: #ffb020;
+        --blue: #4f8cff;
+        --cyan: #5ee0ff;
+        --grad: linear-gradient(100deg, var(--amber), #ff6a3d 45%, var(--blue));
+        --mono: ui-monospace, 'SFMono-Regular', 'Cascadia Code', Consolas, monospace;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html {
+        scroll-behavior: smooth;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font:
+          16px/1.6 system-ui,
+          -apple-system,
+          'Segoe UI',
+          sans-serif;
+        -webkit-font-smoothing: antialiased;
+        overflow-x: hidden;
+      }
+      a {
+        color: inherit;
+        text-decoration: none;
+      }
+      .wrap {
+        max-width: 1180px;
+        margin: 0 auto;
+        padding: 0 24px;
+      }
+      /* nav */
+      nav {
+        position: fixed;
+        inset: 0 0 auto;
+        z-index: 50;
+        backdrop-filter: blur(14px);
+        background: rgba(7, 8, 11, 0.55);
+        border-bottom: 1px solid var(--line);
+      }
+      nav .wrap {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        height: 64px;
+      }
+      .logo {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+        font-size: 1.15rem;
+      }
+      .logo img {
+        width: 28px;
+        height: 28px;
+        border-radius: 8px;
+        box-shadow: 0 0 20px rgba(255, 140, 50, 0.45);
+      }
+      nav ul {
+        display: flex;
+        gap: 28px;
+        list-style: none;
+        margin: 0;
+        padding: 0;
+        color: var(--dim);
+        font-size: 0.92rem;
+      }
+      nav ul a:hover {
+        color: var(--text);
+      }
+      .btn {
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 0.7rem 1.3rem;
+        border-radius: 999px;
+        font-weight: 600;
+        font-size: 0.95rem;
+        border: 1px solid var(--line);
+        transition: 0.25s;
+      }
+      .btn.primary {
+        background: var(--text);
+        color: #0a0b0f;
+        border-color: transparent;
+      }
+      .btn.primary:hover {
+        box-shadow:
+          0 0 0 6px rgba(255, 176, 32, 0.18),
+          0 10px 40px rgba(255, 140, 50, 0.35);
+        transform: translateY(-1px);
+      }
+      .btn.ghost {
+        background: rgba(255, 255, 255, 0.04);
+      }
+      .btn.ghost:hover {
+        background: rgba(255, 255, 255, 0.1);
+      }
+      nav .btn {
+        padding: 0.5rem 1.05rem;
+        font-size: 0.88rem;
+      }
+      @media (max-width: 720px) {
+        nav ul {
+          display: none;
+        }
+      }
+      /* hero */
+      .hero {
+        position: relative;
+        min-height: 100svh;
+        display: grid;
+        place-items: center;
+        text-align: center;
+        padding: 120px 0 80px;
+        isolation: isolate;
+      }
+      .hero video {
+        position: absolute;
+        inset: 0;
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        z-index: -3;
+        opacity: 0.5;
+        filter: saturate(1.2);
+      }
+      .hero::before {
+        content: '';
+        position: absolute;
+        inset: 0;
+        z-index: -2;
+        background:
+          radial-gradient(70% 60% at 50% 40%, rgba(7, 8, 11, 0.2), var(--bg) 95%),
+          linear-gradient(to bottom, rgba(7, 8, 11, 0.5), transparent 40%, var(--bg));
+      }
+      .hero::after {
+        content: '';
+        position: absolute;
+        width: 900px;
+        height: 900px;
+        left: 50%;
+        top: -30%;
+        translate: -50% 0;
+        z-index: -1;
+        background: radial-gradient(closest-side, rgba(255, 150, 40, 0.22), transparent);
+        animation: pulse 6s ease-in-out infinite;
+      }
+      @keyframes pulse {
+        50% {
+          opacity: 0.5;
+          scale: 1.1;
+        }
+      }
+      .pill {
+        display: inline-flex;
+        align-items: center;
+        gap: 10px;
+        padding: 0.4rem 0.95rem;
+        border-radius: 999px;
+        border: 1px solid var(--line);
+        background: rgba(255, 255, 255, 0.05);
+        backdrop-filter: blur(8px);
+        font-size: 0.82rem;
+        color: var(--dim);
+        font-family: var(--mono);
+      }
+      .pill b {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #4ade80;
+        box-shadow: 0 0 10px #4ade80;
+        animation: blink 2s infinite;
+      }
+      @keyframes blink {
+        50% {
+          opacity: 0.3;
+        }
+      }
+      h1 {
+        font-size: clamp(2.8rem, 8vw, 6.2rem);
+        line-height: 1;
+        letter-spacing: -0.045em;
+        margin: 1.6rem 0 1.4rem;
+        font-weight: 800;
+      }
+      .grad {
+        background: var(--grad);
+        -webkit-background-clip: text;
+        background-clip: text;
+        color: transparent;
+      }
+      .lead {
+        max-width: 640px;
+        margin: 0 auto 2.4rem;
+        color: #b5bacb;
+        font-size: clamp(1.05rem, 2vw, 1.28rem);
+      }
+      .cta {
+        display: flex;
+        gap: 14px;
+        justify-content: center;
+        flex-wrap: wrap;
+      }
+      .eq {
+        display: flex;
+        gap: 4px;
+        justify-content: center;
+        align-items: flex-end;
+        height: 46px;
+        margin-top: 4rem;
+      }
+      .eq span {
+        width: 4px;
+        border-radius: 2px;
+        background: var(--grad);
+        animation: eq 1.2s ease-in-out infinite;
+        height: 20%;
+      }
+      @keyframes eq {
+        50% {
+          height: 100%;
+        }
+      }
+      /* sections */
+      section {
+        padding: 110px 0;
+        position: relative;
+      }
+      .eyebrow {
+        font-family: var(--mono);
+        font-size: 0.78rem;
+        letter-spacing: 0.18em;
+        text-transform: uppercase;
+        color: var(--amber);
+      }
+      h2 {
+        font-size: clamp(2rem, 4.5vw, 3.3rem);
+        line-height: 1.08;
+        letter-spacing: -0.035em;
+        margin: 0.8rem 0 1rem;
+        font-weight: 750;
+      }
+      .sub {
+        color: var(--dim);
+        max-width: 620px;
+        font-size: 1.1rem;
+      }
+      .center {
+        text-align: center;
+      }
+      .center .sub {
+        margin: 0 auto;
+      }
+      /* player */
+      .player {
+        position: relative;
+        margin-top: 56px;
+        border-radius: 22px;
+        padding: 10px;
+        background: linear-gradient(145deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.02));
+        box-shadow:
+          0 60px 140px -30px rgba(255, 130, 40, 0.28),
+          0 0 0 1px var(--line);
+      }
+      .player .screen {
+        position: relative;
+        border-radius: 14px;
+        overflow: hidden;
+        background: #000;
+        aspect-ratio: 16/9;
+      }
+      .player video {
+        width: 100%;
+        height: 100%;
+        display: block;
+        object-fit: cover;
+      }
+      .play {
+        position: absolute;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        background: linear-gradient(to top, rgba(0, 0, 0, 0.55), rgba(0, 0, 0, 0.1));
+        cursor: pointer;
+        border: 0;
+        width: 100%;
+        transition: opacity 0.35s;
+      }
+      .play.hide {
+        opacity: 0;
+        pointer-events: none;
+      }
+      .play span {
+        width: 92px;
+        height: 92px;
+        border-radius: 50%;
+        display: grid;
+        place-items: center;
+        background: rgba(255, 255, 255, 0.14);
+        backdrop-filter: blur(14px);
+        border: 1px solid rgba(255, 255, 255, 0.3);
+        transition: 0.3s;
+      }
+      .play:hover span {
+        scale: 1.1;
+        background: rgba(255, 176, 32, 0.35);
+      }
+      .play svg {
+        width: 34px;
+        margin-left: 5px;
+        fill: #fff;
+      }
+      .bar {
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: 0;
+        height: 3px;
+        background: rgba(255, 255, 255, 0.12);
+      }
+      .bar i {
+        display: block;
+        height: 100%;
+        width: 0;
+        background: var(--grad);
+      }
+      /* features */
+      .grid {
+        display: grid;
+        grid-template-columns: repeat(3, 1fr);
+        gap: 18px;
+        margin-top: 60px;
+      }
+      @media (max-width: 900px) {
+        .grid {
+          grid-template-columns: 1fr;
+        }
+      }
+      .card {
+        position: relative;
+        padding: 30px;
+        border-radius: 20px;
+        background: var(--panel);
+        border: 1px solid var(--line);
+        overflow: hidden;
+        transition: 0.35s;
+      }
+      .card::before {
+        content: '';
+        position: absolute;
+        inset: 0;
+        background: radial-gradient(
+          400px circle at var(--x, 50%) var(--y, 0%),
+          rgba(255, 176, 32, 0.12),
+          transparent 60%
+        );
+        opacity: 0;
+        transition: 0.3s;
+      }
+      .card:hover {
+        border-color: rgba(255, 176, 32, 0.35);
+        transform: translateY(-4px);
+      }
+      .card:hover::before {
+        opacity: 1;
+      }
+      .card .ic {
+        width: 44px;
+        height: 44px;
+        border-radius: 12px;
+        display: grid;
+        place-items: center;
+        background: rgba(255, 176, 32, 0.1);
+        color: var(--amber);
+        font-size: 1.3rem;
+        margin-bottom: 1.2rem;
+      }
+      .card h3 {
+        margin: 0 0 0.5rem;
+        font-size: 1.2rem;
+        letter-spacing: -0.01em;
+      }
+      .card p {
+        margin: 0;
+        color: var(--dim);
+        font-size: 0.97rem;
+      }
+      /* split w/ brand video */
+      .split {
+        display: grid;
+        grid-template-columns: 1fr 1.1fr;
+        gap: 64px;
+        align-items: center;
+      }
+      @media (max-width: 900px) {
+        .split {
+          grid-template-columns: 1fr;
+          gap: 36px;
+        }
+      }
+      .clip {
+        border-radius: 20px;
+        overflow: hidden;
+        border: 1px solid var(--line);
+        aspect-ratio: 16/9;
+        box-shadow: 0 40px 100px -30px rgba(79, 140, 255, 0.35);
+      }
+      .clip video {
+        width: 100%;
+        height: 100%;
+        object-fit: cover;
+        display: block;
+      }
+      .list {
+        list-style: none;
+        padding: 0;
+        margin: 2rem 0 0;
+        display: grid;
+        gap: 14px;
+      }
+      .list li {
+        display: flex;
+        gap: 14px;
+        color: #c4c9d8;
+      }
+      .list li::before {
+        content: '';
+        flex: none;
+        width: 8px;
+        height: 8px;
+        margin-top: 0.65rem;
+        border-radius: 50%;
+        background: var(--grad);
+      }
+      /* pipeline */
+      .pipe {
+        display: flex;
+        align-items: stretch;
+        justify-content: center;
+        gap: 14px;
+        margin-top: 56px;
+        flex-wrap: wrap;
+      }
+      .node {
+        flex: 1 1 200px;
+        max-width: 260px;
+        padding: 22px;
+        border-radius: 16px;
+        border: 1px solid var(--line);
+        background: var(--panel);
+        text-align: left;
+      }
+      .node code {
+        font-family: var(--mono);
+        color: var(--cyan);
+        font-size: 0.82rem;
+      }
+      .node h4 {
+        margin: 0.4rem 0 0.3rem;
+      }
+      .node p {
+        margin: 0;
+        color: var(--dim);
+        font-size: 0.9rem;
+      }
+      .arrow {
+        align-self: center;
+        color: var(--dim);
+        font-size: 1.4rem;
+      }
+      @media (max-width: 900px) {
+        .arrow {
+          display: none;
+        }
+        .node {
+          max-width: none;
+        }
+      }
+      /* final cta */
+      .final {
+        text-align: center;
+        overflow: hidden;
+      }
+      .final::before {
+        content: '';
+        position: absolute;
+        left: 50%;
+        top: 50%;
+        width: 1000px;
+        height: 500px;
+        translate: -50% -50%;
+        background: radial-gradient(
+          closest-side,
+          rgba(79, 140, 255, 0.2),
+          rgba(255, 140, 50, 0.1) 60%,
+          transparent
+        );
+        z-index: -1;
+      }
+      footer {
+        border-top: 1px solid var(--line);
+        padding: 32px 0;
+        color: var(--dim);
+        font-size: 0.88rem;
+      }
+      footer .wrap {
+        display: flex;
+        justify-content: space-between;
+        flex-wrap: wrap;
+        gap: 12px;
+      }
+      .reveal {
+        opacity: 0;
+        translate: 0 28px;
+        transition:
+          opacity 0.8s,
+          translate 0.8s;
+      }
+      .reveal.in {
+        opacity: 1;
+        translate: 0 0;
+      }
+      @media (prefers-reduced-motion: reduce) {
+        * {
+          animation: none !important;
+          transition: none !important;
+        }
+        .reveal {
+          opacity: 1;
+          translate: 0;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <nav>
+      <div class="wrap">
+        <a class="logo" href="#top"><img src="/logo.svg" alt="" width="28" height="28" />Oxidaw</a>
+        <ul>
+          <li><a href="#demo">Demo</a></li>
+          <li><a href="#features">Features</a></li>
+          <li><a href="#engine">Engine</a></li>
+        </ul>
+        <a class="btn primary" href="/app/">Launch app →</a>
+      </div>
+    </nav>
 
-<header class="hero" id="top">
-  <video src="brand.mp4" poster="brand.jpg" autoplay muted loop playsinline preload="metadata" aria-hidden="true"></video>
-  <div class="wrap">
-    <h1>The studio that<br><span class="grad">lives in a tab.</span></h1>
-    <p class="lead">Oxidaw is a browser-based DAW with a Rust audio engine at its core. Record, arrange, mix and export — and get the exact same sound whether it renders in your browser or on a server.</p>
-    <div class="cta">
-      <a class="btn primary" href="/app/">Open Oxidaw →</a>
-      <a class="btn ghost" href="#demo">▶ Watch the demo</a>
-    </div>
-    <div class="eq" aria-hidden="true"></div>
-  </div>
-</header>
+    <header class="hero" id="top">
+      <video
+        src="brand.mp4"
+        poster="brand.jpg"
+        autoplay
+        muted
+        loop
+        playsinline
+        preload="metadata"
+        aria-hidden="true"
+      ></video>
+      <div class="wrap">
+        <h1>The studio that<br /><span class="grad">lives in a tab.</span></h1>
+        <p class="lead">
+          Oxidaw is a browser-based DAW with a Rust audio engine at its core. Record, arrange, mix
+          and export — and get the exact same sound whether it renders in your browser or on a
+          server.
+        </p>
+        <div class="cta">
+          <a class="btn primary" href="/app/">Open Oxidaw →</a>
+          <a class="btn ghost" href="#demo">▶ Watch the demo</a>
+        </div>
+        <div class="eq" aria-hidden="true"></div>
+      </div>
+    </header>
 
-<section id="demo"><div class="wrap center reveal">
-  <div class="eyebrow">See it move</div>
-  <h2>A full studio, <span class="grad">zero downloads</span></h2>
-  <p class="sub">Multitrack timeline, mixer, and effects racks — running entirely in the browser.</p>
-  <div class="player">
-    <div class="screen">
-      <video id="demo-video" src="demo.mp4" poster="demo.jpg" playsinline preload="none" controlslist="nodownload"></video>
-      <button class="play" id="play" aria-label="Play demo video"><span><svg viewBox="0 0 24 24"><path d="M6 4l14 8-14 8z"/></svg></span></button>
-      <div class="bar"><i id="prog"></i></div>
-    </div>
-  </div>
-</div></section>
+    <section id="demo">
+      <div class="wrap center reveal">
+        <div class="eyebrow">See it move</div>
+        <h2>A full studio, <span class="grad">zero downloads</span></h2>
+        <p class="sub">
+          Multitrack timeline, mixer, and effects racks — running entirely in the browser.
+        </p>
+        <div class="player">
+          <div class="screen">
+            <video
+              id="demo-video"
+              src="demo.mp4"
+              poster="demo.jpg"
+              playsinline
+              preload="none"
+              controlslist="nodownload"
+            ></video>
+            <button class="play" id="play" aria-label="Play demo video">
+              <span
+                ><svg viewBox="0 0 24 24"><path d="M6 4l14 8-14 8z" /></svg
+              ></span>
+            </button>
+            <div class="bar"><i id="prog"></i></div>
+          </div>
+        </div>
+      </div>
+    </section>
 
-<section id="features"><div class="wrap">
-  <div class="reveal center">
-    <div class="eyebrow">Built different</div>
-    <h2>Pro-grade engine.<br><span class="grad">Web-native workflow.</span></h2>
-  </div>
-  <div class="grid">
-    <div class="card reveal"><div class="ic">⚡</div><h3>Rust at the core</h3><p>The DSP engine is written in Rust and compiled to WebAssembly, running on the audio thread for steady, glitch-resistant playback.</p></div>
-    <div class="card reveal"><div class="ic">◎</div><h3>One engine, everywhere</h3><p>The same code renders in your browser and natively on the server, and a parity test keeps the two outputs matched.</p></div>
-    <div class="card reveal"><div class="ic">⇪</div><h3>Offline export</h3><p>Bounce in the browser, or hand long renders to the server and come back to a finished file.</p></div>
-    <div class="card reveal"><div class="ic">☁</div><h3>Projects in your account</h3><p>Sign in and your projects and audio follow you across browsers and machines.</p></div>
-    <div class="card reveal"><div class="ic">🎚</div><h3>Mixer &amp; effects</h3><p>Per-track channel strips, EQ and an effects rack, with metering you can trust.</p></div>
-    <div class="card reveal"><div class="ic">⌘</div><h3>Open &amp; documented</h3><p>Architecture decisions are written down as ADRs. Nothing about how it works is a mystery.</p></div>
-  </div>
-</div></section>
+    <section id="features">
+      <div class="wrap">
+        <div class="reveal center">
+          <div class="eyebrow">Built different</div>
+          <h2>Pro-grade engine.<br /><span class="grad">Web-native workflow.</span></h2>
+        </div>
+        <div class="grid">
+          <div class="card reveal">
+            <div class="ic">⚡</div>
+            <h3>Rust at the core</h3>
+            <p>
+              The DSP engine is written in Rust and compiled to WebAssembly, running on the audio
+              thread for steady, glitch-resistant playback.
+            </p>
+          </div>
+          <div class="card reveal">
+            <div class="ic">◎</div>
+            <h3>One engine, everywhere</h3>
+            <p>
+              The same code renders in your browser and natively on the server, and a parity test
+              keeps the two outputs matched.
+            </p>
+          </div>
+          <div class="card reveal">
+            <div class="ic">⇪</div>
+            <h3>Offline export</h3>
+            <p>
+              Bounce in the browser, or hand long renders to the server and come back to a finished
+              file.
+            </p>
+          </div>
+          <div class="card reveal">
+            <div class="ic">☁</div>
+            <h3>Projects in your account</h3>
+            <p>Sign in and your projects and audio follow you across browsers and machines.</p>
+          </div>
+          <div class="card reveal">
+            <div class="ic">🎚</div>
+            <h3>Mixer &amp; effects</h3>
+            <p>Per-track channel strips, EQ and an effects rack, with metering you can trust.</p>
+          </div>
+          <div class="card reveal">
+            <div class="ic">⌘</div>
+            <h3>Open &amp; documented</h3>
+            <p>
+              Architecture decisions are written down as ADRs. Nothing about how it works is a
+              mystery.
+            </p>
+          </div>
+        </div>
+      </div>
+    </section>
 
-<section><div class="wrap split">
-  <div class="reveal">
-    <div class="eyebrow">Sound first</div>
-    <h2>Every meter,<br><span class="grad">every sample.</span></h2>
-    <p class="sub">Oxidaw is designed around deterministic audio. What you hear while mixing is what you get when you export.</p>
-    <ul class="list">
-      <li>Deterministic renders you can reproduce on any machine</li>
-      <li>Shared memory transport between the UI and the audio thread</li>
-      <li>Runs on any modern, cross-origin-isolated browser</li>
-    </ul>
-  </div>
-  <div class="clip reveal"><video src="brand.mp4" poster="brand.jpg" autoplay muted loop playsinline preload="metadata"></video></div>
-</div></section>
+    <section>
+      <div class="wrap split">
+        <div class="reveal">
+          <div class="eyebrow">Sound first</div>
+          <h2>Every meter,<br /><span class="grad">every sample.</span></h2>
+          <p class="sub">
+            Oxidaw is designed around deterministic audio. What you hear while mixing is what you
+            get when you export.
+          </p>
+          <ul class="list">
+            <li>Deterministic renders you can reproduce on any machine</li>
+            <li>Shared memory transport between the UI and the audio thread</li>
+            <li>Runs on any modern, cross-origin-isolated browser</li>
+          </ul>
+        </div>
+        <div class="clip reveal">
+          <video
+            src="brand.mp4"
+            poster="brand.jpg"
+            autoplay
+            muted
+            loop
+            playsinline
+            preload="metadata"
+          ></video>
+        </div>
+      </div>
+    </section>
 
-<section id="engine"><div class="wrap center">
-  <div class="reveal"><div class="eyebrow">Under the hood</div>
-  <h2>One core, <span class="grad">three targets</span></h2>
-  <p class="sub">A single Rust codebase powers the whole signal path.</p></div>
-  <div class="pipe reveal">
-    <div class="node"><code>oxidaw-dsp</code><h4>DSP primitives</h4><p>Oscillators, filters and effects.</p></div><div class="arrow">→</div>
-    <div class="node"><code>oxidaw-engine</code><h4>Engine</h4><p>Tracks, commands and the render graph.</p></div><div class="arrow">→</div>
-    <div class="node"><code>oxidaw-wasm</code><h4>Browser</h4><p>Realtime playback and bounce on the audio thread.</p></div><div class="arrow">→</div>
-    <div class="node"><code>oxidaw-server</code><h4>Server</h4><p>Native offline export and storage.</p></div>
-  </div>
-</div></section>
+    <section id="engine">
+      <div class="wrap center">
+        <div class="reveal">
+          <div class="eyebrow">Under the hood</div>
+          <h2>One core, <span class="grad">three targets</span></h2>
+          <p class="sub">A single Rust codebase powers the whole signal path.</p>
+        </div>
+        <div class="pipe reveal">
+          <div class="node">
+            <code>oxidaw-dsp</code>
+            <h4>DSP primitives</h4>
+            <p>Oscillators, filters and effects.</p>
+          </div>
+          <div class="arrow">→</div>
+          <div class="node">
+            <code>oxidaw-engine</code>
+            <h4>Engine</h4>
+            <p>Tracks, commands and the render graph.</p>
+          </div>
+          <div class="arrow">→</div>
+          <div class="node">
+            <code>oxidaw-wasm</code>
+            <h4>Browser</h4>
+            <p>Realtime playback and bounce on the audio thread.</p>
+          </div>
+          <div class="arrow">→</div>
+          <div class="node">
+            <code>oxidaw-server</code>
+            <h4>Server</h4>
+            <p>Native offline export and storage.</p>
+          </div>
+        </div>
+      </div>
+    </section>
 
-<section class="final"><div class="wrap reveal">
-  <h2>Press <span class="grad">record.</span></h2>
-  <p class="sub" style="margin:0 auto 2rem">Open a tab. Make something loud.</p>
-  <a class="btn primary" href="/app/">Launch Oxidaw →</a>
-</div></section>
+    <section class="final">
+      <div class="wrap reveal">
+        <h2>Press <span class="grad">record.</span></h2>
+        <p class="sub" style="margin: 0 auto 2rem">Open a tab. Make something loud.</p>
+        <a class="btn primary" href="/app/">Launch Oxidaw →</a>
+      </div>
+    </section>
 
-<footer><div class="wrap"><span>© 2026 Oxidaw</span><span>Built with Rust 🦀 and WebAssembly</span></div></footer>
+    <footer>
+      <div class="wrap">
+        <span>© 2026 Oxidaw</span><span>Built with Rust 🦀 and WebAssembly</span>
+      </div>
+    </footer>
 
-<script>
-// equalizer bars
-const eq=document.querySelector('.eq');
-for(let i=0;i<48;i++){const s=document.createElement('span');s.style.animationDelay=(-Math.random()*1.2)+'s';s.style.animationDuration=(0.7+Math.random()*0.9)+'s';eq.appendChild(s)}
-// player
-const v=document.getElementById('demo-video'),p=document.getElementById('play'),bar=document.getElementById('prog');
-p.onclick=()=>{v.controls=true;v.play();p.classList.add('hide')};
-v.onended=()=>{v.controls=false;p.classList.remove('hide')};
-v.ontimeupdate=()=>bar.style.width=(v.currentTime/v.duration*100)+'%';
-// reveal on scroll
-const io=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){e.target.classList.add('in');io.unobserve(e.target)}}),{threshold:.15});
-document.querySelectorAll('.reveal').forEach(el=>io.observe(el));
-// card spotlight
-document.querySelectorAll('.card').forEach(c=>c.addEventListener('pointermove',e=>{const r=c.getBoundingClientRect();c.style.setProperty('--x',e.clientX-r.left+'px');c.style.setProperty('--y',e.clientY-r.top+'px')}));
-// pause hero video when offscreen
-const hv=document.querySelector('.hero video');new IntersectionObserver(([e])=>e.isIntersecting?hv.play():hv.pause()).observe(hv);
-</script>
-</body>
+    <script>
+      // equalizer bars
+      const eq = document.querySelector('.eq');
+      for (let i = 0; i < 48; i++) {
+        const s = document.createElement('span');
+        s.style.animationDelay = -Math.random() * 1.2 + 's';
+        s.style.animationDuration = 0.7 + Math.random() * 0.9 + 's';
+        eq.appendChild(s);
+      }
+      // player
+      const v = document.getElementById('demo-video'),
+        p = document.getElementById('play'),
+        bar = document.getElementById('prog');
+      p.onclick = () => {
+        v.controls = true;
+        v.play();
+        p.classList.add('hide');
+      };
+      v.onended = () => {
+        v.controls = false;
+        p.classList.remove('hide');
+      };
+      v.ontimeupdate = () => (bar.style.width = (v.currentTime / v.duration) * 100 + '%');
+      // reveal on scroll
+      const io = new IntersectionObserver(
+        (es) =>
+          es.forEach((e) => {
+            if (e.isIntersecting) {
+              e.target.classList.add('in');
+              io.unobserve(e.target);
+            }
+          }),
+        { threshold: 0.15 },
+      );
+      document.querySelectorAll('.reveal').forEach((el) => io.observe(el));
+      // card spotlight
+      document.querySelectorAll('.card').forEach((c) =>
+        c.addEventListener('pointermove', (e) => {
+          const r = c.getBoundingClientRect();
+          c.style.setProperty('--x', e.clientX - r.left + 'px');
+          c.style.setProperty('--y', e.clientY - r.top + 'px');
+        }),
+      );
+      // pause hero video when offscreen
+      const hv = document.querySelector('.hero video');
+      new IntersectionObserver(([e]) => (e.isIntersecting ? hv.play() : hv.pause())).observe(hv);
+    </script>
+  </body>
 </html>
