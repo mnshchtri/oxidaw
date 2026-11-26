@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed (2026-09-28). Details M7a. It builds on ADR-0008 (TypeScript owns editing, Rust owns the schema), ADR-0009 (tracks are tables in shared memory, clips are records read per block), ADR-0010 (clips are anchored in beats, the engine is frame-only), ADR-0011 (inserts are published chains, commands change parameters), ADR-0013 (clips are non-destructive, one undo step per gesture) and ADR-0018 (one render protocol for both hosts, so anything that sounds must be in `oxidaw-render` too).
+Proposed (2026-09-28); phases 7a.1 and 7a.2 implemented, see "Implementation notes" at the end. Details M7a. It builds on ADR-0008 (TypeScript owns editing, Rust owns the schema), ADR-0009 (tracks are tables in shared memory, clips are records read per block), ADR-0010 (clips are anchored in beats, the engine is frame-only), ADR-0011 (inserts are published chains, commands change parameters), ADR-0013 (clips are non-destructive, one undo step per gesture) and ADR-0018 (one render protocol for both hosts, so anything that sounds must be in `oxidaw-render` too).
 
 M7 as a whole is MIDI, synth, drum machine, piano roll and automation. This is the slice all the note-based ones stand on: the note data, the engine path that plays it, and the piano roll that edits it. The synth (a subtractive voice, 7b), the drum machine (7c), Web MIDI input (7d) and automation (7e) each get their own ADR. Automation is the one that doesn't depend on notes and could go first instead, which is a scheduling choice, not a design one.
 
@@ -119,3 +119,21 @@ Each phase is green on `cargo test --workspace`, the web suite and the parity e2
 
 - [ADR-0008](0008-project-sessions-local-persistence.md), [ADR-0009](0009-audio-tracks.md), [ADR-0010](0010-tempo-map.md), [ADR-0011](0011-effects.md), [ADR-0013](0013-clip-editing.md), [ADR-0016](0016-fades-crossfades-clip-gain.md), [ADR-0018](0018-offline-export-and-parity.md)
 - `crates/oxidaw-project/src/lib.rs:564` (the rule this replaces), `crates/oxidaw-engine/src/engine.rs:612` (where the voice sums in), `crates/oxidaw-engine/src/shm.rs:41` (`LAYOUT_VERSION`), `crates/oxidaw-render/src/layout.rs:92` (the audio-only filter)
+
+## Implementation notes
+
+**7a.1** (schema 9, the `Note` mirrors, `noteEdit`) landed first. **7a.2** (this section) landed the engine half. Where it differs from the text above:
+
+- **No header field for the note table's offset.** §2 says `shm.rs` gains a `note_table_offset` in the header. The header (`0x0000`–`0x003F`) is already full, so the note tables sit at the end of the block at a constant offset (`0x2A7C0`), like the tempo and click tables. `SHM_BYTES` is now `223296` (`0x36840`) and `LAYOUT_VERSION` is 8.
+- **The note table is swapped by `CMD_ARRANGEMENT_SWAP`, not by a command of its own.** Clips, effects, tempo, click grid and notes are all read from table `generation & 1`, so a clip and the notes beside it can never be out of step, and the TS side keeps one acknowledged-generation handshake.
+- **The voice's filter is a trapezoidal state-variable filter, not a `Biquad`.** §2 suggested reusing `Biquad::design`. A voice carries its own filter state, there are 16 per track slot (1024 in all), and `StereoBiquad`'s `f64` state and coefficients would add roughly 100 KB to the engine image, which is already about 200 KB and is built by value in `oxidaw_init`. The SVF costs two `f32`s of state per voice. `oxidaw_dsp::synth::VoicePool` also holds the allocation rule.
+- **`note_id` is the note's position in the table.** The project's note ids are UUIDs and the engine has no use for one (allocation never reads it); the record carries the position so a debugger can find the note.
+- **Voices are triggered and released per frame, from the note table alone.** `oxidaw_engine::engine::mix_notes` starts a note on `start_frame` and releases it on `start_frame + length_frames`, deciding frame by frame, so the output is the same for any block size (a test renders the same notes in blocks of 1 to 1000 frames and compares). A seek, a loop wrap or a stop releases the voices (they ring out through their 0.2 s release); a new table makes each track find its next note again but leaves sounding voices alone.
+- **A band-limited saw is exactly 0 on its first sample**, so a note's first audible frame is the one after its start. Tests assert that rather than a non-zero first sample.
+- **The unit tests need a bigger stack.** `SHM_BYTES` grew by 49 KB and the engine by about 60 KB, and a debug build of a test copies both by value; `.cargo/config.toml` sets `RUST_MIN_STACK` for `cargo test`.
+- **Muted note clips play nothing**, like muted audio clips, in both `ArrangementSync` and `Layout::of`.
+- **Instrument tracks take engine slots** (in project order, with audio tracks), so they get a mixer strip, a meter and an insert chain in the engine. The session UI doesn't show an insert rack for them yet (`TrackHeader` and `ChannelStrip` still gate that on `kind === 'audio'`); that belongs with the piano roll in 7a.3.
+- **Drum machine tracks get no slot yet** (7c).
+- **The parity fixture's `Keys` track** now plays a melody, an 18-note cluster (more than 16 voices, so stealing is in the hash) and a muted clip, and the fixture is schema 9. The audio-only part rendered to the old hash until the fixture changed.
+
+Not done in 7a.2, still to do in 7a.3: auditioning (`CMD_NOTE_ON`/`CMD_NOTE_OFF`) and the piano roll itself.
