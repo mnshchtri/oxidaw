@@ -25,6 +25,11 @@
 //! click grid, and `CMD_TRANSPORT_PLAY` can start with a count-in: the
 //! engine clicks for that many frames with the playhead held, and
 //! captures during it are marked stopped, before the song starts.
+//!
+//! Since layout v8 (`docs/adr/0019-midi-notes-and-a-piano-roll.md`) a track
+//! can play notes: a per-track pool of synth voices, fed from the note
+//! table, sums into the track's bus next to its clips (see
+//! [`oxidaw_dsp::synth`]).
 
 use core::marker::PhantomData;
 
@@ -43,6 +48,7 @@ use oxidaw_dsp::effect::ProcessContext;
 use oxidaw_dsp::fade;
 use oxidaw_dsp::osc::SineOscillator;
 use oxidaw_dsp::smoothing::OnePoleSmoother;
+use oxidaw_dsp::synth::VoicePool;
 
 /// Test-tone default frequency: a mid-range A, heard once the transport is
 /// started (the engine itself starts stopped — see [`Engine::new`]).
@@ -246,6 +252,13 @@ struct TrackState {
     stereo: bool,
     /// Monitored input: 0 off, 1 input 1, 2 input 2, 3 both (v4).
     monitor: u32,
+    /// `[begin, end)` of this track's notes in the current note table (v8),
+    /// which is sorted by track slot and then start frame.
+    notes: (u32, u32),
+    /// Index of the next note in `notes` to start.
+    note_cursor: u32,
+    /// The voices that play those notes.
+    voices: VoicePool,
 }
 
 impl TrackState {
@@ -258,6 +271,9 @@ impl TrackState {
             clips: (0, 0),
             stereo: false,
             monitor: 0,
+            notes: (0, 0),
+            note_cursor: 0,
+            voices: VoicePool::new(sample_rate),
         };
         let targets = track.channel_gains();
         for (smoother, target) in track.smoothers.iter_mut().zip(targets) {
@@ -335,6 +351,13 @@ pub struct Engine {
     loop_region: Option<(u64, u64)>,
     /// Loop wraps since `CMD_TRANSPORT_PLAY`, stamped on capture records.
     pass: u32,
+    /// The playhead the next rolling chunk should start at if playback is
+    /// unbroken (v8). Anything else — the first chunk, a seek, a loop wrap
+    /// — releases the voices and finds the next note again.
+    voice_playhead: Option<u64>,
+    /// A new note table was published: each track finds its next note
+    /// again, but sounding voices carry on.
+    notes_dirty: bool,
 }
 
 impl Engine {
@@ -381,6 +404,8 @@ impl Engine {
             count_in_total: 0,
             loop_region: None,
             pass: 0,
+            voice_playhead: None,
+            notes_dirty: false,
         }
     }
 
@@ -467,7 +492,9 @@ impl Engine {
         for track in &mut self.tracks {
             track.clips = (0, 0);
             track.stereo = false;
+            track.notes = (0, 0);
         }
+        self.index_notes(shm);
         let table = self.arrangement_generation;
         let mut previous_slot = 0;
         for index in 0..shm.clip_count(table) {
@@ -489,6 +516,30 @@ impl Engine {
             previous_slot = slot;
             self.active_tracks = self.active_tracks.max(slot + 1);
         }
+    }
+
+    /// Finds each track's run of notes in the newly active note table, the
+    /// way [`index_arrangement`](Self::index_arrangement) does for clips.
+    fn index_notes(&mut self, shm: ShmView) {
+        let table = self.arrangement_generation;
+        let mut previous = (0, 0);
+        for index in 0..shm.note_count(table) {
+            let Some(note) = shm.read_note(table, index) else {
+                break;
+            };
+            let slot = note.track_slot;
+            if slot >= MAX_TRACKS || (slot, note.start_frame) < previous {
+                break;
+            }
+            let track = &mut self.tracks[slot as usize];
+            if track.notes.1 == track.notes.0 {
+                track.notes.0 = index;
+            }
+            track.notes.1 = index + 1;
+            previous = (slot, note.start_frame);
+            self.active_tracks = self.active_tracks.max(slot + 1);
+        }
+        self.notes_dirty = true;
     }
 
     /// Renders frames `[from, to)` of the current block into `out` (an
@@ -609,6 +660,23 @@ impl Engine {
             frame.fill(sample);
         }
 
+        // How the note voices relate to this chunk (v8): playback that
+        // continues from the last chunk just plays on; a jump (the first
+        // chunk, a seek, a loop wrap) releases the voices and finds the
+        // next note again; a new table only finds the next note again.
+        let playhead = self.playhead;
+        let note_sync = if !rolling {
+            NoteSync::Stopped
+        } else if self.voice_playhead != Some(playhead) {
+            NoteSync::Jump
+        } else if self.notes_dirty {
+            NoteSync::Retable
+        } else {
+            NoteSync::Continue
+        };
+        self.voice_playhead = rolling.then(|| playhead + frames as u64);
+        self.notes_dirty = false;
+
         for (slot, track) in self.tracks[..self.active_tracks as usize]
             .iter_mut()
             .enumerate()
@@ -621,7 +689,8 @@ impl Engine {
             }
             // A monitored track runs while stopped too, so the player
             // hears the input (through the track's inserts) before Play.
-            if !rolling && track.monitor == 0 {
+            // Voices ring out through their release after a stop.
+            if !rolling && track.monitor == 0 && !track.voices.is_active() {
                 continue;
             }
 
@@ -652,6 +721,7 @@ impl Engine {
                     }
                 }
             }
+            mix_notes(track, bus, shm, table, playhead, note_sync, mono_gain);
             mix_input(bus, input, track.monitor, mono_gain);
             self.effects
                 .process_chain(1 + slot, bus, &mut samples, &ctx);
@@ -957,6 +1027,88 @@ fn mix_input(bus: &mut [f32], input: &[f32], monitor: u32, mono_gain: f32) {
         };
         bus_frame[0] += l;
         bus_frame[1] += r;
+    }
+}
+
+/// How a track's note voices relate to the chunk being rendered.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoteSync {
+    /// Playback continues from the last chunk.
+    Continue,
+    /// A new note table is active; sounding voices carry on.
+    Retable,
+    /// The playhead jumped (first chunk, seek, loop wrap): release the voices.
+    Jump,
+    /// The transport isn't rolling: release the voices and let them ring out.
+    Stopped,
+}
+
+/// Index of the first note in `run` that starts at or after `frame`
+/// (binary search over a run sorted by start frame).
+fn first_note_from(shm: ShmView, table: u32, run: (u32, u32), frame: u64) -> u32 {
+    let (mut lo, mut hi) = run;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let start = shm.read_note(table, mid).map_or(0, |n| n.start_frame);
+        if u64::from(start) < frame {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+/// Starts and releases `track`'s notes at their exact frames within a chunk
+/// beginning at `playhead`, and sums its voices into `bus` (interleaved
+/// stereo, `mono_gain` per channel like a mono clip). Every decision is made
+/// per frame from the note table alone, so the output doesn't depend on how
+/// the chunks are cut (ADR-0019 §2).
+fn mix_notes(
+    track: &mut TrackState,
+    bus: &mut [f32],
+    shm: ShmView,
+    table: u32,
+    playhead: u64,
+    sync: NoteSync,
+    mono_gain: f32,
+) {
+    match sync {
+        NoteSync::Continue => {}
+        NoteSync::Retable => {
+            track.note_cursor = first_note_from(shm, table, track.notes, playhead);
+        }
+        NoteSync::Jump => {
+            track.voices.release_all();
+            track.note_cursor = first_note_from(shm, table, track.notes, playhead);
+        }
+        NoteSync::Stopped => track.voices.release_all(),
+    }
+    let rolling = sync != NoteSync::Stopped;
+    if !track.voices.is_active() && !(rolling && track.note_cursor < track.notes.1) {
+        return;
+    }
+    for (i, frame) in bus.as_chunks_mut::<NUM_CHANNELS>().0.iter_mut().enumerate() {
+        if rolling {
+            let now = playhead + i as u64;
+            while track.note_cursor < track.notes.1 {
+                let Some(note) = shm.read_note(table, track.note_cursor) else {
+                    break;
+                };
+                if u64::from(note.start_frame) > now {
+                    break;
+                }
+                track.note_cursor += 1;
+                let end = u64::from(note.start_frame) + u64::from(note.length_frames.max(1));
+                track
+                    .voices
+                    .note_on(note.pitch.min(127) as u8, note.velocity, end);
+            }
+            track.voices.release_due(now);
+        }
+        let sample = track.voices.next_sample() * mono_gain;
+        frame[0] += sample;
+        frame[1] += sample;
     }
 }
 
@@ -2584,5 +2736,144 @@ mod tests {
             .filter(|&i| click_starts_at(&samples, i))
             .collect();
         assert_eq!(starts, [300, 5100, 9300, 14_100]);
+    }
+
+    // -- layout v8: notes and voices -----------------------------------------
+
+    fn note(slot: u32, pitch: u32, start: u32, length: u32) -> shm::NoteEntry {
+        shm::NoteEntry {
+            track_slot: slot,
+            note_id: start,
+            pitch,
+            velocity: 1.0,
+            start_frame: start,
+            length_frames: length,
+        }
+    }
+
+    fn publish_notes(view: ShmView, generation: u32, notes: &[shm::NoteEntry]) {
+        view.write_arrangement(generation, &[]);
+        view.write_notes(generation, notes);
+        view.push_command(cmd(CMD_ARRANGEMENT_SWAP, generation, 0.0))
+            .unwrap();
+    }
+
+    /// Renders `total` frames in blocks of `block` frames, left channel.
+    fn render_in_blocks(
+        engine: &mut Engine,
+        view: ShmView,
+        total: usize,
+        block: usize,
+    ) -> Vec<f32> {
+        let mut out = Vec::new();
+        while out.len() < total {
+            let frames = block.min(total - out.len());
+            out.extend(left(&render(engine, view, &[], frames as u32)));
+        }
+        out
+    }
+
+    #[test]
+    fn a_track_with_no_notes_is_silent() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        publish_notes(view, 1, &[]);
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+        let out = render_in_blocks(&mut engine, view, 4096, 128);
+        assert!(out.iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn a_note_starts_on_its_exact_frame_and_stops_after_its_release() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        publish_notes(view, 1, &[note(0, 69, 1000, 4800)]);
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+        let out = render_in_blocks(&mut engine, view, 24_000, 128);
+        // A band-limited saw is exactly 0 on its first sample, so the
+        // note's first audible frame is the one after its start.
+        assert!(out[..=1000].iter().all(|&s| s == 0.0), "silent before it");
+        assert!(out[1001] != 0.0, "sounding from its first frame on");
+        assert!(out[1000..5800].iter().any(|s| s.abs() > 0.02));
+        // 0.2 s (9600 frames) of release after the note ends at 5800.
+        assert!(out[5800..15_400].iter().any(|&s| s != 0.0), "releasing");
+        assert!(out[15_500..].iter().all(|&s| s == 0.0), "then silent");
+    }
+
+    #[test]
+    fn the_output_does_not_depend_on_the_block_size() {
+        // Twenty notes at once, more than the pool's sixteen voices, plus a
+        // run of staggered ones: allocation and stealing must come out the
+        // same however the blocks cut the frames.
+        let mut notes: Vec<_> = (0..20).map(|i| note(0, 40 + i * 2, 500, 6000 + i * 37)).collect();
+        notes.extend((0..30).map(|i| note(0, 50 + i % 12, 800 + i * 211, 1500)));
+        notes.sort_by_key(|n| (n.track_slot, n.start_frame));
+        let run = |block: usize| {
+            let mut region = new_region();
+            let (view, mut engine) = clip_engine(&mut region);
+            publish_notes(view, 1, &notes);
+            view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+            render_in_blocks(&mut engine, view, 20_000, block)
+        };
+        let reference = run(128);
+        assert!(reference.iter().any(|s| s.abs() > 0.05));
+        for block in [1, 37, 100, 127, 256, 1000] {
+            assert_eq!(run(block), reference, "block size {block}");
+        }
+    }
+
+    #[test]
+    fn stopping_releases_the_voices_and_a_seek_skips_the_past() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        publish_notes(
+            view,
+            1,
+            &[note(0, 60, 0, 48_000), note(0, 72, 10_000, 1000)],
+        );
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+        render_in_blocks(&mut engine, view, 2_000, 128);
+        view.push_command(cmd(CMD_TRANSPORT_STOP, 0, 0.0)).unwrap();
+        let tail = render_in_blocks(&mut engine, view, 20_000, 128);
+        assert!(tail[..2_000].iter().any(|&s| s != 0.0), "rings out");
+        assert!(tail[15_000..].iter().all(|&s| s == 0.0), "then silent");
+
+        // Seek past the first note's start but before the second's: only
+        // the second sounds.
+        view.push_command(cmd(CMD_TRANSPORT_SEEK, 9_000, 0.0)).unwrap();
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+        let out = render_in_blocks(&mut engine, view, 3_000, 128);
+        assert!(out[..=1000].iter().all(|&s| s == 0.0));
+        assert!(out[1001] != 0.0, "the second note, from frame 10 000");
+    }
+
+    #[test]
+    fn a_loop_wrap_restarts_the_notes_at_the_loop_start() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        view.write_arrangement(1, &[]);
+        view.write_notes(1, &[note(0, 69, 1000, 500)]);
+        view.write_loop(1, Some((1000, 4000)));
+        view.push_command(cmd(CMD_ARRANGEMENT_SWAP, 1, 0.0)).unwrap();
+        view.push_command(cmd(CMD_TRANSPORT_SEEK, 1000, 0.0)).unwrap();
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+        let out = render_in_blocks(&mut engine, view, 8_000, 128);
+        // Each pass starts on its first frame: 0, 3000 and 6000 here.
+        for start in [0usize, 3000, 6000] {
+            assert!(out[start + 1] != 0.0, "note from frame {start}");
+        }
+    }
+
+    #[test]
+    fn notes_play_on_their_own_track_slot() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        publish_notes(view, 1, &[note(3, 60, 0, 4800)]);
+        view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
+        view.push_command(cmd(CMD_TRACK_GAIN, 3, 0.0)).unwrap();
+        // Track 3 is muted: nothing sounds, though its voices run.
+        engine.tracks[3].smoothers.iter_mut().for_each(|s| s.snap_to(0.0));
+        let out = render_in_blocks(&mut engine, view, 2_000, 128);
+        assert!(out.iter().all(|&s| s == 0.0));
     }
 }
