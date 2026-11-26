@@ -17,6 +17,7 @@ import {
   BUFFER_TABLE_OFFSET,
   clickTableOffset,
   effectTableOffset,
+  noteTableOffset,
   OXIDAW_SHM_BYTES,
   tempoTableOffset,
 } from './layout';
@@ -94,10 +95,31 @@ function fakeEngine() {
       const w = (arrangementTableOffset(t) + ARRANGEMENT_HEADER_SIZE + i * 32) / 4;
       return [f32[w + 5], u32[w + 6], u32[w + 7]];
     });
+  /** Note records as `[trackSlot, noteId, pitch, velocity, startFrame, lengthFrames]`. */
+  const notes = (t: number) => {
+    const base = noteTableOffset(t);
+    return Array.from({ length: u32[base / 4] }, (_, i) => {
+      const w = (base + 0x40 + i * 24) / 4;
+      return [u32[w], u32[w + 1], u32[w + 2], f32[w + 3], u32[w + 4], u32[w + 5]];
+    });
+  };
   /** The loop words of table `t`'s header, `[start, end]`. */
   const loop = (t: number) =>
     Array.from(u32.subarray(arrangementTableOffset(t) / 4 + 1, arrangementTableOffset(t) / 4 + 3));
-  return { target, log, table, levels, u32, effects, effectParams, tempo, clicks, ring, loop };
+  return {
+    target,
+    log,
+    table,
+    notes,
+    levels,
+    u32,
+    effects,
+    effectParams,
+    tempo,
+    clicks,
+    ring,
+    loop,
+  };
 }
 
 /** `frame` as a beat in the default project (120 BPM, 48 kHz): 24 000 frames per beat. */
@@ -105,7 +127,8 @@ const beatOf = (frame: number) => framesToBeatAt(frame, 120, 48_000);
 
 function project(): Project {
   const p = createProject(DEFAULT_PROJECT_OPTIONS);
-  p.tracks.push(createTrack(p, 'audio'), createTrack(p, 'instrument'), createTrack(p, 'audio'));
+  // The instrument track is last, so the audio tracks keep slots 0 and 1.
+  p.tracks.push(createTrack(p, 'audio'), createTrack(p, 'audio'), createTrack(p, 'instrument'));
   const clip = (assetId: string, startFrame: number) => ({
     id: crypto.randomUUID(),
     assetId,
@@ -116,7 +139,7 @@ function project(): Project {
     lane: 0,
     ...CLIP_LEVEL_DEFAULTS,
   });
-  p.tracks[2].clips.push(clip('asset-b', 500));
+  p.tracks[1].clips.push(clip('asset-b', 500));
   p.tracks[0].clips.push(clip('asset-a', 0));
   return p;
 }
@@ -136,8 +159,16 @@ describe('ArrangementSync', () => {
     const sync = new ArrangementSync(bankWith(2));
     sync.sync(p, engine.target, 0, (id) => buffers[id]);
 
-    expect(engine.log).toEqual(['gain 0 1.000', 'pan 0 0', 'gain 1 1.000', 'pan 1 0', 'swap 1']);
-    // Sorted by slot; instrument tracks get no slot.
+    expect(engine.log).toEqual([
+      'gain 0 1.000',
+      'pan 0 0',
+      'gain 1 1.000',
+      'pan 1 0',
+      'gain 2 1.000',
+      'pan 2 0',
+      'swap 1',
+    ]);
+    // Sorted by slot; the instrument track has a slot but no notes.
     expect(engine.table(1)).toEqual([
       [0, 0, 0, 100, 10],
       [1, 1, 500, 100, 10],
@@ -150,7 +181,7 @@ describe('ArrangementSync', () => {
     const [under] = p.tracks[0].clips;
     // A second clip on top, over frames 40..140 of the first (0..100).
     p.tracks[0].clips.push({ ...under, id: crypto.randomUUID(), startBeat: beatOf(40) });
-    p.tracks[2].clips[0].muted = true;
+    p.tracks[1].clips[0].muted = true;
     const engine = fakeEngine();
     new ArrangementSync(bankWith(2)).sync(p, engine.target, 0, (id) => buffers[id]);
     // The first carries on under the second for a crossfade, which the
@@ -201,7 +232,7 @@ describe('ArrangementSync', () => {
 
   it('resolves clip starts through the tempo map, so a tempo edit moves them', () => {
     const p = project();
-    p.tracks[2].clips[0].startBeat = 2;
+    p.tracks[1].clips[0].startBeat = 2;
     const engine = fakeEngine();
     const sync = new ArrangementSync(bankWith(2));
     sync.sync(p, engine.target, 0, (id) => buffers[id]);
@@ -267,8 +298,8 @@ describe('ArrangementSync effects and tempo (ADR-0011)', () => {
     const [a, b, m, i] = [eq3(), peq(), eq3(), eq3()];
     a.params.low_gain = 6;
     b.enabled = false;
-    p.tracks[2].effects.push(a, b); // audio track in slot 1
-    p.tracks[1].effects.push(i); // instrument track: no engine slot, not published
+    p.tracks[1].effects.push(a, b); // audio track in slot 1
+    p.tracks[2].effects.push(i); // instrument track in slot 2
     p.masterEffects.push(m);
     const engine = fakeEngine();
     const status = new ArrangementSync(bankWith(2)).sync(p, engine.target, 0, (id) => buffers[id]);
@@ -279,6 +310,7 @@ describe('ArrangementSync effects and tempo (ADR-0011)', () => {
       [0, 1, 1, 0, 0, 1, 0, 0],
       [1, 1, 2, 2, 0, 1, 0, 0],
       [2, 2, 3, 2, 1, 0, 0, 0],
+      [3, 1, 4, 3, 0, 1, 0, 0],
     ]);
     expect(engine.effectParams(1, 1).slice(0, 8)).toEqual([
       6,
@@ -424,7 +456,7 @@ describe('ArrangementSync monitoring', () => {
     const p = project();
     const engine = fakeEngine();
     const sync = new ArrangementSync(bankWith(2));
-    const armed = new Set([p.tracks[2].id]);
+    const armed = new Set([p.tracks[1].id]);
     const monitorOf = (t: { id: string }) => (armed.has(t.id) ? 3 : 0);
     sync.sync(p, engine.target, 0, (id) => buffers[id], monitorOf);
     expect(monitors(engine.log)).toEqual(['monitor 1 3']);
@@ -432,7 +464,7 @@ describe('ArrangementSync monitoring', () => {
     sync.sync(p, engine.target, 1, (id) => buffers[id], monitorOf);
     expect(monitors(engine.log)).toEqual(['monitor 1 3']);
 
-    p.tracks.splice(2, 1);
+    p.tracks.splice(1, 1);
     sync.sync(p, engine.target, 1, (id) => buffers[id], monitorOf);
     expect(monitors(engine.log)).toEqual(['monitor 1 3', 'monitor 1 0']);
   });
@@ -578,5 +610,96 @@ describe('ArrangementSync loop and punch (ADR-0015)', () => {
       [0, 0, 0, 100, 10],
       [1, 1, 500, 100, 10],
     ]);
+  });
+});
+
+describe('ArrangementSync notes (ADR-0019 §2)', () => {
+  const noteClip = (p: Project, notes: { start: number; length: number; pitch: number }[]) => ({
+    id: crypto.randomUUID(),
+    startBeat: 0,
+    offsetFrames: 0,
+    lengthFrames: 1,
+    muted: false,
+    lane: 0,
+    ...CLIP_LEVEL_DEFAULTS,
+    notes: notes.map((n) => ({
+      id: crypto.randomUUID(),
+      pitch: n.pitch,
+      startBeat: n.start,
+      lengthBeats: n.length,
+      velocity: 0.5,
+    })),
+  });
+
+  it('publishes an instrument track’s notes in frames, sorted by slot then start', () => {
+    const p = project();
+    // The instrument track is slot 2; its notes are given out of order.
+    p.tracks[2].clips.push(
+      noteClip(p, [
+        { start: 2, length: 1, pitch: 64 },
+        { start: 0, length: 0.5, pitch: 60 },
+      ]),
+    );
+    const engine = fakeEngine();
+    new ArrangementSync(bankWith(2)).sync(p, engine.target, 0, (id) => buffers[id]);
+    // 120 BPM at 48 kHz: 24 000 frames a beat.
+    expect(engine.notes(1)).toEqual([
+      [2, 0, 60, 0.5, 0, 12_000],
+      [2, 1, 64, 0.5, 48_000, 24_000],
+    ]);
+    expect(engine.notes(0)).toEqual([]);
+  });
+
+  it('leaves out the notes of a muted clip, and republishes when a note changes', () => {
+    const p = project();
+    const muted = noteClip(p, [{ start: 0, length: 1, pitch: 60 }]);
+    muted.muted = true;
+    p.tracks[2].clips.push(muted, noteClip(p, [{ start: 1, length: 1, pitch: 62 }]));
+    const engine = fakeEngine();
+    const sync = new ArrangementSync(bankWith(2));
+    sync.sync(p, engine.target, 0, (id) => buffers[id]);
+    expect(engine.notes(1).map((n) => n[2])).toEqual([62]);
+
+    sync.sync(p, engine.target, 1, (id) => buffers[id]);
+    expect(engine.log.at(-1)).toBe('swap 1'); // nothing changed
+
+    p.tracks[2].clips[1].notes![0].pitch = 65;
+    sync.sync(p, engine.target, 1, (id) => buffers[id]);
+    expect(engine.log.at(-1)).toBe('swap 2');
+    expect(engine.notes(0).map((n) => n[2])).toEqual([65]);
+  });
+
+  it('keeps project order among notes that start together', () => {
+    const p = project();
+    p.tracks[2].clips.push(
+      noteClip(p, [
+        { start: 1, length: 1, pitch: 67 },
+        { start: 1, length: 1, pitch: 60 },
+        { start: 1, length: 1, pitch: 64 },
+      ]),
+    );
+    const engine = fakeEngine();
+    new ArrangementSync(bankWith(2)).sync(p, engine.target, 0, (id) => buffers[id]);
+    expect(engine.notes(1).map((n) => n[2])).toEqual([67, 60, 64]);
+  });
+
+  it('counts the notes past the table size as dropped', () => {
+    const p = project();
+    const many = Array.from({ length: 1030 }, (_, i) => ({ start: i, length: 1, pitch: 60 }));
+    p.tracks[2].clips.push(noteClip(p, many));
+    const engine = fakeEngine();
+    const status = new ArrangementSync(bankWith(2)).sync(p, engine.target, 0, (id) => buffers[id]);
+    expect(status.notesDropped).toBe(6);
+    expect(engine.notes(1)).toHaveLength(1024);
+  });
+
+  it('ends the arrangement at the last note, so a notes-only project has a length', () => {
+    const p = createProject(DEFAULT_PROJECT_OPTIONS);
+    p.tracks.push(createTrack(p, 'instrument'));
+    p.tracks[0].clips.push(noteClip(p, [{ start: 3, length: 2, pitch: 60 }]));
+    const engine = fakeEngine();
+    new ArrangementSync(bankWith(0)).sync(p, engine.target, 0, () => undefined);
+    expect(engine.target.shared.arrangementEnd(1)).toBe(5 * 24_000);
+    expect(engine.target.shared.arrangementEnd(0)).toBe(0);
   });
 });

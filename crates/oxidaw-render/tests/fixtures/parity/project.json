@@ -1,5 +1,5 @@
 {
-  "schemaVersion": 8,
+  "schemaVersion": 9,
   "id": "0a170000-0000-4000-8000-000000000003",
   "name": "Parity fixture",
   "createdAtMs": 1790000000000,
@@ -277,7 +277,225 @@
       "soloed": false,
       "input": "in1",
       "monitor": false,
-      "clips": [],
+      "clips": [
+        {
+          "id": "0a170000-0000-4000-8000-000000000119",
+          "startBeat": 0,
+          "offsetFrames": 0,
+          "lengthFrames": 1,
+          "muted": false,
+          "lane": 0,
+          "fadeInFrames": 0,
+          "fadeOutFrames": 0,
+          "gainDb": 0,
+          "name": "Keys",
+          "notes": [
+            {
+              "id": "0a170000-0000-4000-8000-000000000101",
+              "pitch": 60,
+              "startBeat": 0,
+              "lengthBeats": 1,
+              "velocity": 0.8
+            },
+            {
+              "id": "0a170000-0000-4000-8000-000000000102",
+              "pitch": 64,
+              "startBeat": 1,
+              "lengthBeats": 1,
+              "velocity": 0.6
+            },
+            {
+              "id": "0a170000-0000-4000-8000-000000000103",
+              "pitch": 67,
+              "startBeat": 2,
+              "lengthBeats": 1.5,
+              "velocity": 1.0
+            },
+            {
+              "id": "0a170000-0000-4000-8000-000000000104",
+              "pitch": 72,
+              "startBeat": 3.5,
+              "lengthBeats": 0.5,
+              "velocity": 0.45
+            },
+            {
+              "id": "0a170000-0000-4000-8000-000000000105",
+              "pitch": 69,
+              "startBeat": 4,
+              "lengthBeats": 2,
+              "velocity": 0.7
+            },
+            {
+              "id": "0a170000-0000-4000-8000-000000000106",
+              "pitch": 65,
+              "startBeat": 6,
+              "lengthBeats": 1,
+              "velocity": 0.9
+            }
+          ]
+        },
+        {
+          "id": "0a170000-0000-4000-8000-00000000011a",
+          "startBeat": 0,
+          "offsetFrames": 0,
+          "lengthFrames": 1,
+          "muted": false,
+          "lane": 0,
+          "fadeInFrames": 0,
+          "fadeOutFrames": 0,
+          "gainDb": 0,
+          "name": "Keys",
+          "notes": [
+            {
+              "id": "0a170000-0000-4000-8000-000000000107",
+              "pitch": 36,
+              "startBeat": 2.25,
+              "lengthBeats": 2,
+              "velocity": 0.5
+            },
+            {
+              "id": "0a170000-0000-4000-8000-000000000108",
+              "pitch": 38,
+              "startBeat": 2.25,
+              "lengthBeats": 2,
+              "velocity": 0.5
+            },
+            {
+              "id": "0a170000-0000-4000-8000-000000000109",
+              "pitch": 40,
+              "startBeat": 2.25,
+              "lengthBeats": 2,
+              "velocity": 0.5
+            },
+            {
+              "id": "0a170000-0000-4000-8000-00000000010a",
+              "pitch": 42,
+              "startBeat": 2.25,
+              "lengthBeats": 2,
+              "velocity": 0.5
+            },
+            {
+              "id": "0a170000-0000-4000-8000-00000000010b",
+              "pitch": 44,
+              "startBeat": 2.25,
+              "lengthBeats": 2,
+              "velocity": 0.5
+            },
+            {
+              "id": "0a170000-0000-4000-8000-00000000010c",
+              "pitch": 46,
+              "startBeat": 2.25,
+              "lengthBeats": 2,
+              "velocity": 0.5
+            },
+            {
+              "id": "0a170000-0000-4000-8000-00000000010d",
+              "pitch": 48,
+              "startBeat": 2.25,
+              "lengthBeats": 2,
+              "velocity": 0.5
+            },
+            {
+              "id": "0a170000-0000-4000-8000-00000000010e",
+              "pitch": 50,
+              "startBeat": 2.25,
+              "lengthBeats": 2,
+              "velocity": 0.5
+            },
+            {
+              "id": "0a170000-0000-4000-8000-00000000010f",
+              "pitch": 52,
+              "startBeat": 2.25,
+              "lengthBeats": 2,
+              "velocity": 0.5
+            },
+            {
+              "id": "0a170000-0000-4000-8000-000000000110",
+              "pitch": 54,
+              "startBeat": 2.25,
+              "lengthBeats": 2,
+              "velocity": 0.5
+            },
+            {
+              "id": "0a170000-0000-4000-8000-000000000111",
+              "pitch": 56,
+              "startBeat": 2.25,
+              "lengthBeats": 2,
+              "velocity": 0.5
+            },
+            {
+              "id": "0a170000-0000-4000-8000-000000000112",
+              "pitch": 58,
+              "startBeat": 2.25,
+              "lengthBeats": 2,
+              "velocity": 0.5
+            },
+            {
+              "id": "0a170000-0000-4000-8000-000000000113",
+              "pitch": 60,
+              "startBeat": 2.25,
+              "lengthBeats": 2,
+              "velocity": 0.5
+            },
+            {
+              "id": "0a170000-0000-4000-8000-000000000114",
+              "pitch": 62,
+              "startBeat": 2.25,
+              "lengthBeats": 2,
+              "velocity": 0.5
+            },
+            {
+              "id": "0a170000-0000-4000-8000-000000000115",
+              "pitch": 64,
+              "startBeat": 2.25,
+              "lengthBeats": 2,
+              "velocity": 0.5
+            },
+            {
+              "id": "0a170000-0000-4000-8000-000000000116",
+              "pitch": 66,
+              "startBeat": 2.25,
+              "lengthBeats": 2,
+              "velocity": 0.5
+            },
+            {
+              "id": "0a170000-0000-4000-8000-000000000117",
+              "pitch": 68,
+              "startBeat": 2.25,
+              "lengthBeats": 2,
+              "velocity": 0.5
+            },
+            {
+              "id": "0a170000-0000-4000-8000-000000000118",
+              "pitch": 70,
+              "startBeat": 2.25,
+              "lengthBeats": 2,
+              "velocity": 0.5
+            }
+          ]
+        },
+        {
+          "id": "0a170000-0000-4000-8000-00000000011c",
+          "startBeat": 0,
+          "offsetFrames": 0,
+          "lengthFrames": 1,
+          "muted": true,
+          "lane": 0,
+          "fadeInFrames": 0,
+          "fadeOutFrames": 0,
+          "gainDb": 0,
+          "name": "Keys",
+          "notes": [
+            {
+              "id": "0a170000-0000-4000-8000-00000000011b",
+              "pitch": 84,
+              "startBeat": 1,
+              "lengthBeats": 1,
+              "velocity": 1.0
+            }
+          ]
+        }
+      ],
       "effects": []
     }
   ],

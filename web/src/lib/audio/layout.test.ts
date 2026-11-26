@@ -13,6 +13,13 @@ import {
   OXIDAW_MAX_CHANNELS,
   OXIDAW_RENDER_QUANTUM,
   OXIDAW_SHM_BYTES,
+  NOTE_ENTRY_SIZE,
+  NOTE_FIELD_OFFSET,
+  NOTE_HEADER_SIZE,
+  NOTE_TABLE_OFFSET,
+  NOTE_TABLE_SIZE,
+  noteTableOffset,
+  OXIDAW_MAX_NOTES,
   OXIDAW_SHM_MAGIC,
   PRODUCER_OFFSET,
   StatusFlag,
@@ -81,12 +88,12 @@ describe('§10.2 constants', () => {
   });
 
   it('matches the doc table exactly', () => {
-    expect(OXIDAW_LAYOUT_VERSION).toBe(7);
+    expect(OXIDAW_LAYOUT_VERSION).toBe(8);
     expect(OXIDAW_COMMAND_CAPACITY).toBe(1024);
     expect(OXIDAW_COMMAND_SLOT_SIZE).toBe(16);
     expect(OXIDAW_MAX_CHANNELS).toBe(2);
-    expect(OXIDAW_SHM_BYTES).toBe(174016);
-    expect(OXIDAW_SHM_BYTES).toBe(0x2a7c0);
+    expect(OXIDAW_SHM_BYTES).toBe(223296);
+    expect(OXIDAW_SHM_BYTES).toBe(0x36840);
     expect(OXIDAW_MAX_TRACKS).toBe(64);
     expect(OXIDAW_MAX_BUFFERS).toBe(256);
     expect(OXIDAW_MAX_CLIPS).toBe(1024);
@@ -352,7 +359,7 @@ describe('v5 click grid tables (ADR-0014 §1)', () => {
     expect(clickTableOffset(0)).toBe(0x29740);
     expect(clickTableOffset(1)).toBe(0x29f80);
     expect(clickTableOffset(3)).toBe(0x29f80);
-    expect(clickTableOffset(1) + CLICK_TABLE_SIZE).toBe(OXIDAW_SHM_BYTES);
+    expect(clickTableOffset(1) + CLICK_TABLE_SIZE).toBe(NOTE_TABLE_OFFSET);
   });
 
   it('segment fields', () => {
@@ -402,5 +409,30 @@ describe('clamp', () => {
     expect(clamp(NaN, 0, 10)).toBe(0);
     expect(clamp(Infinity, 0, 10)).toBe(0);
     expect(clamp(-Infinity, 0, 10)).toBe(0);
+  });
+});
+
+describe('v8 note tables (ADR-0019 §2)', () => {
+  it('follow the click grid tables and end at OXIDAW_SHM_BYTES', () => {
+    expect(NOTE_TABLE_OFFSET).toBe(0x2a7c0);
+    expect(NOTE_TABLE_SIZE).toBe(0x6040);
+    expect(NOTE_HEADER_SIZE).toBe(0x40);
+    expect(NOTE_ENTRY_SIZE).toBe(24);
+    expect(OXIDAW_MAX_NOTES).toBe(1024);
+    expect(noteTableOffset(0)).toBe(0x2a7c0);
+    expect(noteTableOffset(1)).toBe(0x30800);
+    expect(noteTableOffset(3)).toBe(0x30800);
+    expect(noteTableOffset(1) + NOTE_TABLE_SIZE).toBe(OXIDAW_SHM_BYTES);
+  });
+
+  it('record fields', () => {
+    expect(NOTE_FIELD_OFFSET).toEqual({
+      TRACK_SLOT: 0x00,
+      NOTE_ID: 0x04,
+      PITCH: 0x08,
+      VELOCITY: 0x0c,
+      START_FRAME: 0x10,
+      LENGTH_FRAMES: 0x14,
+    });
   });
 });

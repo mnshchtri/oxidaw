@@ -4,7 +4,7 @@
 // object storage.
 
 import { account } from '../account/account.svelte';
-import { API_BASE, ApiError } from '../api/client';
+import { ApiError } from '../api/client';
 import type { Project } from '../project/model';
 import type { ExportFormat } from './export-encode';
 
@@ -135,9 +135,9 @@ class ServerExportStore {
         '/exports/' + jobId + '/download',
       );
       const response = await fetch(url, { credentials: 'omit' });
-      if (!response.ok) throw new Error("Download failed: HTTP " + response.status);
+      if (!response.ok) throw new Error('Download failed: HTTP ' + response.status);
       const blob = await response.blob();
-      const fileName = project.name + "." + this.extensionFor(blob.type);
+      const fileName = project.name + '.' + this.extensionFor(blob.type);
       this.saveBlob(blob, fileName);
       this.state = { status: 'done', fileName };
     } catch (error) {
@@ -169,7 +169,7 @@ class ServerExportStore {
       return error.title;
     }
     if (error instanceof Error) return error.message;
-    return "Couldn't " + phase + " the server render. Check your connection and try again.";
+    return "Couldn't " + phase + ' the server render. Check your connection and try again.';
   }
 }
 

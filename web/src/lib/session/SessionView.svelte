@@ -206,9 +206,9 @@
         <button type="button" onclick={() => (clipboard.skipped = 0)}>Dismiss</button>
       </p>
     {/if}
-    {#if sessionAudio.syncStatus.tracksWithoutSlot > 0 || sessionAudio.syncStatus.clipsDropped > 0}
+    {#if sessionAudio.syncStatus.tracksWithoutSlot > 0 || sessionAudio.syncStatus.clipsDropped > 0 || sessionAudio.syncStatus.notesDropped > 0}
       <p class="notice" data-testid="engine-limits">
-        Some audio won't play: the engine plays up to 64 audio tracks and 1024 clips.
+        Some audio won't play: the engine plays up to 64 tracks, 1024 clips and 1024 notes.
       </p>
     {/if}
     {#if sessionAudio.syncStatus.effectsDropped > 0}

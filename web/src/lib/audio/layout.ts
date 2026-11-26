@@ -14,7 +14,9 @@
 // arrangement header with the loop region and one reserved word of each
 // capture record header with the loop pass; v7
 // (docs/adr/0016-fades-crossfades-clip-gain.md) fills the clip record's
-// reserved bytes with gain and fades. Every number below
+// reserved bytes with gain and fades; v8
+// (docs/adr/0019-midi-notes-and-a-piano-roll.md) appends the note tables after
+// 0x2a7c0 and swaps them with the arrangement. Every number below
 // must match that table exactly — see
 // layout.test.ts, which asserts each one individually against the doc so a
 // drift is a loud test failure, not a silent runtime bug shared with the
@@ -32,7 +34,7 @@
 /** `"OXDW"`, little-endian u32. */
 export const OXIDAW_SHM_MAGIC = 0x5744584f;
 
-export const OXIDAW_LAYOUT_VERSION = 7;
+export const OXIDAW_LAYOUT_VERSION = 8;
 
 /** Power-of-two command ring capacity (slots). Required for the `index & (capacity - 1)` mask trick in §10.4. */
 export const OXIDAW_COMMAND_CAPACITY = 1024;
@@ -61,8 +63,11 @@ export const OXIDAW_MAX_TEMPO_SEGMENTS = 1024;
 /** Segments per click grid table (v5). */
 export const OXIDAW_MAX_CLICK_SEGMENTS = 128;
 
-/** Total size of the control block (v4's 0x29740 plus v5's click grid tables). */
-export const OXIDAW_SHM_BYTES = 0x2a7c0; // 174016
+/** Notes per note table (v8). */
+export const OXIDAW_MAX_NOTES = 1024;
+
+/** Total size of the control block (v5's 0x2a7c0 plus v8's note tables). */
+export const OXIDAW_SHM_BYTES = 0x36840; // 223296
 
 /**
  * Render quantum (frames per `process()` call). Fixed by the Web Audio API's
@@ -366,6 +371,34 @@ export function clickTableOffset(table: number): number {
 }
 
 // ---------------------------------------------------------------------------
+// v8 note tables (ADR-0019 §2) — swapped with the arrangement
+// ---------------------------------------------------------------------------
+
+/** Note table 0, right after the click grid tables; table 1 follows directly. Each: 0x40 header (`count` u32 at +0) + `MAX_NOTES` × 24 B, sorted by track slot, then start frame. */
+export const NOTE_TABLE_OFFSET = 0x2a7c0;
+export const NOTE_TABLE_SIZE = 0x6040;
+export const NOTE_HEADER_SIZE = 0x40;
+export const NOTE_ENTRY_SIZE = 24;
+
+/** Field offsets within a 24-byte note record. */
+export const NOTE_FIELD_OFFSET = {
+  TRACK_SLOT: 0x00,
+  /** The host's identity for the note; the engine never reads it. */
+  NOTE_ID: 0x04,
+  /** u32 MIDI pitch (the engine clamps to 127). */
+  PITCH: 0x08,
+  /** f32 in [0, 1]. */
+  VELOCITY: 0x0c,
+  START_FRAME: 0x10,
+  LENGTH_FRAMES: 0x14,
+} as const;
+
+/** Byte offset of note table `table & 1`. */
+export function noteTableOffset(table: number): number {
+  return NOTE_TABLE_OFFSET + (table & 1) * NOTE_TABLE_SIZE;
+}
+
+// ---------------------------------------------------------------------------
 // Derived sanity checks (also exercised individually in layout.test.ts)
 // ---------------------------------------------------------------------------
 
@@ -392,6 +425,7 @@ export function assertLayoutIsSelfConsistent(): void {
     ['tempo tables', TEMPO_TABLE_OFFSET, 2 * TEMPO_TABLE_SIZE],
     ['capture block', CAPTURE_OFFSET, CAPTURE_SIZE],
     ['click grid tables', CLICK_TABLE_OFFSET, 2 * CLICK_TABLE_SIZE],
+    ['note tables', NOTE_TABLE_OFFSET, 2 * NOTE_TABLE_SIZE],
   ];
   let totalBytes = TELEMETRY_OFFSET + telemetryBlockSize;
   for (const [name, offset, size] of regions) {
@@ -414,6 +448,9 @@ export function assertLayoutIsSelfConsistent(): void {
   }
   if (CLICK_TABLE_SIZE !== CLICK_HEADER_SIZE + OXIDAW_MAX_CLICK_SEGMENTS * CLICK_SEGMENT_SIZE) {
     throw new Error('layout.ts is internally inconsistent: click table size');
+  }
+  if (NOTE_TABLE_SIZE !== NOTE_HEADER_SIZE + OXIDAW_MAX_NOTES * NOTE_ENTRY_SIZE) {
+    throw new Error('layout.ts is internally inconsistent: note table size');
   }
   if (
     INPUT_METER_INDEX !== 1 + OXIDAW_MAX_TRACKS ||
