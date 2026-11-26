@@ -115,6 +115,14 @@ export class SabTransport implements TransportChannel {
     return this.producer.setTrackMonitor(slot, mode);
   }
 
+  noteOn(slot: number, pitch: number, velocity: number): boolean {
+    return this.producer.noteOn(slot, pitch, velocity);
+  }
+
+  noteOff(slot: number, pitch: number): boolean {
+    return this.producer.noteOff(slot, pitch);
+  }
+
   setMetronome(on: boolean): boolean {
     return this.producer.setMetronome(on);
   }

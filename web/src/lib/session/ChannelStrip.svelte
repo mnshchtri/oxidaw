@@ -53,7 +53,7 @@
       ondblclick={() => updateTrack(track.id, 'volumeDb', 0)}
       data-testid="volume-fader"
     />
-    {#if track.kind === 'audio'}
+    {#if track.kind === 'audio' || track.kind === 'instrument'}
       <Meter trackId={track.id} label={`${track.name} level`} />
     {/if}
   </div>

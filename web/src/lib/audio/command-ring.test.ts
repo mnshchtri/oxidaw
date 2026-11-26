@@ -70,6 +70,30 @@ describe('CommandRingProducer', () => {
     ]);
   });
 
+  it('encodes a live note as pitch plus 0.99 times its velocity, and releases by pitch', () => {
+    producer.noteOn(3, 60, 1);
+    producer.noteOn(3, 61, 0);
+    producer.noteOff(3, 60);
+    const [on, quiet, off] = drainAsConsumer(sab);
+    // The engine takes the pitch as the whole part and the velocity as the fraction.
+    expect(on.tag).toBe(CommandTag.NOTE_ON);
+    expect(on.targetId).toBe(3);
+    expect(Math.floor(on.value)).toBe(60);
+    expect((on.value - 60) / 0.99).toBeCloseTo(1, 5);
+    expect(Math.floor(quiet.value)).toBe(61);
+    expect(quiet.value).toBe(61);
+    expect(off).toEqual({ tag: CommandTag.NOTE_OFF, targetId: 3, value: 60, sampleOffset: 0 });
+  });
+
+  it('clamps a live note to the keyboard and to velocities 0..1', () => {
+    producer.noteOn(0, 500, 9);
+    producer.noteOn(0, -4, -1);
+    const [high, low] = drainAsConsumer(sab);
+    expect(Math.floor(high.value)).toBe(127);
+    expect(high.value).toBeLessThan(128);
+    expect(low.value).toBe(0);
+  });
+
   it('setGain clamps to [0, 1] linear', () => {
     producer.setGain(0, 5);
     producer.setGain(0, -5);

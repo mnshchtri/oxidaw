@@ -252,6 +252,24 @@ export class CommandRingProducer {
     });
   }
 
+  /** `CMD_NOTE_ON`: start a live note on track `slot`; `pitch` 0..127, `velocity` 0..1. */
+  noteOn(slot: number, pitch: number, velocity: number): boolean {
+    const p = Math.min(127, Math.max(0, Math.round(pitch)));
+    const v = Math.min(1, Math.max(0, velocity));
+    return this.push({
+      tag: CommandTag.NOTE_ON,
+      targetId: slot,
+      value: Math.fround(p + v * 0.99),
+      sampleOffset: 0,
+    });
+  }
+
+  /** `CMD_NOTE_OFF`: release the live notes of `pitch` on track `slot`. */
+  noteOff(slot: number, pitch: number): boolean {
+    const p = Math.min(127, Math.max(0, Math.round(pitch)));
+    return this.push({ tag: CommandTag.NOTE_OFF, targetId: slot, value: p, sampleOffset: 0 });
+  }
+
   /** Diagnostics only — reads the producer-visible dropped-write counter (§10.4). */
   get droppedCount(): number {
     return Atomics.load(this.i32, this.droppedCountWord) >>> 0;

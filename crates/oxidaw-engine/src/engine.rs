@@ -38,11 +38,11 @@ use crate::metronome::{ClickSource, Metronome};
 use crate::shm::{
     self, BufferEntry, ClipEntry, Command, ShmView, Telemetry, CAPTURE_RECORD_BYTES,
     CAPTURE_RECORD_HEADER_BYTES, CAPTURE_STOPPED, CMD_ARRANGEMENT_SWAP, CMD_CAPTURE,
-    CMD_EFFECT_ENABLED, CMD_EFFECT_PARAM, CMD_METRONOME, CMD_METRONOME_GAIN, CMD_SETTLE,
-    CMD_SET_FREQUENCY, CMD_SET_GAIN, CMD_TRACK_GAIN, CMD_TRACK_MONITOR, CMD_TRACK_PAN,
-    CMD_TRANSPORT_PLAY, CMD_TRANSPORT_SEEK, CMD_TRANSPORT_STOP, COMMAND_RING_OVERFLOW_SEEN,
-    COUNTING_IN, DEFAULT_SECONDS_PER_BEAT, ENGINE_READY, INPUT_METER_INDEX, MAX_TRACKS,
-    OUTPUT_CLIPPED, PLAYING, RENDER_QUANTUM,
+    CMD_EFFECT_ENABLED, CMD_EFFECT_PARAM, CMD_METRONOME, CMD_METRONOME_GAIN, CMD_NOTE_OFF,
+    CMD_NOTE_ON, CMD_SETTLE, CMD_SET_FREQUENCY, CMD_SET_GAIN, CMD_TRACK_GAIN, CMD_TRACK_MONITOR,
+    CMD_TRACK_PAN, CMD_TRANSPORT_PLAY, CMD_TRANSPORT_SEEK, CMD_TRANSPORT_STOP,
+    COMMAND_RING_OVERFLOW_SEEN, COUNTING_IN, DEFAULT_SECONDS_PER_BEAT, ENGINE_READY,
+    INPUT_METER_INDEX, MAX_TRACKS, OUTPUT_CLIPPED, PLAYING, RENDER_QUANTUM,
 };
 use oxidaw_dsp::effect::ProcessContext;
 use oxidaw_dsp::fade;
@@ -259,6 +259,11 @@ struct TrackState {
     note_cursor: u32,
     /// The voices that play those notes.
     voices: VoicePool,
+    /// The voices of live notes (`CMD_NOTE_ON`): auditioned keys and, later,
+    /// a controller. Separate from `voices` so a stop or seek doesn't cut
+    /// a held key, and so the arrangement's voice allocation (and with it
+    /// every render) is never affected by them.
+    live: VoicePool,
 }
 
 impl TrackState {
@@ -274,6 +279,7 @@ impl TrackState {
             notes: (0, 0),
             note_cursor: 0,
             voices: VoicePool::new(sample_rate),
+            live: VoicePool::new(sample_rate),
         };
         let targets = track.channel_gains();
         for (smoother, target) in track.smoothers.iter_mut().zip(targets) {
@@ -460,6 +466,22 @@ impl Engine {
                 if matches!(monitor, 0..=3) {
                     track.monitor = monitor;
                     self.active_tracks = self.active_tracks.max(cmd.target_id + 1);
+                }
+            }
+            CMD_NOTE_ON | CMD_NOTE_OFF => {
+                let Some(track) = self.tracks.get_mut(cmd.target_id as usize) else {
+                    return;
+                };
+                if !cmd.value.is_finite() || !(0.0..128.0).contains(&cmd.value) {
+                    return;
+                }
+                let pitch = cmd.value as u8;
+                if cmd.tag == CMD_NOTE_ON {
+                    let velocity = ((cmd.value - f32::from(pitch)) / 0.99).clamp(0.0, 1.0);
+                    track.live.note_on(pitch, velocity, u64::MAX);
+                    self.active_tracks = self.active_tracks.max(cmd.target_id + 1);
+                } else {
+                    track.live.release_pitch(pitch);
                 }
             }
             CMD_TRACK_GAIN | CMD_TRACK_PAN => {
@@ -690,7 +712,11 @@ impl Engine {
             // A monitored track runs while stopped too, so the player
             // hears the input (through the track's inserts) before Play.
             // Voices ring out through their release after a stop.
-            if !rolling && track.monitor == 0 && !track.voices.is_active() {
+            if !rolling
+                && track.monitor == 0
+                && !track.voices.is_active()
+                && !track.live.is_active()
+            {
                 continue;
             }
 
@@ -722,6 +748,7 @@ impl Engine {
                 }
             }
             mix_notes(track, bus, shm, table, playhead, note_sync, mono_gain);
+            mix_live(track, bus, mono_gain);
             mix_input(bus, input, track.monitor, mono_gain);
             self.effects
                 .process_chain(1 + slot, bus, &mut samples, &ctx);
@@ -1107,6 +1134,19 @@ fn mix_notes(
             track.voices.release_due(now);
         }
         let sample = track.voices.next_sample() * mono_gain;
+        frame[0] += sample;
+        frame[1] += sample;
+    }
+}
+
+/// Sums `track`'s live-note voices into `bus` (interleaved stereo, like
+/// [`mix_notes`]).
+fn mix_live(track: &mut TrackState, bus: &mut [f32], mono_gain: f32) {
+    if !track.live.is_active() {
+        return;
+    }
+    for frame in bus.as_chunks_mut::<NUM_CHANNELS>().0.iter_mut() {
+        let sample = track.live.next_sample() * mono_gain;
         frame[0] += sample;
         frame[1] += sample;
     }
@@ -2781,6 +2821,33 @@ mod tests {
         view.push_command(cmd(CMD_TRANSPORT_PLAY, 0, 0.0)).unwrap();
         let out = render_in_blocks(&mut engine, view, 4096, 128);
         assert!(out.iter().all(|&s| s == 0.0));
+    }
+
+    #[test]
+    fn a_live_note_sounds_while_stopped_and_rings_out_after_its_off() {
+        let mut region = new_region();
+        let (view, mut engine) = clip_engine(&mut region);
+        // C4 at full velocity: pitch 60, plus 0.99 for velocity 1.0.
+        view.push_command(cmd(CMD_NOTE_ON, 0, 60.99)).unwrap();
+        let held = render_in_blocks(&mut engine, view, 9_600, 128);
+        assert!(
+            held[2_000..].iter().any(|s| s.abs() > 0.02),
+            "sounds, no Play"
+        );
+        // A stop (or the transport never running) doesn't cut a held key.
+        view.push_command(cmd(CMD_TRANSPORT_STOP, 0, 0.0)).unwrap();
+        let still = render_in_blocks(&mut engine, view, 4_800, 128);
+        assert!(still.iter().any(|s| s.abs() > 0.02), "still held");
+        view.push_command(cmd(CMD_NOTE_OFF, 0, 60.0)).unwrap();
+        let rung = render_in_blocks(&mut engine, view, 24_000, 128);
+        assert!(rung[..4_000].iter().any(|&s| s != 0.0), "releasing");
+        assert!(rung[15_000..].iter().all(|&s| s == 0.0), "then silent");
+        // Out-of-range input is ignored, not a panic.
+        view.push_command(cmd(CMD_NOTE_ON, 0, 500.0)).unwrap();
+        view.push_command(cmd(CMD_NOTE_ON, 99, 60.5)).unwrap();
+        view.push_command(cmd(CMD_NOTE_ON, 0, f32::NAN)).unwrap();
+        let after = render_in_blocks(&mut engine, view, 2_048, 128);
+        assert!(after.iter().all(|&s| s == 0.0));
     }
 
     #[test]

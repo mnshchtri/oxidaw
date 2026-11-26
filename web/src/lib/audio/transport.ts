@@ -43,6 +43,10 @@ export interface TransportChannel {
   setCapture(on: boolean): boolean;
   /** `CMD_TRACK_MONITOR`; `false` if the command was dropped. */
   setTrackMonitor(slot: number, mode: MonitorMode): boolean;
+  /** `CMD_NOTE_ON` (ADR-0019 §3): a live note on track `slot`, held until `noteOff`; `false` if dropped. */
+  noteOn(slot: number, pitch: number, velocity: number): boolean;
+  /** `CMD_NOTE_OFF`: release the live notes of `pitch` on track `slot`. */
+  noteOff(slot: number, pitch: number): boolean;
   /** `CMD_METRONOME` (ADR-0014 §1): the grid click while the transport runs; `false` if the command was dropped. */
   setMetronome(on: boolean): boolean;
   /** `CMD_METRONOME_GAIN`: linear, [0, 1]; `false` if the command was dropped. */

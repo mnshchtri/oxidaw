@@ -35,6 +35,9 @@ import {
   copyClips,
   cutClips,
   pasteClips,
+  addNoteClip,
+  newNoteClip,
+  pianoRollEdit,
 } from '../project/edits';
 import { createEffect, MAX_CHAIN_EFFECTS, type EffectType } from '../effects/catalog';
 import { chainFromPreset, completePreset, type Preset } from '../effects/presets';
@@ -43,6 +46,7 @@ import {
   MAX_MAP_ENTRIES,
   type LoopRegion,
   type MeterChange,
+  type Note,
   type Project,
   type TempoPoint,
   type Track,
@@ -477,4 +481,41 @@ export function formatPan(pan: number): string {
 export function formatVolume(db: number): string {
   if (db <= -60) return '−∞ dB';
   return `${db > 0 ? '+' : ''}${db.toFixed(1)} dB`;
+}
+
+// Note clips and the piano roll (ADR-0019 §3). Like the other clip edits,
+// disabled while recording.
+
+/** The default first note of a new note clip: middle C, a beat long. */
+const FIRST_NOTE = { pitch: 60, lengthBeats: 1, velocity: 0.8 };
+
+/**
+ * Adds a note clip on an instrument track at the bar `beat` falls in,
+ * holding one note, and returns its id; `null` when the track can't take
+ * one. The piano roll opens on it from the caller, so the note is the
+ * first thing to move.
+ */
+export function createNoteClip(trackId: string, beat: number): string | null {
+  const project = editableProject();
+  const track = project?.tracks.find((t) => t.id === trackId);
+  if (!project || track?.kind !== 'instrument') return null;
+  const map = TempoMap.of(project);
+  const start = map.barToBeat(map.barBeat(Math.max(0, beat)).bar);
+  const clip = newNoteClip(start, { ...FIRST_NOTE, startBeat: start }, clipTiming(project));
+  sessionStore.apply(addNoteClip(trackId, clip));
+  selection.selectClips([clip.id]);
+  return clip.id;
+}
+
+/**
+ * Edits the notes of one note clip as one undo step. `change` rewrites a
+ * copy of them; leaving none deletes the clip. Returns whether anything
+ * changed.
+ */
+export function editNotes(clipId: string, label: string, change: (notes: Note[]) => void): boolean {
+  const project = editableProject();
+  if (!project) return false;
+  return applyClipEdit(
+    pianoRollEdit(project, clipId, label, undefined, clipTiming(project), change),
+  );
 }

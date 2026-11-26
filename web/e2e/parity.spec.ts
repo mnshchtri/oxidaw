@@ -86,7 +86,8 @@ test('a browser export matches the native render bit for bit', async ({ page }) 
   );
 
   await page.goto(`/app/#/project/${project.id}`);
-  const clips = page.getByTestId('clip');
+  // Audio clips only: a note clip has no asset to wait for.
+  const clips = page.locator('[data-testid="clip"]:not([data-note-clip])');
   await expect(clips.first()).toBeVisible();
   for (const clip of await clips.all()) {
     await expect(clip).toHaveAttribute('data-asset-status', 'ready');

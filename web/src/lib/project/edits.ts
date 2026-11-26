@@ -158,8 +158,10 @@ function clipEdit(
   project: Project,
   label: string,
   change: (clips: Map<string, Clip[]>) => void,
+  /** Which tracks the change may touch: audio ones, or every kind (delete and mute work on note clips too). */
+  scope: 'audio' | 'all' = 'audio',
 ): Edit | null {
-  const audio = project.tracks.filter((t) => t.kind === 'audio');
+  const audio = project.tracks.filter((t) => scope === 'all' || t.kind === 'audio');
   const before = new Map(audio.map((t) => [t.id, copy(t.clips)]));
   const after = new Map(audio.map((t) => [t.id, copy(t.clips)]));
   change(after);
@@ -201,6 +203,112 @@ export function noteEdit(
     where.track.clips[where.index].notes = copy(notes);
   };
   return { label, apply: (p) => set(p, after), revert: (p) => set(p, before) };
+}
+
+/** The note-clip edits' timing: the same conversion clip edits use. */
+export type NoteTiming = ClipTiming;
+
+/** The default length of a new note clip, in beats of the track's own bar (4/4 assumed for a first clip). */
+export const NEW_NOTE_CLIP_BEATS = 4;
+
+/**
+ * Adds a note clip to an instrument track (ADR-0019 §1). The clip must
+ * carry at least one note: a clip with neither an asset nor notes is
+ * invalid, so creating an empty one isn't a thing the document can hold.
+ */
+export function addNoteClip(trackId: string, clip: Clip): Edit {
+  return {
+    label: 'Add note clip',
+    apply: (p) => {
+      trackById(p, trackId).clips.push(copy(clip));
+    },
+    revert: (p) => {
+      const track = trackById(p, trackId);
+      track.clips = track.clips.filter((c) => c.id !== clip.id);
+    },
+  };
+}
+
+/**
+ * A new note clip: a bar-sized region at `startBeat` with one note in it.
+ * Its length comes from `timing`, so it follows the tempo map.
+ */
+export function newNoteClip(startBeat: number, note: Omit<Note, 'id'>, timing: NoteTiming): Clip {
+  const id = crypto.randomUUID();
+  const endBeat = Math.max(
+    startBeat + NEW_NOTE_CLIP_BEATS,
+    Math.ceil(note.startBeat + note.lengthBeats),
+  );
+  return {
+    id,
+    startBeat,
+    offsetFrames: 0,
+    lengthFrames: Math.max(1, timing.beatToFrame(endBeat) - timing.beatToFrame(startBeat)),
+    muted: false,
+    lane: 0,
+    fadeInFrames: 0,
+    fadeOutFrames: 0,
+    gainDb: 0,
+    notes: [{ ...note, id: crypto.randomUUID() }],
+  };
+}
+
+/**
+ * The piano roll's edit (ADR-0019 §3): rewrites a copy of one note clip's
+ * notes with `change`, and widens the clip to the whole beats that hold
+ * them, so a note dragged past the clip's end takes the clip with it (a
+ * clip only ever grows from here, so a deleted note doesn't shrink what
+ * you laid out). One undo step per `mergeKey` gesture.
+ *
+ * `change` leaving no notes deletes the clip instead, because an empty
+ * note clip is invalid; undo brings it back with its notes. `null` when
+ * nothing changed or the clip isn't a note clip.
+ */
+export function pianoRollEdit(
+  project: Project,
+  clipId: string,
+  label: string,
+  mergeKey: string | undefined,
+  timing: NoteTiming,
+  change: (notes: Note[]) => void,
+): Edit | null {
+  const at = findClip(project, clipId);
+  if (!at) return null;
+  const clip = at.track.clips[at.index];
+  if (isAudioClip(clip)) return null;
+  const trackId = at.track.id;
+  const before = copy(clip);
+  const notes = copy(before.notes ?? []);
+  change(notes);
+  if (notes.length === 0) {
+    const index = at.index;
+    return {
+      label,
+      mergeKey,
+      apply: (p) => {
+        const track = trackById(p, trackId);
+        track.clips = track.clips.filter((c) => c.id !== clipId);
+      },
+      revert: (p) => {
+        trackById(p, trackId).clips.splice(index, 0, copy(before));
+      },
+    };
+  }
+  const after = copy(before);
+  after.notes = notes;
+  const first = Math.min(...notes.map((n) => n.startBeat));
+  const last = Math.max(...notes.map((n) => n.startBeat + n.lengthBeats));
+  const clipEnd = timing.frameToBeat(timing.beatToFrame(before.startBeat) + before.lengthFrames);
+  const startBeat = Math.min(before.startBeat, Math.floor(first));
+  const endBeat = Math.max(clipEnd, Math.ceil(last));
+  after.startBeat = startBeat;
+  after.lengthFrames = Math.max(1, timing.beatToFrame(endBeat) - timing.beatToFrame(startBeat));
+  if (JSON.stringify(after) === JSON.stringify(before)) return null;
+  const set = (p: Project, to: Clip) => {
+    const where = findClip(p, clipId);
+    if (where) where.track.clips[where.index] = copy(to);
+  };
+  return { label, mergeKey, apply: (p) => set(p, after), revert: (p) => set(p, before) };
 }
 
 /** Takes the clip out of whichever list holds it. */
@@ -401,13 +509,18 @@ export function duplicateClips(
 export function removeClips(project: Project, clipIds: readonly string[]): Edit | null {
   const ids = new Set(clipIds);
   const count = clipIds.filter((id) => findClip(project, id)).length;
-  return clipEdit(project, `Delete ${plural(count, 'clip')}`, (lists) => {
-    for (const [trackId, clips] of lists)
-      lists.set(
-        trackId,
-        clips.filter((c) => !ids.has(c.id)),
-      );
-  });
+  return clipEdit(
+    project,
+    `Delete ${plural(count, 'clip')}`,
+    (lists) => {
+      for (const [trackId, clips] of lists)
+        lists.set(
+          trackId,
+          clips.filter((c) => !ids.has(c.id)),
+        );
+    },
+    'all',
+  );
 }
 
 /** Renames a clip; `undefined` (or the asset's own name) goes back to showing the asset's name. */
@@ -434,11 +547,16 @@ export function setClipsMuted(
   muted: boolean,
 ): Edit | null {
   const ids = new Set(clipIds);
-  return clipEdit(project, `${muted ? 'Mute' : 'Unmute'} ${plural(ids.size, 'clip')}`, (lists) => {
-    for (const clips of lists.values()) {
-      for (const clip of clips) if (ids.has(clip.id)) clip.muted = muted;
-    }
-  });
+  return clipEdit(
+    project,
+    `${muted ? 'Mute' : 'Unmute'} ${plural(ids.size, 'clip')}`,
+    (lists) => {
+      for (const clips of lists.values()) {
+        for (const clip of clips) if (ids.has(clip.id)) clip.muted = muted;
+      }
+    },
+    'all',
+  );
 }
 
 // Fades and gain (ADR-0016 §1).

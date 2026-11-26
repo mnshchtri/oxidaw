@@ -170,7 +170,11 @@ export const CommandTag = {
   CAPTURE: 260,
   /** v4: `target_id` = track slot, `value` = 0 off, 1 input 1, 2 input 2, 3 both as stereo. */
   TRACK_MONITOR: 261,
-  // 262-1023 reserved: graph/effect commands.
+  /** v8: `target_id` = track slot, `value` = `pitch + velocity * 0.99` (a live note, held until NOTE_OFF). */
+  NOTE_ON: 262,
+  /** v8: `target_id` = track slot, `value` = the pitch to release. */
+  NOTE_OFF: 263,
+  // 264-1023 reserved: graph/effect commands.
 } as const;
 export type CommandTagValue = (typeof CommandTag)[keyof typeof CommandTag];
 

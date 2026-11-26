@@ -98,6 +98,8 @@ struct Voice {
     inc: f32,
     /// Velocity times the output gain.
     amp: f32,
+    /// The MIDI pitch it plays, so a live note-off can find it.
+    pitch: u8,
     /// The timeline frame the note ends at (note-off). Allocation steals
     /// the voice with the earliest one.
     end_frame: u64,
@@ -118,6 +120,7 @@ impl Voice {
         phase: 0.0,
         inc: 0.0,
         amp: 0.0,
+        pitch: 0,
         end_frame: 0,
         a1: 0.0,
         a2: 0.0,
@@ -183,6 +186,7 @@ impl VoicePool {
         v.phase = 0.0;
         v.inc = freq / self.sample_rate;
         v.amp = velocity * OUTPUT_GAIN;
+        v.pitch = pitch.min(127);
         v.end_frame = end_frame;
         v.a1 = a1;
         v.a2 = g * a1;
@@ -210,6 +214,19 @@ impl VoicePool {
         for v in &mut self.voices {
             if matches!(v.stage, Stage::Attack | Stage::Decay | Stage::Sustain)
                 && v.end_frame <= frame
+            {
+                Self::release(v, release, rate);
+            }
+        }
+    }
+
+    /// Releases every held voice playing `pitch` (a live note-off).
+    pub fn release_pitch(&mut self, pitch: u8) {
+        let release = self.params.release;
+        let rate = self.sample_rate;
+        for v in &mut self.voices {
+            if v.pitch == pitch.min(127)
+                && matches!(v.stage, Stage::Attack | Stage::Decay | Stage::Sustain)
             {
                 Self::release(v, release, rate);
             }
@@ -448,6 +465,36 @@ mod tests {
         render(&mut pool, 2_000);
         pool.release_all();
         render(&mut pool, 20_000);
+        assert!(!pool.is_active());
+    }
+
+    #[test]
+    fn a_live_note_holds_until_its_pitch_is_released() {
+        let mut pool = VoicePool::new(48_000.0);
+        pool.note_on(60, 1.0, u64::MAX);
+        pool.note_on(64, 1.0, u64::MAX);
+        for _ in 0..4_800 {
+            pool.next_sample();
+        }
+        pool.release_due(1_000_000);
+        assert!(pool.is_active(), "a live note has no end frame");
+        pool.release_pitch(60);
+        pool.release_pitch(99); // no such voice: ignored.
+        for _ in 0..96_000 {
+            pool.next_sample();
+        }
+        // C4 has rung out, E4 is still held.
+        assert_eq!(
+            pool.voices
+                .iter()
+                .filter(|v| v.stage == Stage::Sustain)
+                .count(),
+            1
+        );
+        pool.release_pitch(64);
+        for _ in 0..96_000 {
+            pool.next_sample();
+        }
         assert!(!pool.is_active());
     }
 }
