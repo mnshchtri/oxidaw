@@ -1,10 +1,11 @@
 <script lang="ts">
   // A note clip on an instrument track's lane (ADR-0019 §3): a box at its
   // timeline position with a miniature of its notes in place of a waveform.
-  // Pressing it selects it; double-clicking it (or Enter) opens the piano
-  // roll on it. Moving, trimming and splitting note clips isn't offered yet:
-  // those edits would have to carry the notes with them.
+  // Pressing it selects it and starts a drag (the middle moves it with its
+  // notes, either edge trims it and crops them); double-clicking it (or
+  // Enter) opens the piano roll on it.
   import type { Clip } from '../project/model';
+  import type { ClipZone } from './clip-drag';
   import { pitchName } from './piano-roll-math';
 
   let {
@@ -15,6 +16,8 @@
     selected,
     open = false,
     onpress,
+    onselect,
+    onmenu,
     onopen,
   }: {
     clip: Clip;
@@ -26,11 +29,27 @@
     selected: boolean;
     /** The piano roll is showing this clip. */
     open?: boolean;
-    onpress: (additive: boolean) => void;
+    /** A press on the clip, with the part of it that was pressed. */
+    onpress: (event: PointerEvent, zone: ClipZone) => void;
+    /** Enter on the focused clip: select it (shift, ctrl or cmd adds). */
+    onselect: (additive: boolean) => void;
+    onmenu: (event: MouseEvent) => void;
     onopen: () => void;
   } = $props();
 
+  /** Trim handle width at each end; a narrow clip keeps half of itself to grab. */
+  const EDGE_PX = 6;
+  let zone = $state<ClipZone>('move');
+
+  function zoneAt(event: PointerEvent): ClipZone {
+    const x = event.clientX - (event.currentTarget as HTMLElement).getBoundingClientRect().left;
+    if (x < edgePx) return 'trim-start';
+    if (x > widthPx - edgePx) return 'trim-end';
+    return 'move';
+  }
+
   const widthPx = $derived(Math.max(2, clip.lengthFrames * pxPerFrame));
+  const edgePx = $derived(Math.min(EDGE_PX, widthPx / 4));
   const notes = $derived(clip.notes ?? []);
   // The miniature spans the notes' own pitch range (at least an octave) so a
   // melody fills the box instead of hugging one edge.
@@ -52,6 +71,7 @@
   class:selected
   class:open
   class:muted={clip.muted}
+  data-zone={zone}
   style:left="{startFrame * pxPerFrame}px"
   style:width="{widthPx}px"
   title={`${label}: ${summary}${clip.muted ? ' (muted)' : ''}`}
@@ -59,11 +79,14 @@
   tabindex="0"
   aria-pressed={selected}
   aria-label={`Note clip ${label}, ${summary}${clip.muted ? ', muted' : ''}`}
+  onpointermove={(event) => {
+    if (event.buttons === 0) zone = zoneAt(event);
+  }}
   onpointerdown={(event) => {
     if (event.button !== 0) return;
     event.preventDefault(); // no text selection or focus-scroll
     (event.currentTarget as HTMLElement).focus({ preventScroll: true });
-    onpress(event.shiftKey || event.ctrlKey || event.metaKey);
+    onpress(event, zoneAt(event));
   }}
   onclick={(event) => event.stopPropagation()}
   ondblclick={(event) => {
@@ -71,9 +94,16 @@
     onopen();
   }}
   onkeydown={(event) => {
-    if (event.key === 'Enter' && event.target === event.currentTarget) onopen();
+    if (event.key === 'Enter' && event.target === event.currentTarget) {
+      if (event.shiftKey || event.ctrlKey || event.metaKey) onselect(true);
+      else onopen();
+    }
   }}
-  oncontextmenu={(event) => event.stopPropagation()}
+  oncontextmenu={(event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    onmenu(event);
+  }}
   data-testid="clip"
   data-clip-id={clip.id}
   data-note-clip="true"
@@ -102,10 +132,18 @@
     align-items: stretch;
     overflow: hidden;
     text-align: left;
-    cursor: pointer;
     background: color-mix(in srgb, var(--track-color) 35%, var(--dw-panel));
     border: 1px solid color-mix(in srgb, var(--track-color) 70%, black);
     border-radius: 4px;
+  }
+
+  .clip[data-zone='move'] {
+    cursor: grab;
+  }
+
+  .clip[data-zone='trim-start'],
+  .clip[data-zone='trim-end'] {
+    cursor: ew-resize;
   }
 
   .clip:focus-visible {

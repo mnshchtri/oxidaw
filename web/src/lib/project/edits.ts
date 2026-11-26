@@ -158,10 +158,16 @@ function clipEdit(
   project: Project,
   label: string,
   change: (clips: Map<string, Clip[]>) => void,
-  /** Which tracks the change may touch: audio ones, or every kind (delete and mute work on note clips too). */
-  scope: 'audio' | 'all' = 'audio',
+  /**
+   * Which tracks the change may touch: audio ones, the ones that play clips
+   * (audio and instrument: move, trim, split, duplicate and paste work on
+   * note clips too), or every kind (delete and mute).
+   */
+  scope: 'audio' | 'clips' | 'all' = 'audio',
 ): Edit | null {
-  const audio = project.tracks.filter((t) => scope === 'all' || t.kind === 'audio');
+  const audio = project.tracks.filter(
+    (t) => scope === 'all' || t.kind === 'audio' || (scope === 'clips' && t.kind === 'instrument'),
+  );
   const before = new Map(audio.map((t) => [t.id, copy(t.clips)]));
   const after = new Map(audio.map((t) => [t.id, copy(t.clips)]));
   change(after);
@@ -324,11 +330,66 @@ function plural(n: number, one: string): string {
   return n === 1 ? one : `${one}s`;
 }
 
+// Note clips in the timeline (ADR-0019 §3). A note's `startBeat` is on the
+// track's timeline, not relative to its clip, so every clip edit that
+// changes where a clip is or what part of the song it covers has to carry
+// its notes with it. The clip's own region is what's drawn and edited; the
+// notes are what plays.
+
+/** The shortest stretch of notes a trim may leave, in beats. */
+export const MIN_NOTE_CROP_BEATS = 1 / 16;
+
 /**
- * Moves clips by `deltaBeats` and `trackDelta` audio tracks (0 stays on
- * the same track), and `laneDelta` take lanes (ADR-0015 §4). All are
- * clamped so that no clip starts before beat 0, leaves the audio tracks or
- * goes below lane 0; the clips keep their spacing.
+ * Which tracks a clip may move or be pasted between: audio clips between
+ * audio tracks, note clips between instrument tracks. A drum machine track
+ * has no note path yet, so it takes neither.
+ */
+function clipRows(project: Project, clip: Clip): string[] {
+  const kind = isAudioClip(clip) ? 'audio' : 'instrument';
+  return project.tracks.filter((t) => t.kind === kind).map((t) => t.id);
+}
+
+/** `clip` placed at `startBeat` with its length kept in beats: notes move with it. */
+function relocateNoteClip(clip: Clip, startBeat: number, timing?: ClipTiming): Clip {
+  const delta = startBeat - clip.startBeat;
+  const lengthFrames = timing
+    ? Math.max(
+        1,
+        timing.beatToFrame(startBeat + beatsOf(clip, timing)) - timing.beatToFrame(startBeat),
+      )
+    : clip.lengthFrames;
+  return {
+    ...clip,
+    startBeat,
+    lengthFrames,
+    notes: (clip.notes ?? []).map((n) => ({ ...n, startBeat: n.startBeat + delta })),
+  };
+}
+
+/** A clip's length in beats, through the tempo map. */
+function beatsOf(clip: Clip, timing: ClipTiming): number {
+  return (
+    timing.frameToBeat(timing.beatToFrame(clip.startBeat) + clip.lengthFrames) - clip.startBeat
+  );
+}
+
+/** The same notes under new ids, so a copy doesn't collide with its original. */
+function freshNotes(notes: readonly Note[]): Note[] {
+  return notes.map((n) => ({ ...n, id: crypto.randomUUID() }));
+}
+
+/** The earliest a note clip may start: its own start, or an earlier note's. */
+function earliestBeat(clip: Clip): number {
+  return Math.min(clip.startBeat, ...(clip.notes ?? []).map((n) => n.startBeat));
+}
+
+/**
+ * Moves clips by `deltaBeats` and `trackDelta` tracks (0 stays on the same
+ * track), and `laneDelta` take lanes (ADR-0015 §4). An audio clip moves
+ * among the audio tracks and a note clip among the instrument tracks, taking
+ * its notes with it (ADR-0019 §3). All are clamped so that no clip starts
+ * before beat 0, leaves its kind of track or goes below lane 0; the clips
+ * keep their spacing. Lanes are an audio clip's only.
  */
 export function moveClips(
   project: Project,
@@ -336,38 +397,54 @@ export function moveClips(
   deltaBeats: number,
   trackDelta: number,
   laneDelta = 0,
+  /** Given, a note clip keeps its length in beats across tempo changes. */
+  timing?: ClipTiming,
 ): Edit | null {
-  const audio = project.tracks.filter((t) => t.kind === 'audio').map((t) => t.id);
   const found = clipIds.flatMap((id) => {
     const at = findClip(project, id);
-    return at ? [{ clip: at.track.clips[at.index], row: audio.indexOf(at.track.id) }] : [];
+    if (!at) return [];
+    const clip = at.track.clips[at.index];
+    const rows = clipRows(project, clip);
+    return [{ clip, rows, row: rows.indexOf(at.track.id) }];
   });
   if (found.length === 0) return null;
-  const earliest = Math.min(...found.map((f) => f.clip.startBeat));
+  const earliest = Math.min(...found.map((f) => earliestBeat(f.clip)));
   const beats = Math.max(deltaBeats, -earliest);
-  const rows = found.map((f) => f.row);
-  const tracks = Math.min(
-    Math.max(trackDelta, -Math.min(...rows)),
-    audio.length - 1 - Math.max(...rows),
+  // Each clip moves among the tracks of its own kind, so the delta is
+  // clamped by the kind with the least room.
+  const tracks = found.reduce(
+    (d, f) => Math.min(Math.max(d, -f.row), f.rows.length - 1 - f.row),
+    trackDelta,
   );
-  const lanes = Math.max(laneDelta, -Math.min(...found.map((f) => f.clip.lane)));
-  const moved = new Set(found.map((f) => f.clip.id));
-  return clipEdit(project, `Move ${plural(found.length, 'clip')}`, (lists) => {
-    // Take them all out first, then add them in their current stacking
-    // order, so they stay in that order, on top.
-    const taken: [string, Clip][] = [];
-    for (const [trackId, clips] of lists) {
-      for (const clip of clips) if (moved.has(clip.id)) taken.push([trackId, clip]);
-      lists.set(
-        trackId,
-        clips.filter((c) => !moved.has(c.id)),
-      );
-    }
-    for (const [trackId, clip] of taken) {
-      const to = audio[audio.indexOf(trackId) + tracks];
-      lists.get(to)!.push({ ...clip, startBeat: clip.startBeat + beats, lane: clip.lane + lanes });
-    }
-  });
+  const audioLanes = found.filter((f) => isAudioClip(f.clip)).map((f) => f.clip.lane);
+  const lanes = audioLanes.length ? Math.max(laneDelta, -Math.min(...audioLanes)) : 0;
+  const moved = new Map(found.map((f) => [f.clip.id, f]));
+  return clipEdit(
+    project,
+    `Move ${plural(found.length, 'clip')}`,
+    (lists) => {
+      // Take them all out first, then add them in their current stacking
+      // order, so they stay in that order, on top.
+      const taken: [string, Clip][] = [];
+      for (const [trackId, clips] of lists) {
+        for (const clip of clips) if (moved.has(clip.id)) taken.push([trackId, clip]);
+        lists.set(
+          trackId,
+          clips.filter((c) => !moved.has(c.id)),
+        );
+      }
+      for (const [trackId, clip] of taken) {
+        const { rows } = moved.get(clip.id)!;
+        const to = rows[rows.indexOf(trackId) + tracks];
+        const startBeat = clip.startBeat + beats;
+        const placed = isAudioClip(clip)
+          ? { ...clip, startBeat, lane: clip.lane + lanes }
+          : relocateNoteClip(clip, startBeat, timing);
+        lists.get(to)!.push(placed);
+      }
+    },
+    'clips',
+  );
 }
 
 /**
@@ -384,6 +461,7 @@ export function trimClipStart(
   const at = findClip(project, clipId);
   if (!at) return null;
   const clip = at.track.clips[at.index];
+  if (!isAudioClip(clip)) return trimNoteClip(project, clip, 'start', beat, timing);
   const start = timing.beatToFrame(clip.startBeat);
   const end = start + clip.lengthFrames;
   let frame = timing.beatToFrame(Math.max(0, beat));
@@ -418,6 +496,7 @@ export function trimClipEnd(
   const at = findClip(project, clipId);
   if (!at) return null;
   const clip = at.track.clips[at.index];
+  if (!isAudioClip(clip)) return trimNoteClip(project, clip, 'end', beat, timing);
   const asset = project.assets.find((a) => a.id === clip.assetId);
   if (!asset) return null;
   const start = timing.beatToFrame(clip.startBeat);
@@ -429,6 +508,104 @@ export function trimClipEnd(
     const [trackId, c] = takeClip(lists, clipId)!;
     lists.get(trackId)!.push(fitFades({ ...c, lengthFrames: length }));
   });
+}
+
+/**
+ * Trims a note clip's start or end to `beat`, cropping its notes to what's
+ * left (ADR-0019 §3): a note that ends before the new start, or starts after
+ * the new end, is removed; one that crosses it is shortened and keeps its
+ * pitch, velocity and beat on the other side. Growing the clip only widens
+ * the region, since there's nothing past the notes to reveal. A trim stops
+ * `MIN_NOTE_CROP_BEATS` short of the last note it would leave, so a clip
+ * never loses all its notes, and `MIN_CLIP_FRAMES` short of its other edge.
+ */
+function trimNoteClip(
+  project: Project,
+  clip: Clip,
+  edge: 'start' | 'end',
+  beat: number,
+  timing: ClipTiming,
+): Edit | null {
+  const notes = clip.notes ?? [];
+  if (notes.length === 0) return null;
+  const startFrame = timing.beatToFrame(clip.startBeat);
+  const endFrame = startFrame + clip.lengthFrames;
+  const startBeat = clip.startBeat;
+  const endBeat = timing.frameToBeat(endFrame);
+  let newStart = startBeat;
+  let newEnd = endBeat;
+  if (edge === 'start') {
+    const limit = Math.max(...notes.map((n) => n.startBeat + n.lengthBeats)) - MIN_NOTE_CROP_BEATS;
+    const room = timing.frameToBeat(endFrame - MIN_CLIP_FRAMES);
+    newStart = Math.max(0, Math.min(beat, limit, room));
+  } else {
+    const limit = Math.min(...notes.map((n) => n.startBeat)) + MIN_NOTE_CROP_BEATS;
+    const room = timing.frameToBeat(startFrame + MIN_CLIP_FRAMES);
+    newEnd = Math.max(beat, limit, room);
+  }
+  const cropped: Note[] = [];
+  for (const note of notes) {
+    const from = Math.max(note.startBeat, newStart);
+    const to = Math.min(note.startBeat + note.lengthBeats, newEnd);
+    if (to - from <= 1e-9) continue;
+    cropped.push(
+      from === note.startBeat && to === note.startBeat + note.lengthBeats
+        ? note
+        : { ...note, startBeat: from, lengthBeats: to - from },
+    );
+  }
+  if (cropped.length === 0) return null;
+  const lengthFrames = Math.max(1, timing.beatToFrame(newEnd) - timing.beatToFrame(newStart));
+  return clipEdit(
+    project,
+    'Trim clip',
+    (lists) => {
+      const [trackId, c] = takeClip(lists, clip.id)!;
+      lists.get(trackId)!.push({ ...c, startBeat: newStart, lengthFrames, notes: copy(cropped) });
+    },
+    'clips',
+  );
+}
+
+/**
+ * Splits a note clip at `beat` (ADR-0019 §3): a note that crosses it becomes
+ * two, the first keeping the note's id. `null` when either side would be
+ * left without a note, or too short to be a clip.
+ */
+function splitNoteClip(
+  clip: Clip,
+  beat: number,
+  timing: ClipTiming,
+): [left: Clip, right: Clip] | null {
+  const startFrame = timing.beatToFrame(clip.startBeat);
+  const cut = timing.beatToFrame(beat) - startFrame;
+  if (cut < MIN_CLIP_FRAMES || cut > clip.lengthFrames - MIN_CLIP_FRAMES) return null;
+  const left: Note[] = [];
+  const right: Note[] = [];
+  for (const note of clip.notes ?? []) {
+    const end = note.startBeat + note.lengthBeats;
+    if (note.startBeat < beat) {
+      left.push(end > beat ? { ...note, lengthBeats: beat - note.startBeat } : note);
+    }
+    if (end > beat) {
+      right.push(
+        note.startBeat < beat
+          ? { ...note, id: crypto.randomUUID(), startBeat: beat, lengthBeats: end - beat }
+          : note,
+      );
+    }
+  }
+  if (left.length === 0 || right.length === 0) return null;
+  return [
+    { ...clip, lengthFrames: cut, notes: left },
+    {
+      ...clip,
+      id: crypto.randomUUID(),
+      startBeat: beat,
+      lengthFrames: clip.lengthFrames - cut,
+      notes: right,
+    },
+  ];
 }
 
 /**
@@ -445,29 +622,43 @@ export function splitClips(
 ): { edit: Edit; newIds: string[] } | null {
   const at = timing.beatToFrame(beat);
   const newIds: string[] = [];
-  const edit = clipEdit(project, 'Split clip', (lists) => {
-    for (const clips of lists.values()) {
-      for (let i = 0; i < clips.length; i++) {
-        const clip = clips[i];
-        if (!clipIds.includes(clip.id)) continue;
-        const cut = at - timing.beatToFrame(clip.startBeat);
-        if (cut < MIN_CLIP_FRAMES || cut > clip.lengthFrames - MIN_CLIP_FRAMES) continue;
-        // The fade-in stays with the left part, the fade-out with the right.
-        const right: Clip = fitFades({
-          ...clip,
-          id: crypto.randomUUID(),
-          startBeat: beat,
-          offsetFrames: clip.offsetFrames + cut,
-          lengthFrames: clip.lengthFrames - cut,
-          fadeInFrames: 0,
-        });
-        clips[i] = fitFades({ ...clip, lengthFrames: cut, fadeOutFrames: 0 });
-        clips.splice(i + 1, 0, right);
-        newIds.push(right.id);
-        i += 1;
+  const edit = clipEdit(
+    project,
+    'Split clip',
+    (lists) => {
+      for (const clips of lists.values()) {
+        for (let i = 0; i < clips.length; i++) {
+          const clip = clips[i];
+          if (!clipIds.includes(clip.id)) continue;
+          if (!isAudioClip(clip)) {
+            const halves = splitNoteClip(clip, beat, timing);
+            if (!halves) continue;
+            clips[i] = halves[0];
+            clips.splice(i + 1, 0, halves[1]);
+            newIds.push(halves[1].id);
+            i += 1;
+            continue;
+          }
+          const cut = at - timing.beatToFrame(clip.startBeat);
+          if (cut < MIN_CLIP_FRAMES || cut > clip.lengthFrames - MIN_CLIP_FRAMES) continue;
+          // The fade-in stays with the left part, the fade-out with the right.
+          const right: Clip = fitFades({
+            ...clip,
+            id: crypto.randomUUID(),
+            startBeat: beat,
+            offsetFrames: clip.offsetFrames + cut,
+            lengthFrames: clip.lengthFrames - cut,
+            fadeInFrames: 0,
+          });
+          clips[i] = fitFades({ ...clip, lengthFrames: cut, fadeOutFrames: 0 });
+          clips.splice(i + 1, 0, right);
+          newIds.push(right.id);
+          i += 1;
+        }
       }
-    }
-  });
+    },
+    'clips',
+  );
   if (!edit) return null;
   if (newIds.length > 1) edit.label = `Split ${newIds.length} clips`;
   return { edit, newIds };
@@ -495,13 +686,21 @@ export function duplicateClips(
     ),
   );
   const shift = last - first;
-  const copies = found.map((f) => ({
-    trackId: f.trackId,
-    clip: { ...copy(f.clip), id: crypto.randomUUID(), startBeat: f.clip.startBeat + shift },
-  }));
-  const edit = clipEdit(project, `Duplicate ${plural(found.length, 'clip')}`, (lists) => {
-    for (const { trackId, clip } of copies) lists.get(trackId)!.push(clip);
+  const copies = found.map((f) => {
+    const clip = { ...copy(f.clip), id: crypto.randomUUID() };
+    const startBeat = f.clip.startBeat + shift;
+    if (isAudioClip(clip)) return { trackId: f.trackId, clip: { ...clip, startBeat } };
+    const moved = relocateNoteClip(clip, startBeat, timing);
+    return { trackId: f.trackId, clip: { ...moved, notes: freshNotes(moved.notes ?? []) } };
   });
+  const edit = clipEdit(
+    project,
+    `Duplicate ${plural(found.length, 'clip')}`,
+    (lists) => {
+      for (const { trackId, clip } of copies) lists.get(trackId)!.push(clip);
+    },
+    'clips',
+  );
   return edit && { edit, newIds: copies.map((c) => c.clip.id) };
 }
 
@@ -680,15 +879,33 @@ export function pasteClips(
   timing: ClipTiming,
 ): { edit: Edit | null; newIds: string[]; skipped: number } {
   const audio = project.tracks.filter((t) => t.kind === 'audio');
+  const instruments = project.tracks.filter((t) => t.kind === 'instrument');
+  const targetKind = project.tracks.find((t) => t.id === ontoTrackId)?.kind;
+  // Where each copied track's clips go, by the kind of clip they hold. With
+  // a target track, the copied tracks of the target's kind stack down from
+  // it; clips of the other kind keep their own tracks.
   const destination = new Map<string, string | undefined>();
-  if (ontoTrackId === null) {
-    for (const { trackId } of copied)
-      destination.set(trackId, audio.find((t) => t.id === trackId)?.id);
-  } else {
-    const from = audio.findIndex((t) => t.id === ontoTrackId);
-    const sources = [...new Set(copied.map((c) => c.trackId))];
+  for (const [kind, tracks] of [
+    ['audio', audio],
+    ['instrument', instruments],
+  ] as const) {
+    const sources = [
+      ...new Set(
+        copied
+          .filter((c) => (isAudioClip(c.clip) ? 'audio' : 'instrument') === kind)
+          .map((c) => c.trackId),
+      ),
+    ];
+    const from = kind === targetKind ? tracks.findIndex((t) => t.id === ontoTrackId) : -1;
     sources.forEach((source, i) =>
-      destination.set(source, from < 0 ? undefined : audio[from + i]?.id),
+      destination.set(
+        `${kind}:${source}`,
+        ontoTrackId !== null && kind === targetKind
+          ? from < 0
+            ? undefined
+            : tracks[from + i]?.id
+          : tracks.find((t) => t.id === source)?.id,
+      ),
     );
   }
   const assets = new Set(project.assets.map((a) => a.id));
@@ -708,10 +925,21 @@ export function pasteClips(
   };
   const placed: { trackId: string; clip: Clip }[] = [];
   for (const { trackId, beat: after, clip } of copied) {
-    const onto = destination.get(trackId);
-    // This path pastes audio copies; a note clip has no asset to have been
-    // imported, and the piano roll pastes its own (ADR-0019 §1).
-    if (!onto || !isAudioClip(clip)) continue;
+    const isAudio = isAudioClip(clip);
+    const onto = destination.get(`${isAudio ? 'audio' : 'instrument'}:${trackId}`);
+    if (!onto) continue;
+    if (!isAudio) {
+      // Notes move with the clip, to the same place relative to it, under
+      // new ids. Nothing starts before beat 0, notes included.
+      const target = Math.max(beat + after, clip.startBeat - earliestBeat(clip));
+      const moved = relocateNoteClip(
+        { ...copy(clip), id: crypto.randomUUID() },
+        Math.max(0, target),
+        timing,
+      );
+      placed.push({ trackId: onto, clip: { ...moved, notes: freshNotes(moved.notes ?? []) } });
+      continue;
+    }
     if (!assets.has(clip.assetId)) continue;
     const startBeat = Math.max(0, beat + after);
     const start = timing.beatToFrame(startBeat);
@@ -723,9 +951,14 @@ export function pasteClips(
       clip: { ...copy(clip), id: crypto.randomUUID(), startBeat, lane },
     });
   }
-  const edit = clipEdit(project, `Paste ${plural(placed.length, 'clip')}`, (lists) => {
-    for (const { trackId, clip } of placed) lists.get(trackId)!.push(clip);
-  });
+  const edit = clipEdit(
+    project,
+    `Paste ${plural(placed.length, 'clip')}`,
+    (lists) => {
+      for (const { trackId, clip } of placed) lists.get(trackId)!.push(clip);
+    },
+    'clips',
+  );
   return { edit, newIds: placed.map((p) => p.clip.id), skipped: copied.length - placed.length };
 }
 

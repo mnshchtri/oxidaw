@@ -137,6 +137,14 @@
 
   const tempo = $derived(TempoMap.of(project));
   const audioTrackIds = $derived(project.tracks.filter((t) => t.kind === 'audio').map((t) => t.id));
+  const instrumentTrackIds = $derived(
+    project.tracks.filter((t) => t.kind === 'instrument').map((t) => t.id),
+  );
+  /** The track ids a clip of this kind can sit on: its rows for dragging between tracks. */
+  function rowsFor(clipId: string): readonly string[] {
+    const clip = project.tracks.flatMap((t) => t.clips).find((c) => c.id === clipId);
+    return clip && !isAudioClip(clip) ? instrumentTrackIds : audioTrackIds;
+  }
   // What the lanes draw: the project, or during a drag, a copy with the drag's edit applied.
   const view = $derived.by(() => {
     const edit = drag?.edit ?? comp?.edit;
@@ -311,7 +319,7 @@
     if (additive) selection.toggleClip(clipId);
     else if (!wasSelected || !takesSelection) selection.selectClips([clipId]);
     if (recording.active || !selection.hasClip(clipId)) return;
-    const row = audioTrackIds.indexOf(trackId);
+    const row = rowsFor(clipId).indexOf(trackId);
     const anchor = project.tracks.flatMap((t) => t.clips).find((c) => c.id === clipId);
     drag = {
       zone,
@@ -334,12 +342,12 @@
     addEventListener('keydown', onDragKey, true);
   }
 
-  /** The audio-track row whose lane spans `clientY`, or `null` over anything else. */
-  function rowAt(clientY: number): number | null {
+  /** The row (among `rows`) whose lane spans `clientY`, or `null` over anything else. */
+  function rowAt(clientY: number, rows: readonly string[]): number | null {
     for (const lane of timelineEl?.querySelectorAll<HTMLElement>('[data-track-id]') ?? []) {
       const { top, bottom } = lane.getBoundingClientRect();
       if (clientY >= top && clientY < bottom) {
-        const row = audioTrackIds.indexOf(lane.dataset.trackId!);
+        const row = rows.indexOf(lane.dataset.trackId!);
         return row >= 0 ? row : null;
       }
     }
@@ -369,8 +377,10 @@
     if (drag.zone === 'move') {
       // Over a take lane, the clip moves to that lane (of that track);
       // over a track's own row, it keeps its lane.
-      const overLane = takeLaneAt(event.clientY);
-      const overRow = rowAt(event.clientY);
+      const rows = rowsFor(drag.anchorId);
+      // Take lanes are an audio clip's; a note clip only changes rows.
+      const overLane = rows === audioTrackIds ? takeLaneAt(event.clientY) : null;
+      const overRow = rowAt(event.clientY, rows);
       if (overLane) [row, laneDelta] = [overLane.row, overLane.lane - drag.fromLane];
       else if (overRow !== null) [row, laneDelta] = [overRow, 0];
     }
@@ -690,7 +700,7 @@
         },
         {
           label: 'Rename…',
-          disabled: locked || count !== 1,
+          disabled: locked || count !== 1 || !selected.every(isAudioClip),
           run: () => (renamingId = clipId),
         },
         {
@@ -851,7 +861,9 @@
             )}
             selected={selection.hasClip(clip.id)}
             open={pianoRoll.clipId === clip.id}
-            onpress={(additive) => onClipSelect(clip.id, additive)}
+            onpress={(event, zone) => onClipPress(event, clip.id, track.id, zone)}
+            onselect={(additive) => onClipSelect(clip.id, additive)}
+            onmenu={(event) => onClipMenu(event, clip.id)}
             onopen={() => {
               selection.selectClips([clip.id]);
               pianoRoll.open(clip.id);

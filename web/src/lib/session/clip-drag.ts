@@ -27,7 +27,7 @@ export interface ClipDrag {
   anchorId: string;
   /** The clips a move or gain drag takes along (the selection); a trim or fade changes only the anchor. */
   ids: readonly string[];
-  /** The anchor's row among the audio tracks when the drag started. */
+  /** The anchor's row among the tracks of its kind (audio or instrument) when the drag started. */
   fromRow: number;
 }
 
@@ -37,7 +37,7 @@ export interface DragPosition {
   dy: number;
   /** Shift: finer gain steps. */
   fine?: boolean;
-  /** The audio-track row under the pointer. */
+  /** The row, among the tracks of the anchor's kind, under the pointer. */
   row: number;
   /** Take lanes to move by (ADR-0015 §4); 0 unless the pointer is over a take lane. */
   laneDelta?: number;
@@ -81,6 +81,7 @@ export function dragEdit(
         beat - anchor.startBeat,
         at.row - drag.fromRow,
         at.laneDelta ?? 0,
+        timing,
       );
     case 'trim-start':
       return trimClipStart(project, drag.anchorId, beat, timing);
