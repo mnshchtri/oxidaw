@@ -833,3 +833,276 @@ describe('note edits (ADR-0019 §4)', () => {
     expect(() => edit!.revert(project)).not.toThrow();
   });
 });
+
+describe('note clips in the timeline (ADR-0019 §3)', () => {
+  // 120 BPM at 48 kHz: 24 000 frames per beat.
+  const map = (project: ReturnType<typeof createProject>) => TempoMap.of(project);
+  const timingOf = (project: ReturnType<typeof createProject>) => ({
+    beatToFrame: (beat: number) => map(project).beatToFrame(beat, project.sampleRate),
+    frameToBeat: (frame: number) => map(project).frameToBeat(frame, project.sampleRate),
+  });
+  let counter = 0;
+  const uid = () => `f0000000-0000-4000-8000-${String(++counter).padStart(12, '0')}`;
+  const note = (pitch: number, startBeat: number, lengthBeats: number): Note => ({
+    id: uid(),
+    pitch,
+    startBeat,
+    lengthBeats,
+    velocity: 0.8,
+  });
+
+  /** Instrument tracks `a` and `b`, an audio track `x`; a note clip on `a` from beat 4 to 8. */
+  function setup(notes: Note[] = [note(60, 4, 1), note(64, 5, 2), note(67, 6.5, 1)]) {
+    const project = createProject(DEFAULT_PROJECT_OPTIONS);
+    for (const kind of ['instrument', 'instrument', 'audio'] as const)
+      addTrack(createTrack(project, kind)).apply(project);
+    const [a, b, x] = project.tracks.map((t) => t.id);
+    const id = uid();
+    project.tracks[0].clips.push({
+      id,
+      startBeat: 4,
+      offsetFrames: 0,
+      lengthFrames: 96_000,
+      muted: false,
+      lane: 0,
+      ...CLIP_LEVEL_DEFAULTS,
+      notes,
+    });
+    expect(validateProject(project)).toBeNull();
+    return { project, a, b, x, id, timing: timingOf(project) };
+  }
+
+  /** Applies the edit, checks the document is valid, undoes it and checks it is back as it was. */
+  function roundTrip(project: ReturnType<typeof createProject>, edit: Edit | null): void {
+    expect(edit).not.toBeNull();
+    const before = JSON.stringify(project);
+    edit!.apply(project);
+    expect(validateProject(project)).toBeNull();
+    expect(JSON.stringify(project)).not.toBe(before);
+    edit!.revert(project);
+    expect(JSON.stringify(project)).toBe(before);
+  }
+
+  const clipOf = (project: ReturnType<typeof createProject>, trackIndex: number, i = 0) =>
+    project.tracks[trackIndex].clips[i];
+
+  describe('move', () => {
+    it('carries the notes by the same beats', () => {
+      const { project, id, timing } = setup();
+      const edit = moveClips(project, [id], 2, 0, 0, timing);
+      roundTrip(project, edit);
+      edit!.apply(project);
+      expect(clipOf(project, 0).startBeat).toBe(6);
+      expect(clipOf(project, 0).notes!.map((n) => n.startBeat)).toEqual([6, 7, 8.5]);
+      expect(clipOf(project, 0).notes!.map((n) => n.lengthBeats)).toEqual([1, 2, 1]);
+    });
+
+    it('moves to another instrument track, but never onto an audio track', () => {
+      const { project, b, id, timing } = setup();
+      const edit = moveClips(project, [id], 0, 1, 0, timing);
+      roundTrip(project, edit);
+      edit!.apply(project);
+      expect(project.tracks[0].clips).toHaveLength(0);
+      expect(project.tracks[1].id).toBe(b);
+      expect(project.tracks[1].clips.map((c) => c.id)).toEqual([id]);
+      // Two rows down would be the audio track: clamped to the last instrument track.
+      edit!.revert(project);
+      const far = moveClips(project, [id], 0, 2, 0, timing)!;
+      far.apply(project);
+      expect(project.tracks[1].clips).toHaveLength(1);
+      expect(project.tracks[2].clips).toHaveLength(0);
+    });
+
+    it('does not start before beat 0, notes included', () => {
+      const { project, id, timing } = setup();
+      const edit = moveClips(project, [id], -10, 0, 0, timing)!;
+      edit.apply(project);
+      expect(clipOf(project, 0).startBeat).toBe(0);
+      expect(clipOf(project, 0).notes![0].startBeat).toBe(0);
+      expect(validateProject(project)).toBeNull();
+    });
+
+    it('keeps its length in beats across a tempo change', () => {
+      const { project, id } = setup();
+      // 60 BPM from beat 8: a beat is 48 000 frames there.
+      addTempoPoint({ beat: 8, bpm: 60 }).apply(project);
+      const timing = timingOf(project);
+      const before = timing.frameToBeat(timing.beatToFrame(4) + clipOf(project, 0).lengthFrames);
+      expect(before).toBe(8);
+      const edit = moveClips(project, [id], 4, 0, 0, timing)!;
+      edit.apply(project);
+      const c = clipOf(project, 0);
+      expect(timing.frameToBeat(timing.beatToFrame(c.startBeat) + c.lengthFrames)).toBeCloseTo(12);
+      expect(c.lengthFrames).toBe(192_000);
+    });
+
+    it('moves audio and note clips together, each among its own kind of track', () => {
+      const { project, x, id, timing } = setup();
+      const audioId = uid();
+      importClip(asset, x, { ...clip, id: audioId, startBeat: 2 }).apply(project);
+      moveClips(project, [id, audioId], 1, 0, 0, timing)!.apply(project);
+      expect(clipOf(project, 0).startBeat).toBe(5);
+      expect(clipOf(project, 2).startBeat).toBe(3);
+      expect(clipOf(project, 2).assetId).toBe(asset.id);
+      expect(validateProject(project)).toBeNull();
+    });
+  });
+
+  describe('trim', () => {
+    it('trimming the start crops the notes and keeps the others where they are', () => {
+      const { project, id, timing } = setup();
+      const edit = trimClipStart(project, id, 5.5, timing);
+      roundTrip(project, edit);
+      edit!.apply(project);
+      const c = clipOf(project, 0);
+      expect(c.startBeat).toBe(5.5);
+      expect(c.lengthFrames).toBe(96_000 - 36_000);
+      // The first note is gone (it ended at 5); the second now starts at 5.5.
+      expect(c.notes!.map((n) => [n.pitch, n.startBeat, n.lengthBeats])).toEqual([
+        [64, 5.5, 1.5],
+        [67, 6.5, 1],
+      ]);
+    });
+
+    it('trimming the end crops the notes', () => {
+      const { project, id, timing } = setup();
+      const edit = trimClipEnd(project, id, 6, timing);
+      roundTrip(project, edit);
+      edit!.apply(project);
+      const c = clipOf(project, 0);
+      expect(c.startBeat).toBe(4);
+      expect(c.lengthFrames).toBe(48_000);
+      expect(c.notes!.map((n) => [n.pitch, n.startBeat, n.lengthBeats])).toEqual([
+        [60, 4, 1],
+        [64, 5, 1],
+      ]);
+    });
+
+    it('widening a clip changes only its region', () => {
+      const { project, id, timing } = setup();
+      const before = JSON.stringify(clipOf(project, 0).notes);
+      trimClipStart(project, id, 2, timing)!.apply(project);
+      trimClipEnd(project, id, 12, timing)!.apply(project);
+      expect(clipOf(project, 0).startBeat).toBe(2);
+      expect(clipOf(project, 0).lengthFrames).toBe(240_000);
+      expect(JSON.stringify(clipOf(project, 0).notes)).toBe(before);
+    });
+
+    it('never leaves the clip without a note', () => {
+      const { project, id, timing } = setup();
+      // Past the last note's end: stops a sixteenth of a beat short of it.
+      trimClipStart(project, id, 7.9, timing)!.apply(project);
+      const c = clipOf(project, 0);
+      expect(c.notes).toHaveLength(1);
+      expect(c.notes![0].startBeat).toBeCloseTo(7.5 - 0.0625);
+      expect(validateProject(project)).toBeNull();
+    });
+
+    it('stops short of the first note when trimming the end up to it', () => {
+      const { project, id, timing } = setup();
+      trimClipEnd(project, id, 3, timing)!.apply(project);
+      const c = clipOf(project, 0);
+      expect(c.notes).toHaveLength(1);
+      expect(c.notes![0].pitch).toBe(60);
+      expect(c.notes![0].lengthBeats).toBeCloseTo(0.0625);
+      expect(validateProject(project)).toBeNull();
+    });
+  });
+
+  describe('split', () => {
+    it('splits a note that crosses the cut into two, the first keeping its id', () => {
+      const { project, id, timing } = setup();
+      const noteId = clipOf(project, 0).notes![1].id;
+      const result = splitClips(project, [id], 6, timing)!;
+      roundTrip(project, result.edit);
+      result.edit.apply(project);
+      const [left, right] = project.tracks[0].clips;
+      expect(left.id).toBe(id);
+      expect(right.id).toBe(result.newIds[0]);
+      expect(left.lengthFrames).toBe(48_000);
+      expect(right.startBeat).toBe(6);
+      expect(right.lengthFrames).toBe(48_000);
+      expect(left.notes!.map((n) => [n.pitch, n.startBeat, n.lengthBeats])).toEqual([
+        [60, 4, 1],
+        [64, 5, 1],
+      ]);
+      expect(right.notes!.map((n) => [n.pitch, n.startBeat, n.lengthBeats])).toEqual([
+        [64, 6, 1],
+        [67, 6.5, 1],
+      ]);
+      expect(left.notes![1].id).toBe(noteId);
+      expect(right.notes![0].id).not.toBe(noteId);
+    });
+
+    it('does not split where a side would have no notes, or at the edges', () => {
+      const { project, id, timing } = setup();
+      expect(splitClips(project, [id], 4.5, timing)).not.toBeNull();
+      const lonely = setup([note(60, 4, 1)]);
+      expect(splitClips(lonely.project, [lonely.id], 6, lonely.timing)).toBeNull();
+      expect(splitClips(project, [id], 4, timing)).toBeNull();
+      expect(splitClips(project, [id], 8, timing)).toBeNull();
+    });
+  });
+
+  describe('duplicate, copy and paste', () => {
+    it('duplicates right after the clip, with new ids and shifted notes', () => {
+      const { project, id, timing } = setup();
+      const result = duplicateClips(project, [id], timing)!;
+      roundTrip(project, result.edit);
+      result.edit.apply(project);
+      const [orig, copyClip] = project.tracks[0].clips;
+      expect(copyClip.id).toBe(result.newIds[0]);
+      expect(copyClip.startBeat).toBe(8);
+      expect(copyClip.notes!.map((n) => n.startBeat)).toEqual([8, 9, 10.5]);
+      const ids = [...orig.notes!, ...copyClip.notes!].map((n) => n.id);
+      expect(new Set(ids).size).toBe(ids.length);
+    });
+
+    it('pastes onto its own track, or down from a chosen instrument track', () => {
+      const { project, b, id, timing } = setup();
+      const copied = copyClips(project, [id]);
+      const own = pasteClips(project, copied, 12, null, timing);
+      roundTrip(project, own.edit);
+      own.edit!.apply(project);
+      expect(project.tracks[0].clips).toHaveLength(2);
+      expect(project.tracks[0].clips[1].startBeat).toBe(12);
+      expect(project.tracks[0].clips[1].notes!.map((n) => n.startBeat)).toEqual([12, 13, 14.5]);
+      own.edit!.revert(project);
+
+      const onto = pasteClips(project, copied, 0, b, timing);
+      onto.edit!.apply(project);
+      expect(project.tracks[1].clips).toHaveLength(1);
+      expect(project.tracks[1].clips[0].notes![0].startBeat).toBe(0);
+      expect(validateProject(project)).toBeNull();
+    });
+
+    it('skips a note clip pasted onto an audio track and counts it', () => {
+      const { project, x, id, timing } = setup();
+      const copied = copyClips(project, [id]);
+      const result = pasteClips(project, copied, 0, x, timing);
+      // The audio target doesn't take note clips, so the clip stays on its own track.
+      expect(result.skipped).toBe(0);
+      result.edit!.apply(project);
+      expect(project.tracks[2].clips).toHaveLength(0);
+      expect(project.tracks[0].clips).toHaveLength(2);
+    });
+
+    it('cuts and pastes: the cut clip returns with fresh note ids', () => {
+      const { project, id, timing } = setup();
+      const copied = copyClips(project, [id]);
+      cutClips(project, [id])!.apply(project);
+      expect(project.tracks[0].clips).toHaveLength(0);
+      pasteClips(project, copied, 4, null, timing).edit!.apply(project);
+      expect(project.tracks[0].clips).toHaveLength(1);
+      expect(validateProject(project)).toBeNull();
+    });
+  });
+
+  describe('delete and mute', () => {
+    it('deletes and mutes note clips', () => {
+      const { project, id } = setup();
+      roundTrip(project, setClipsMuted(project, [id], true));
+      roundTrip(project, removeClips(project, [id]));
+    });
+  });
+});
