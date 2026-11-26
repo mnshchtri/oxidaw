@@ -78,7 +78,6 @@ impl<const N: usize> Branches<N> {
         }
         (a, b)
     }
-    }
 }
 
 /// One channel's 4× up- and downsampler. The shaper runs between
