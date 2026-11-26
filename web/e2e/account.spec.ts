@@ -12,7 +12,7 @@ function uniqueEmail(): string {
 
 test('create an account, stay signed in across a reload, sign out', async ({ page }) => {
   const email = uniqueEmail();
-  await page.goto('/');
+  await page.goto('/app/');
   await page.getByTestId('sign-in-button').click();
   await page.getByRole('button', { name: 'Create an account' }).click();
   await page.getByTestId('account-email-input').fill(email);
@@ -38,7 +38,7 @@ test('a wrong password is refused and says so', async ({ page, request }) => {
   });
   expect(created.status()).toBe(201);
 
-  await page.goto('/');
+  await page.goto('/app/');
   await page.getByTestId('sign-in-button').click();
   await page.getByTestId('account-email-input').fill(email);
   await page.getByTestId('account-password-input').fill('not the password');

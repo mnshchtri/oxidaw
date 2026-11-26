@@ -1,3 +1,4 @@
+import { resolve } from 'node:path';
 import { svelte } from '@sveltejs/vite-plugin-svelte';
 // vitest/config re-exports vite's defineConfig with the `test` option typed in,
 // so we don't need a separate vitest.config.ts.
@@ -39,6 +40,15 @@ const apiProxy = {
 // https://vite.dev/config/
 export default defineConfig({
   plugins: [svelte()],
+  // Two pages: the marketing landing at `/` and the DAW at `/app/`.
+  build: {
+    rollupOptions: {
+      input: {
+        landing: resolve(import.meta.dirname, 'index.html'),
+        app: resolve(import.meta.dirname, 'app/index.html'),
+      },
+    },
+  },
   server: {
     headers: crossOriginIsolationHeaders,
     proxy: apiProxy,

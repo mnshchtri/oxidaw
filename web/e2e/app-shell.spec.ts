@@ -8,13 +8,13 @@ import { openEngineDrawer } from './helpers';
 // adjustment #4).
 
 test('app opens on the project hub', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/app/');
   await expect(page.getByTestId('project-hub')).toBeVisible();
   await expect(page.getByTestId('new-project-button')).toBeVisible();
 });
 
 test('production build serves the cross-origin isolation headers', async ({ page }) => {
-  const response = await page.goto('/');
+  const response = await page.goto('/app/');
 
   // Assert before dereferencing: a navigation that never produced a response
   // should fail here, not as a TypeError on the next line.
@@ -26,7 +26,7 @@ test('production build serves the cross-origin isolation headers', async ({ page
 });
 
 test('the page is cross-origin isolated', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/app/');
 
   // The authoritative browser-side signal (ADR-0002, ARCHITECTURE.md §11).
   expect(await page.evaluate(() => self.crossOriginIsolated)).toBe(true);

@@ -1,0 +1,12 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "oxidaw",
+  "compatibility_date": "2026-11-01",
+  // Static site served by Workers Assets. `/` is the landing page and `/app/`
+  // the DAW (hash-routed, so no SPA fallback). COOP/COEP headers come from
+  // public/_headers, which the build copies into dist/.
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "404-page",
+  },
+}

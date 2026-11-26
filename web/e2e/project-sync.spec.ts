@@ -52,7 +52,7 @@ async function projectInAccount(page: Page, name: string): Promise<string> {
 test('a project moved to the account opens in another browser', async ({ page, browser }) => {
   const email = uniqueEmail();
   await signIn(page.request, email, true);
-  await page.goto('/');
+  await page.goto('/app/');
   await expect(page.getByTestId('account-email')).toHaveText(email);
 
   await projectInAccount(page, 'Shared song');
@@ -64,7 +64,7 @@ test('a project moved to the account opens in another browser', async ({ page, b
   try {
     const second = await other.newPage();
     await signIn(second.request, email, false);
-    await second.goto('/');
+    await second.goto('/app/');
     const item = second.getByTestId('project-item');
     await expect(item).toHaveCount(1);
     await expect(item).toContainText('Shared song, edited');
@@ -86,7 +86,7 @@ test('a project moved to the account opens in another browser', async ({ page, b
 test('imported audio follows the project to another browser', async ({ page, browser }) => {
   const email = uniqueEmail();
   await signIn(page.request, email, true);
-  await page.goto('/');
+  await page.goto('/app/');
   await projectInAccount(page, 'With a take');
 
   await page.getByTestId('empty-add-audio').click();
@@ -108,7 +108,7 @@ test('imported audio follows the project to another browser', async ({ page, bro
   try {
     const second = await other.newPage();
     await signIn(second.request, email, false);
-    await second.goto('/');
+    await second.goto('/app/');
     await second.getByTestId('project-item').getByRole('link').click();
     // Not in this browser's storage: fetched from the account, then decoded.
     const clip = second.getByTestId('clip');
@@ -121,7 +121,7 @@ test('imported audio follows the project to another browser', async ({ page, bro
 
 test('a conflicting edit asks, and keeping this version wins', async ({ page }) => {
   const token = await signIn(page.request, uniqueEmail(), true);
-  await page.goto('/');
+  await page.goto('/app/');
   const id = await projectInAccount(page, 'Contested');
 
   // Another browser uploads first.
@@ -163,7 +163,7 @@ async function presetMenu(page: Page, name: string) {
 }
 
 test('a preset saved before signing in moves to the account', async ({ page, browser }) => {
-  await page.goto('/');
+  await page.goto('/app/');
   let popover = await presetMenu(page, 'Presets here');
   await popover.getByTestId('preset-name-input').fill('Before sign-in');
   await popover.getByTestId('save-preset-button').click();
@@ -187,7 +187,7 @@ test('a preset saved before signing in moves to the account', async ({ page, bro
   try {
     const second = await other.newPage();
     await signIn(second.request, email, false);
-    await second.goto('/');
+    await second.goto('/app/');
     await expect(second.getByTestId('account-email')).toHaveText(email);
     const theirs = await presetMenu(second, 'Presets there');
     await expect(theirs.getByTestId('user-preset')).toHaveText(/Before sign-in/);

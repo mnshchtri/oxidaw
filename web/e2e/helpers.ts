@@ -2,7 +2,7 @@ import { expect, type Page } from '@playwright/test';
 
 /** From the hub, creates a project with default settings and waits for its empty session. */
 export async function createProject(page: Page, name = 'E2E project'): Promise<void> {
-  await page.goto('/');
+  await page.goto('/app/');
   await page.getByTestId('new-project-button').click();
   await page.getByTestId('project-name-input').fill(name);
   await page.getByTestId('create-project-button').click();

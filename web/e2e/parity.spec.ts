@@ -45,7 +45,7 @@ test('a browser export matches the native render bit for bit', async ({ page }) 
     })),
   );
 
-  await page.goto('/');
+  await page.goto('/app/');
   // IndexedDB and OPFS, as `storage.ts` and the decode Worker lay them out.
   await page.evaluate(
     async ({ projectText, files }) => {
@@ -85,7 +85,7 @@ test('a browser export matches the native render bit for bit', async ({ page }) 
     { projectText, files },
   );
 
-  await page.goto(`/#/project/${project.id}`);
+  await page.goto(`/app/#/project/${project.id}`);
   const clips = page.getByTestId('clip');
   await expect(clips.first()).toBeVisible();
   for (const clip of await clips.all()) {
