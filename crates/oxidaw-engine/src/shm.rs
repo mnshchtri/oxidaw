@@ -38,7 +38,7 @@ pub const SHM_MAGIC: u32 = 0x5744_584F;
 /// reading this field back out of the header after `oxidaw_init` returns
 /// and refusing to start if it disagrees — see [`OXIDAW_ERR_LAYOUT_VERSION`]
 /// and `docs/dsp/wasm-abi.md`'s "Deviations from ADR-0001" section.
-pub const LAYOUT_VERSION: u32 = 7;
+pub const LAYOUT_VERSION: u32 = 8;
 /// Must stay a power of two — the SPSC index math (`index & (capacity-1)`)
 /// depends on it.
 pub const COMMAND_CAPACITY: u32 = 1024;
@@ -63,8 +63,10 @@ pub const MAX_EFFECT_PARAMS: usize = 16;
 pub const MAX_TEMPO_SEGMENTS: u32 = 1024;
 /// Segments per click grid table (v5).
 pub const MAX_CLICK_SEGMENTS: u32 = 128;
-/// Total size of the control block. `0x2A7C0`.
-pub const SHM_BYTES: usize = 174_016;
+/// Note records per note table (v8).
+pub const MAX_NOTES: u32 = 1024;
+/// Total size of the control block. `0x36840`.
+pub const SHM_BYTES: usize = 223_296;
 /// The engine renders in fixed 128-frame quanta (Web Audio's native
 /// render quantum), independent of whatever block size a native host might
 /// choose to call `process_block` with — see [`crate::Engine::process_block`].
@@ -84,6 +86,7 @@ const _: () = assert!(
         + 2 * TEMPO_TABLE_LEN
         + CAPTURE_LEN
         + 2 * CLICK_TABLE_LEN
+        + 2 * NOTE_TABLE_LEN
         == SHM_BYTES
 );
 
@@ -400,6 +403,26 @@ const _: () = assert!(CLICK_TABLE_OFFSET == CAPTURE_OFFSET + CAPTURE_LEN);
 const _: () =
     assert!(CLICK_TABLE_LEN == CLICK_HEADER_LEN + MAX_CLICK_SEGMENTS as usize * CLICK_SEGMENT_SIZE);
 
+// ---------------------------------------------------------------------
+// v8 region — note tables (ADR-0019 §2)
+// ---------------------------------------------------------------------
+
+/// Byte offset of note table 0, right after the click grid tables; table
+/// 1 follows it directly. Each is a 0x40 header (`count` at +0) and
+/// `MAX_NOTES` 24-byte records, sorted by track slot and then start frame:
+/// `{ track_slot u32, note_id u32, pitch u32, velocity f32, start_frame
+/// u32, length_frames u32 }`. Swapped with the arrangement by the same
+/// `CMD_ARRANGEMENT_SWAP`, so a clip and the notes next to it change
+/// together. The header is full, so (like the tempo and click tables)
+/// there is no header field for this offset.
+pub const NOTE_TABLE_OFFSET: usize = 0x2A7C0;
+const NOTE_TABLE_LEN: usize = 0x6040;
+const NOTE_HEADER_LEN: usize = 0x40;
+const NOTE_SIZE: usize = 24;
+
+const _: () = assert!(NOTE_TABLE_OFFSET == CLICK_TABLE_OFFSET + 2 * CLICK_TABLE_LEN);
+const _: () = assert!(NOTE_TABLE_LEN == NOTE_HEADER_LEN + MAX_NOTES as usize * NOTE_SIZE);
+
 /// One buffer-table entry: interleaved f32 PCM at `byte_offset` in the
 /// engine's linear memory (see [`crate::engine::SampleMemory`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -449,6 +472,26 @@ impl Default for ClipEntry {
             fade_out_frames: 0,
         }
     }
+}
+
+/// One note record in a note table (v8). Frames are at the engine's
+/// sample rate.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct NoteEntry {
+    /// Track slot the note plays on. Tables are sorted by this field, then
+    /// by `start_frame`.
+    pub track_slot: u32,
+    /// The host's identity for the note (its position in the table when
+    /// published). Informational: voice allocation never reads it.
+    pub note_id: u32,
+    /// MIDI pitch; values above 127 are clamped by the voice.
+    pub pitch: u32,
+    /// Loudness in `0.0..=1.0`.
+    pub velocity: f32,
+    /// Timeline frame the note starts at.
+    pub start_frame: u32,
+    /// Frames the note is held for; the voice's release follows.
+    pub length_frames: u32,
 }
 
 /// One effect-table record: an instance in a chain.
@@ -1243,6 +1286,53 @@ impl ShmView {
         self.store(base, count as u32);
     }
 
+    // -- v8: note tables --------------------------------------------------
+
+    fn note_table_offset(table: u32) -> usize {
+        NOTE_TABLE_OFFSET + (table & 1) as usize * NOTE_TABLE_LEN
+    }
+
+    /// Record count of note table `table & 1`, clamped to `MAX_NOTES`.
+    #[must_use]
+    pub fn note_count(self, table: u32) -> u32 {
+        self.load(Self::note_table_offset(table)).min(MAX_NOTES)
+    }
+
+    /// Reads note `index` of table `table & 1`, or `None` past `MAX_NOTES`.
+    #[must_use]
+    pub fn read_note(self, table: u32, index: u32) -> Option<NoteEntry> {
+        if index >= MAX_NOTES {
+            return None;
+        }
+        let off = Self::note_table_offset(table) + NOTE_HEADER_LEN + index as usize * NOTE_SIZE;
+        Some(NoteEntry {
+            track_slot: self.load(off),
+            note_id: self.load(off + 4),
+            pitch: self.load(off + 8),
+            velocity: f32::from_bits(self.load(off + 12)),
+            start_frame: self.load(off + 16),
+            length_frames: self.load(off + 20),
+        })
+    }
+
+    /// Replaces note table `table & 1` with `notes` (truncated to
+    /// `MAX_NOTES`). The main thread's job; used by tests and
+    /// `oxidaw-render`.
+    pub fn write_notes(self, table: u32, notes: &[NoteEntry]) {
+        let base = Self::note_table_offset(table);
+        let count = notes.len().min(MAX_NOTES as usize);
+        for (i, note) in notes.iter().take(count).enumerate() {
+            let off = base + NOTE_HEADER_LEN + i * NOTE_SIZE;
+            self.store(off, note.track_slot);
+            self.store(off + 4, note.note_id);
+            self.store(off + 8, note.pitch);
+            self.store(off + 12, note.velocity.to_bits());
+            self.store(off + 16, note.start_frame);
+            self.store(off + 20, note.length_frames);
+        }
+        self.store(base, count as u32);
+    }
+
     // -- v5: click grid tables --------------------------------------------
 
     fn click_table_offset(table: u32) -> usize {
@@ -1521,11 +1611,12 @@ mod tests {
     #[test]
     fn layout_constants_match_architecture_doc_section_10() {
         assert_eq!(SHM_MAGIC, 0x5744_584F);
-        assert_eq!(LAYOUT_VERSION, 7);
+        assert_eq!(LAYOUT_VERSION, 8);
         assert_eq!(COMMAND_CAPACITY, 1024);
         assert_eq!(COMMAND_SLOT_SIZE, 16);
         assert_eq!(MAX_CHANNELS, 2);
-        assert_eq!(SHM_BYTES, 0x2A7C0);
+        assert_eq!(SHM_BYTES, 0x36840);
+        assert_eq!(MAX_NOTES, 1024);
         assert_eq!(MAX_CLICK_SEGMENTS, 128);
         assert_eq!(MAX_EFFECTS, 256);
         assert_eq!(MAX_INSERTS, 8);
@@ -1593,7 +1684,10 @@ mod tests {
         assert_eq!(INPUT_METER_INDEX, 65);
         assert_eq!(CLICK_TABLE_OFFSET, 0x29740);
         assert_eq!(CLICK_TABLE_OFFSET + CLICK_TABLE_LEN, 0x29F80);
-        assert_eq!(CLICK_TABLE_OFFSET + 2 * CLICK_TABLE_LEN, SHM_BYTES);
+        assert_eq!(CLICK_TABLE_OFFSET + 2 * CLICK_TABLE_LEN, NOTE_TABLE_OFFSET);
+        assert_eq!(NOTE_TABLE_OFFSET, 0x2A7C0);
+        assert_eq!(NOTE_TABLE_LEN, 0x6040);
+        assert_eq!(NOTE_TABLE_OFFSET + 2 * NOTE_TABLE_LEN, SHM_BYTES);
         assert_eq!(CMD_METRONOME, 7);
         assert_eq!(CMD_METRONOME_GAIN, 8);
         assert_eq!(CMD_SETTLE, 9);
@@ -2031,6 +2125,29 @@ mod tests {
         assert_eq!(view.click_count(0), 0);
         assert_eq!(view.read_click(1, 0), Some(segment));
         assert_eq!(view.read_click(1, MAX_CLICK_SEGMENTS), None);
+    }
+
+    #[test]
+    fn notes_round_trip_in_their_own_table() {
+        let mut region = new_region();
+        let view = unsafe { view_of(&mut region) };
+        view.init(48_000);
+        let note = NoteEntry {
+            track_slot: 3,
+            note_id: 9,
+            pitch: 60,
+            velocity: 0.75,
+            start_frame: 48_000,
+            length_frames: 24_000,
+        };
+        view.write_notes(1, &[note]);
+        assert_eq!(view.note_count(1), 1);
+        assert_eq!(view.note_count(0), 0);
+        assert_eq!(view.read_note(1, 0), Some(note));
+        assert_eq!(view.read_note(1, MAX_NOTES), None);
+        // The neighbouring tables are untouched.
+        assert_eq!(view.click_count(1), 0);
+        assert_eq!(view.clip_count(1), 0);
     }
 
     #[test]
