@@ -390,8 +390,43 @@ mod tests {
         assert_eq!(layout.clips[0].fade_out_frames, 480);
         assert_eq!(layout.clips[1].fade_in_frames, 480);
         assert_eq!(layout.clips[1].source_offset_frames, 4_800);
-        assert_eq!(layout.end_frame, 149_400);
+        // The last note (beat 6, a beat long, at 96 bpm) ends the song.
+        assert_eq!(layout.end_frame, 165_600);
         assert_eq!(layout.assets.len(), 2);
+
+        // Keys is slot 3: its melody (6 notes) and the 18-note cluster, but
+        // not the muted clip's note, sorted by start frame.
+        assert_eq!(layout.notes.len(), 24);
+        assert!(layout.notes.iter().all(|n| n.track_slot == 3));
+        assert!(layout
+            .notes
+            .windows(2)
+            .all(|w| w[0].start_frame <= w[1].start_frame));
+        assert!(layout
+            .notes
+            .iter()
+            .zip(0u32..)
+            .all(|(n, id)| n.note_id == id));
+        assert_eq!(
+            layout.notes[0],
+            NoteEntry {
+                track_slot: 3,
+                note_id: 0,
+                pitch: 60,
+                velocity: 0.8,
+                start_frame: 0,
+                length_frames: 24_000,
+            }
+        );
+        // Beat 2.25 is a quarter into the 150 bpm stretch: 48 000 + 4 800.
+        let cluster: Vec<_> = layout
+            .notes
+            .iter()
+            .filter(|n| n.start_frame == 52_800)
+            .collect();
+        assert_eq!(cluster.len(), 18);
+        assert!(cluster.iter().all(|n| n.length_frames == 38_400));
+        assert!(layout.notes.iter().all(|n| n.pitch != 84), "muted clip");
 
         // Master first, then each track's chain; instances in order.
         let chains: Vec<_> = layout
