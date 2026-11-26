@@ -273,15 +273,23 @@ where
     }))
 }
 
-/// Serves `router` until Ctrl-C or SIGTERM, then lets requests in flight
-/// finish.
-pub async fn serve(listener: tokio::net::TcpListener, router: Router) -> std::io::Result<()> {
+/// Serves `router` until Ctrl-C or SIGTERM, then tells the export workers to
+/// stop (through `shutdown`) and lets requests in flight finish.
+pub async fn serve(
+    listener: tokio::net::TcpListener,
+    router: Router,
+    shutdown: tokio::sync::watch::Sender<()>,
+) -> std::io::Result<()> {
     axum::serve(
         listener,
         // The rate limiter keys on the peer address.
         router.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        // Receivers may all be gone (no export workers); that's fine.
+        let _ = shutdown.send(());
+    })
     .await
 }
 
