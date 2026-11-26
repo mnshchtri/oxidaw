@@ -1,0 +1,16 @@
+{
+  "name": "oxidaw",
+  "compatibility_date": "2026-11-01",
+  // Cloudflare builds from the repo root, so the build step lives here: it
+  // runs before every `wrangler deploy` and produces web/dist.
+  "build": {
+    "command": "cd web && npm ci && npm run build"
+  },
+  // Static site served by Workers Assets. `/` is the landing page and `/app/`
+  // the DAW (hash-routed, so no SPA fallback). COOP/COEP headers come from
+  // web/public/_headers, which the build copies into web/dist/.
+  "assets": {
+    "directory": "./web/dist",
+    "not_found_handling": "404-page"
+  }
+}
