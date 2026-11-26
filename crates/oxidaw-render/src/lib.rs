@@ -151,8 +151,8 @@ pub enum RenderError {
     /// An asset's file doesn't decode.
     #[error("asset {0} doesn't decode: {1}")]
     Decode(Uuid, String),
-    /// No clip plays anything.
-    #[error("nothing to render: no clip plays")]
+    /// No clip or note plays anything.
+    #[error("nothing to render: no clip or note plays")]
     Empty,
     /// Over [`MAX_SECONDS`].
     #[error("the render would be {0} s long; the limit is {MAX_SECONDS} s")]
@@ -266,6 +266,7 @@ pub fn render(
         shm.write_buffer(id, entry);
     }
     shm.write_arrangement(1, &layout.clips);
+    shm.write_notes(1, &layout.notes);
     shm.write_loop(1, None);
     shm.write_effects(1, &layout.effects);
     shm.write_tempo(1, &layout.tempo);

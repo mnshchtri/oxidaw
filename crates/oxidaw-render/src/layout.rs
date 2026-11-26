@@ -6,8 +6,8 @@
 use std::collections::HashMap;
 
 use oxidaw_engine::shm::{
-    ClipEntry, EffectEntry, TempoSegment, MAX_CLIPS, MAX_EFFECTS, MAX_EFFECT_PARAMS, MAX_INSERTS,
-    MAX_TEMPO_SEGMENTS, MAX_TRACKS,
+    ClipEntry, EffectEntry, NoteEntry, TempoSegment, MAX_CLIPS, MAX_EFFECTS, MAX_EFFECT_PARAMS,
+    MAX_INSERTS, MAX_NOTES, MAX_TEMPO_SEGMENTS, MAX_TRACKS,
 };
 use oxidaw_project::effects::{catalog, EffectInstance, EffectType, ParamType};
 use oxidaw_project::tempo::TempoMap;
@@ -40,7 +40,7 @@ pub fn auto_crossfade_frames(sample_rate: u32) -> i64 {
     (0.01 * f64::from(sample_rate)).round() as i64
 }
 
-/// One audio track's engine slot and levels.
+/// One track's engine slot and levels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SlotLevels {
     /// Engine slot, `0..MAX_TRACKS`.
@@ -63,11 +63,13 @@ pub struct EffectMemory {
 /// Everything a render publishes, before sample memory is laid out.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Layout {
-    /// Audio tracks with a slot, in project order.
+    /// Audio and instrument tracks with a slot, in project order.
     pub slots: Vec<SlotLevels>,
     /// Clip records, sorted by track slot. `buffer_id` is the index of the
     /// asset in [`Layout::assets`].
     pub clips: Vec<ClipEntry>,
+    /// Note records (ADR-0019 §2), sorted by track slot and then start frame.
+    pub notes: Vec<NoteEntry>,
     /// The assets the clips play, in first-use order.
     pub assets: Vec<Uuid>,
     /// Effect records. `arena_offset` is still 0: it depends on where the
@@ -77,7 +79,7 @@ pub struct Layout {
     pub effect_memory: Vec<EffectMemory>,
     /// The tempo table.
     pub tempo: Vec<TempoSegment>,
-    /// One past the last frame any clip plays; 0 if nothing plays.
+    /// One past the last frame any clip or note plays; 0 if nothing plays.
     pub end_frame: u64,
 }
 
@@ -86,10 +88,12 @@ impl Layout {
     #[must_use]
     pub fn of(project: &Project) -> Self {
         let sample_rate = project.sample_rate;
+        // Audio tracks play clips and instrument tracks play notes; both
+        // take a slot, in project order, as `ArrangementSync` assigns them.
         let audio_tracks: Vec<_> = project
             .tracks
             .iter()
-            .filter(|t| t.kind == TrackKind::Audio)
+            .filter(|t| matches!(t.kind, TrackKind::Audio | TrackKind::Instrument))
             .take(MAX_TRACKS as usize)
             .collect();
         let any_solo = project.tracks.iter().any(|t| t.soloed);
@@ -116,7 +120,30 @@ impl Layout {
         let mut assets = Vec::new();
         let mut buffer_ids = HashMap::new();
         let mut clips = Vec::new();
+        let mut notes = Vec::new();
         for (track, slot) in audio_tracks.iter().zip(0u32..) {
+            // A note clip has no asset; its notes become note records.
+            // The latest clip doesn't hide the others (they're not audio),
+            // but a muted clip doesn't play.
+            for clip in track.clips.iter().filter(|c| !c.muted) {
+                for note in &clip.notes {
+                    let start = tempo_map.beat_to_frame(note.start_beat, sample_rate);
+                    let end =
+                        tempo_map.beat_to_frame(note.start_beat + note.length_beats, sample_rate);
+                    let length = end.saturating_sub(start).max(1);
+                    if start.saturating_add(length) > u64::from(u32::MAX) {
+                        continue;
+                    }
+                    notes.push(NoteEntry {
+                        track_slot: slot,
+                        note_id: 0,
+                        pitch: u32::from(note.pitch),
+                        velocity: note.velocity as f32,
+                        start_frame: start as u32,
+                        length_frames: length as u32,
+                    });
+                }
+            }
             let starts: Vec<u64> = track
                 .clips
                 .iter()
@@ -137,10 +164,9 @@ impl Layout {
                 .collect();
             let spans = playback_spans(&stacked, auto_frames);
             for ((clip, &start), spans) in track.clips.iter().zip(&starts).zip(spans) {
-                // Only audio tracks are in `audio_tracks`, so every clip here
-                // has an asset; a note clip has none and is skipped until the
-                // note table exists (ADR-0019 §4). Skipping it here rather than
-                // relying on the filter keeps the invariant local.
+                // A note clip has no asset (its notes were collected above);
+                // skipping it here rather than relying on the track kind
+                // keeps the invariant local.
                 let Some(asset_id) = clip.asset_id else {
                     continue;
                 };
@@ -174,9 +200,18 @@ impl Layout {
         // Already in slot order, as tracks were walked in slot order; the
         // web sorts stably by slot, which leaves this order as it is.
         clips.truncate(MAX_CLIPS as usize);
+        // The engine indexes each slot's notes as one run sorted by start,
+        // and breaks ties in project order: a stable sort, like the web's.
+        notes.sort_by_key(|n| (n.track_slot, n.start_frame));
+        notes.truncate(MAX_NOTES as usize);
+        for (id, note) in (0u32..).zip(&mut notes) {
+            note.note_id = id;
+        }
         let end_frame = clips
             .iter()
-            .map(|c| u64::from(c.start_frame) + u64::from(c.length_frames))
+            .map(|c| (c.start_frame, c.length_frames))
+            .chain(notes.iter().map(|n| (n.start_frame, n.length_frames)))
+            .map(|(start, length)| u64::from(start) + u64::from(length))
             .max()
             .unwrap_or(0);
 
@@ -199,6 +234,7 @@ impl Layout {
         Self {
             slots,
             clips,
+            notes,
             assets,
             effects,
             effect_memory,
@@ -325,8 +361,8 @@ mod tests {
     #[test]
     fn the_fixture_lays_out_like_the_browser() {
         let layout = Layout::of(&fixture());
-        // Three audio tracks; the instrument track gets no slot.
-        assert_eq!(layout.slots.len(), 3);
+        // Three audio tracks and the instrument track each get a slot.
+        assert_eq!(layout.slots.len(), 4);
         assert_eq!(layout.slots[0].gain, db_to_linear(-2.0) as f32);
         assert_eq!(layout.slots[0].pan, -0.4f32);
         assert_eq!(layout.slots[2].gain, 0.0, "muted track");
