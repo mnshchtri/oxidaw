@@ -7,7 +7,7 @@ use utoipa::openapi::security::{HttpAuthScheme, HttpBuilder, SecurityScheme};
 use utoipa::{Modify, OpenApi};
 
 use crate::error::Problem;
-use crate::{assets, auth, presets, projects};
+use crate::{assets, auth, exports, presets, projects};
 
 #[derive(OpenApi)]
 #[openapi(
@@ -32,6 +32,11 @@ use crate::{assets, auth, presets, projects};
         assets::create,
         assets::complete,
         assets::download,
+        exports::create,
+        exports::list,
+        exports::get,
+        exports::download,
+        exports::delete,
         presets::list,
         presets::put,
         presets::delete,
@@ -43,6 +48,7 @@ use crate::{assets, auth, presets, projects};
         (name = "auth", description = "Accounts and sessions"),
         (name = "projects", description = "Projects in the account, with revision checks and history"),
         (name = "assets", description = "Imported audio, uploaded and downloaded through presigned URLs"),
+        (name = "exports", description = "Rendering projects in the account to audio files on the server"),
         (name = "presets", description = "Effect presets in the account"),
     ),
 )]

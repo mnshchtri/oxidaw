@@ -6,7 +6,7 @@
 use std::process::ExitCode;
 
 use oxidaw_server::config::Config;
-use oxidaw_server::{app, auth, serve, AppState, MIGRATOR};
+use oxidaw_server::{app, auth, exports, serve, AppState, MIGRATOR};
 use sqlx::postgres::PgPoolOptions;
 use tokio::io::AsyncBufReadExt;
 use tracing_subscriber::EnvFilter;
@@ -75,12 +75,17 @@ async fn run(config: Config) -> Result<(), BoxError> {
         Some(storage) => storage.ensure_bucket().await?,
         None => tracing::info!("no S3_ENDPOINT: accounts keep project documents, not audio"),
     }
+    let (stop_workers, shutdown) = tokio::sync::watch::channel(false);
+    exports::worker::spawn(state.clone(), config.export_workers, shutdown);
     let router = app(state, &config);
     let listener = tokio::net::TcpListener::bind(config.listen)
         .await
         .map_err(|e| format!("can't listen on {}: {e}", config.listen))?;
     tracing::info!(address = %config.listen, web_dir = ?config.web_dir, "oxidaw-server listening");
     serve(listener, router).await?;
+    // Workers stop claiming; a render in progress finishes, or is requeued
+    // by another instance once its heartbeat is stale.
+    let _ = stop_workers.send(true);
     Ok(())
 }
 

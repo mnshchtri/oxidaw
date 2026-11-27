@@ -26,6 +26,9 @@ pub struct Request<'a> {
     pub path: &'a str,
     /// Headers besides `host` that the request must carry as given.
     pub headers: &'a [(&'a str, String)],
+    /// Query parameters besides the signature's own, such as
+    /// `response-content-disposition`.
+    pub query: &'a [(&'a str, String)],
     pub now: OffsetDateTime,
     pub expires_seconds: u64,
 }
@@ -108,8 +111,7 @@ pub fn presign(credentials: &Credentials<'_>, request: &Request<'_>) -> String {
         .map(|(name, value)| format!("{name}:{value}\n"))
         .collect();
 
-    // Already in sorted order by name, as the canonical query must be.
-    let query = [
+    let mut query: Vec<(&str, String)> = vec![
         ("X-Amz-Algorithm", "AWS4-HMAC-SHA256".to_owned()),
         (
             "X-Amz-Credential",
@@ -118,11 +120,16 @@ pub fn presign(credentials: &Credentials<'_>, request: &Request<'_>) -> String {
         ("X-Amz-Date", timestamp.clone()),
         ("X-Amz-Expires", request.expires_seconds.to_string()),
         ("X-Amz-SignedHeaders", signed_headers.clone()),
-    ]
-    .iter()
-    .map(|(name, value)| format!("{name}={}", encode(value, false)))
-    .collect::<Vec<_>>()
-    .join("&");
+    ];
+    query.extend(request.query.iter().cloned());
+    // The canonical query is sorted by encoded name, and uppercase letters
+    // sort before lowercase ones, as byte order has it.
+    query.sort_by_key(|a| encode(a.0, false));
+    let query = query
+        .iter()
+        .map(|(name, value)| format!("{}={}", encode(name, false), encode(value, false)))
+        .collect::<Vec<_>>()
+        .join("&");
 
     let canonical_request = format!(
         "{}\n{}\n{query}\n{canonical_headers}\n{signed_headers}\nUNSIGNED-PAYLOAD",
@@ -164,6 +171,7 @@ mod tests {
                 endpoint: &endpoint,
                 path: "/test.txt",
                 headers: &[],
+                query: &[],
                 now: time::macros::datetime!(2013-05-24 00:00:00 UTC),
                 expires_seconds: 86400,
             },

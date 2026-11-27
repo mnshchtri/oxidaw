@@ -4,7 +4,8 @@
 //! signs a PUT or GET for one object and hands it over. The server's own
 //! requests (checking an upload, deleting objects) are presigned too, for
 //! a minute, so there's one signing path. Objects are at
-//! `projects/<projectId>/assets/<assetId>`.
+//! `projects/<projectId>/assets/<assetId>`, and rendered exports at
+//! `exports/<ownerId>/<jobId>.<ext>` (ADR-0018 §6).
 
 pub mod sigv4;
 
@@ -20,6 +21,9 @@ use crate::error::ApiError;
 pub const URL_LIFETIME: Duration = Duration::from_secs(15 * 60);
 /// The server's own requests are made at once.
 const INTERNAL_LIFETIME: Duration = Duration::from_secs(60);
+/// Whole-file transfers (a render's assets and output) can be large: the
+/// signature has to outlast a slow one.
+const TRANSFER_LIFETIME: Duration = Duration::from_secs(60 * 60);
 
 #[derive(Debug, thiserror::Error)]
 pub enum StorageError {
@@ -42,7 +46,10 @@ impl From<StorageError> for ApiError {
 
 pub struct Storage {
     config: StorageConfig,
+    /// Small requests, with a short timeout.
     http: reqwest::Client,
+    /// Whole files, which may take much longer.
+    transfer: reqwest::Client,
 }
 
 impl Storage {
@@ -50,15 +57,25 @@ impl Storage {
         // reqwest is built without a crypto backend; use ring, like sqlx.
         // Installing twice (tests build many apps) is harmless.
         let _ = rustls::crypto::ring::default_provider().install_default();
-        let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
-            .build()
-            .expect("the HTTP client's TLS setup is static");
-        Self { config, http }
+        let client = |timeout| {
+            reqwest::Client::builder()
+                .timeout(timeout)
+                .build()
+                .expect("the HTTP client's TLS setup is static")
+        };
+        Self {
+            config,
+            http: client(Duration::from_secs(30)),
+            transfer: client(TRANSFER_LIFETIME),
+        }
     }
 
     pub fn key(project: Uuid, asset: Uuid) -> String {
         format!("projects/{project}/assets/{asset}")
+    }
+
+    pub fn export_key(owner: Uuid, job: Uuid, extension: &str) -> String {
+        format!("exports/{owner}/{job}.{extension}")
     }
 
     fn url(
@@ -68,6 +85,7 @@ impl Storage {
         public: bool,
         lifetime: Duration,
         headers: &[(&str, String)],
+        query: &[(&str, String)],
     ) -> String {
         let endpoint = if public {
             &self.config.public_endpoint
@@ -90,6 +108,7 @@ impl Storage {
                 endpoint,
                 path: &sigv4::encode_path(&path),
                 headers,
+                query,
                 now: OffsetDateTime::now_utc(),
                 expires_seconds: lifetime.as_secs(),
             },
@@ -104,17 +123,31 @@ impl Storage {
             true,
             URL_LIFETIME,
             &[("content-length", size.to_string())],
+            &[],
         )
     }
 
     /// A URL a browser can GET the object from.
     pub fn download_url(&self, key: &str) -> String {
-        self.url("GET", Some(key), true, URL_LIFETIME, &[])
+        self.url("GET", Some(key), true, URL_LIFETIME, &[], &[])
+    }
+
+    /// A URL a browser can GET the object from, which storage answers with
+    /// `Content-Disposition: <disposition>` so it's saved under a name.
+    pub fn download_url_as(&self, key: &str, disposition: &str) -> String {
+        self.url(
+            "GET",
+            Some(key),
+            true,
+            URL_LIFETIME,
+            &[],
+            &[("response-content-disposition", disposition.to_owned())],
+        )
     }
 
     /// The object's size, or `None` if there's no such object.
     pub async fn size(&self, key: &str) -> Result<Option<i64>, StorageError> {
-        let url = self.url("HEAD", Some(key), false, INTERNAL_LIFETIME, &[]);
+        let url = self.url("HEAD", Some(key), false, INTERNAL_LIFETIME, &[], &[]);
         let response = self.http.head(url).send().await?;
         match response.status() {
             reqwest::StatusCode::NOT_FOUND => Ok(None),
@@ -131,7 +164,7 @@ impl Storage {
 
     /// Up to the first `n` bytes of the object.
     pub async fn read_start(&self, key: &str, n: usize) -> Result<Vec<u8>, StorageError> {
-        let url = self.url("GET", Some(key), false, INTERNAL_LIFETIME, &[]);
+        let url = self.url("GET", Some(key), false, INTERNAL_LIFETIME, &[], &[]);
         let response = self
             .http
             .get(url)
@@ -152,9 +185,48 @@ impl Storage {
         Ok(bytes)
     }
 
+    /// The whole object, or `None` if there's no such object.
+    pub async fn get(&self, key: &str) -> Result<Option<Vec<u8>>, StorageError> {
+        let url = self.url("GET", Some(key), false, TRANSFER_LIFETIME, &[], &[]);
+        let response = self.transfer.get(url).send().await?;
+        match response.status() {
+            reqwest::StatusCode::NOT_FOUND => Ok(None),
+            status if status.is_success() => Ok(Some(response.bytes().await?.to_vec())),
+            status => Err(StorageError::Status {
+                operation: "GET",
+                status,
+            }),
+        }
+    }
+
+    /// Stores `bytes` at `key`, replacing any object there.
+    pub async fn put(
+        &self,
+        key: &str,
+        bytes: Vec<u8>,
+        content_type: &str,
+    ) -> Result<(), StorageError> {
+        let url = self.url("PUT", Some(key), false, TRANSFER_LIFETIME, &[], &[]);
+        let response = self
+            .transfer
+            .put(url)
+            .header(reqwest::header::CONTENT_TYPE, content_type)
+            .body(bytes)
+            .send()
+            .await?;
+        if response.status().is_success() {
+            Ok(())
+        } else {
+            Err(StorageError::Status {
+                operation: "PUT",
+                status: response.status(),
+            })
+        }
+    }
+
     /// Deletes the object; deleting one that isn't there succeeds.
     pub async fn delete(&self, key: &str) -> Result<(), StorageError> {
-        let url = self.url("DELETE", Some(key), false, INTERNAL_LIFETIME, &[]);
+        let url = self.url("DELETE", Some(key), false, INTERNAL_LIFETIME, &[], &[]);
         let response = self.http.delete(url).send().await?;
         let status = response.status();
         if status.is_success() || status == reqwest::StatusCode::NOT_FOUND {
@@ -179,7 +251,7 @@ impl Storage {
 
     /// Checks that the bucket exists, creating it when configured to.
     pub async fn ensure_bucket(&self) -> Result<(), StorageError> {
-        let url = self.url("HEAD", None, false, INTERNAL_LIFETIME, &[]);
+        let url = self.url("HEAD", None, false, INTERNAL_LIFETIME, &[], &[]);
         let status = self.http.head(url).send().await?.status();
         if status.is_success() {
             return Ok(());
@@ -193,7 +265,7 @@ impl Storage {
         if !self.config.create_bucket {
             return Err(StorageError::MissingBucket(self.config.bucket.clone()));
         }
-        let url = self.url("PUT", None, false, INTERNAL_LIFETIME, &[]);
+        let url = self.url("PUT", None, false, INTERNAL_LIFETIME, &[], &[]);
         let status = self.http.put(url).send().await?.status();
         // Another instance may have created it meanwhile.
         if status.is_success() || status == reqwest::StatusCode::CONFLICT {

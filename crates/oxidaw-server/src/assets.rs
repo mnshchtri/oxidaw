@@ -208,10 +208,9 @@ pub async fn complete(
         return Ok(Json(AssetUpload::READY));
     }
     let key = Storage::key(project, asset);
-    let size = storage
-        .size(&key)
-        .await?
-        .ok_or(ApiError::Conflict("the file hasn't been uploaded yet"))?;
+    let size = storage.size(&key).await?.ok_or(ApiError::Conflict(
+        "the file hasn't been uploaded yet".into(),
+    ))?;
     let problem = if size != expected {
         Some(format!("the uploaded file is {size} bytes, not {expected}"))
     } else if storage::sniff(&storage.read_start(&key, SNIFF_BYTES).await?).is_none() {

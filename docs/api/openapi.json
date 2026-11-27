@@ -208,6 +208,141 @@
         }
       }
     },
+    "/api/v1/exports/{id}": {
+      "get": {
+        "tags": [
+          "exports"
+        ],
+        "summary": "One export.",
+        "operationId": "get",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportJob"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "delete": {
+        "tags": [
+          "exports"
+        ],
+        "summary": "Deletes an export and its file. A running one is dropped when its\nrender finishes.",
+        "operationId": "delete",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
+    "/api/v1/exports/{id}/download": {
+      "get": {
+        "tags": [
+          "exports"
+        ],
+        "summary": "Where to download a finished export from. The URL's response saves the\nfile under the project's name.",
+        "operationId": "download",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AssetUrl"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The export isn't finished",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/me": {
       "get": {
         "tags": [
@@ -902,6 +1037,147 @@
         ]
       }
     },
+    "/api/v1/projects/{id}/exports": {
+      "get": {
+        "tags": [
+          "exports"
+        ],
+        "summary": "A project's exports, newest first.",
+        "operationId": "list",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ExportJob"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      },
+      "post": {
+        "tags": [
+          "exports"
+        ],
+        "summary": "Asks for an export of the project's current revision.",
+        "operationId": "create",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewExport"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExportJob"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Audio the project plays isn't in the account yet",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "A tail outside 0–30 s, or nothing to render",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "The account already has 3 unfinished exports",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "No object storage configured",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ]
+      }
+    },
     "/api/v1/projects/{id}/versions": {
       "get": {
         "tags": [
@@ -1079,12 +1355,100 @@
           }
         }
       },
+      "ExportFormat": {
+        "type": "string",
+        "description": "What to write: the formats of `oxidaw_render::Format`.",
+        "enum": [
+          "wav16",
+          "wav24",
+          "wav32f",
+          "flac16",
+          "flac24"
+        ]
+      },
+      "ExportJob": {
+        "type": "object",
+        "description": "An export and how far it has got.",
+        "required": [
+          "id",
+          "projectId",
+          "revision",
+          "format",
+          "tailSeconds",
+          "status",
+          "fileName",
+          "createdAtMs"
+        ],
+        "properties": {
+          "createdAtMs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "fileName": {
+            "type": "string",
+            "description": "What the download is saved as: the project's name and the extension."
+          },
+          "finishedAtMs": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "format": {
+            "$ref": "#/components/schemas/ExportFormat"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "outputBytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "projectId": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "revision": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The project's revision when the export was asked for."
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatus"
+          },
+          "tailSeconds": {
+            "type": "number",
+            "format": "double"
+          }
+        }
+      },
+      "JobStatus": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "running",
+          "done",
+          "failed"
+        ]
+      },
       "Meta": {
         "type": "object",
         "required": [
           "version",
           "accounts",
-          "audio"
+          "audio",
+          "exports"
         ],
         "properties": {
           "accounts": {
@@ -1094,6 +1458,10 @@
           "audio": {
             "type": "boolean",
             "description": "Whether accounts keep imported audio too; without object storage\nthey keep project documents only."
+          },
+          "exports": {
+            "type": "boolean",
+            "description": "Whether projects in the account can be exported on the server."
           },
           "version": {
             "type": "string",
@@ -1117,6 +1485,22 @@
             "type": "integer",
             "format": "int64",
             "description": "The file's exact size; the upload URL only accepts this many bytes."
+          }
+        }
+      },
+      "NewExport": {
+        "type": "object",
+        "required": [
+          "format"
+        ],
+        "properties": {
+          "format": {
+            "$ref": "#/components/schemas/ExportFormat"
+          },
+          "tailSeconds": {
+            "type": "number",
+            "format": "double",
+            "description": "Seconds after the last clip, 0 to 30; 2 when left out."
           }
         }
       },
@@ -1328,6 +1712,10 @@
     {
       "name": "assets",
       "description": "Imported audio, uploaded and downloaded through presigned URLs"
+    },
+    {
+      "name": "exports",
+      "description": "Rendering projects in the account to audio files on the server"
     },
     {
       "name": "presets",

@@ -42,7 +42,13 @@ pub struct Config {
     pub storage: Option<StorageConfig>,
     /// `OXIDAW_QUOTA_BYTES`: audio per account, 10 GiB by default.
     pub quota_bytes: i64,
+    /// `OXIDAW_EXPORT_WORKERS`: export renders this instance runs at once,
+    /// 1 by default; 0 leaves exports to other instances.
+    pub export_workers: u32,
 }
+
+/// The most export workers an instance may run.
+pub const MAX_EXPORT_WORKERS: u32 = 64;
 
 /// An S3-compatible bucket, addressed path-style (`<endpoint>/<bucket>/<key>`),
 /// which MinIO, S3 and R2 all accept.
@@ -110,6 +116,7 @@ impl std::fmt::Debug for Config {
             .field("auth_rate_limit", &self.auth_rate_limit)
             .field("storage", &self.storage)
             .field("quota_bytes", &self.quota_bytes)
+            .field("export_workers", &self.export_workers)
             .finish_non_exhaustive()
     }
 }
@@ -206,6 +213,17 @@ impl Config {
                     reason: format!("expected a number of bytes, got {value:?}"),
                 })?,
         };
+        let export_workers = match optional("OXIDAW_EXPORT_WORKERS") {
+            None => 1,
+            Some(value) => value
+                .parse::<u32>()
+                .ok()
+                .filter(|n| *n <= MAX_EXPORT_WORKERS)
+                .ok_or(ConfigError::Invalid {
+                    name: "OXIDAW_EXPORT_WORKERS",
+                    reason: format!("expected 0 to {MAX_EXPORT_WORKERS}, got {value:?}"),
+                })?,
+        };
 
         Ok(Self {
             database_url: required("DATABASE_URL")?,
@@ -220,6 +238,7 @@ impl Config {
             auth_rate_limit: RateLimit::AUTH_DEFAULT,
             storage,
             quota_bytes,
+            export_workers,
         })
     }
 }
@@ -253,6 +272,7 @@ mod tests {
         assert_eq!(c.web_dir, None);
         assert!(c.storage.is_none());
         assert_eq!(c.quota_bytes, 10 * 1024 * 1024 * 1024);
+        assert_eq!(c.export_workers, 1);
         assert!(!format!("{c:?}").contains(SECRET));
     }
 
@@ -313,6 +333,18 @@ mod tests {
             short,
             Err(ConfigError::Invalid {
                 name: "OXIDAW_JWT_SECRET",
+                ..
+            })
+        ));
+        let workers = config(&[
+            ("DATABASE_URL", "postgres://x"),
+            ("OXIDAW_JWT_SECRET", SECRET),
+            ("OXIDAW_EXPORT_WORKERS", "-1"),
+        ]);
+        assert!(matches!(
+            workers,
+            Err(ConfigError::Invalid {
+                name: "OXIDAW_EXPORT_WORKERS",
                 ..
             })
         ));

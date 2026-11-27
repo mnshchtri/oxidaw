@@ -1,5 +1,5 @@
 //! The Oxidaw API server (ADR-0006, ADR-0017): accounts, and the projects,
-//! audio and effect presets they keep; render jobs come at M6.
+//! audio and effect presets they keep, and server-side exports (ADR-0018).
 //!
 //! [`app`] builds the whole router from an [`AppState`], so the
 //! integration tests drive exactly what `main` serves.
@@ -8,6 +8,7 @@ pub mod assets;
 pub mod auth;
 pub mod config;
 pub mod error;
+pub mod exports;
 pub mod openapi;
 pub mod presets;
 pub mod projects;
@@ -84,6 +85,8 @@ pub struct Meta {
     /// Whether accounts keep imported audio too; without object storage
     /// they keep project documents only.
     pub audio: bool,
+    /// Whether projects in the account can be exported on the server.
+    pub exports: bool,
 }
 
 /// What this server offers.
@@ -93,6 +96,7 @@ pub async fn meta(State(state): State<AppState>) -> Json<Meta> {
         version: env!("CARGO_PKG_VERSION"),
         accounts: true,
         audio: state.storage.is_some(),
+        exports: state.storage.is_some(),
     })
 }
 
@@ -143,6 +147,12 @@ pub fn app(state: AppState, config: &Config) -> Router {
             "/projects/{id}/assets/{asset}/complete",
             post(assets::complete),
         )
+        .route(
+            "/projects/{id}/exports",
+            get(exports::list).post(exports::create),
+        )
+        .route("/exports/{id}", get(exports::get).delete(exports::delete))
+        .route("/exports/{id}/download", get(exports::download))
         .route("/presets", get(presets::list))
         .route(
             "/presets/{id}",

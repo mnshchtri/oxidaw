@@ -188,6 +188,16 @@ oxidaw-render <project.json> --assets <dir> -o <out.wav|out.flac>
 - **Every used asset must be decoded.** An export while one is still loading, or failed, stops with an error that names it.
 - **The dialog says "Export in this browser"** so 6c can add the server option beside it. Without shared memory the button is disabled with a note.
 
+## Amendments before 6c (2026-09-27)
+
+- **A job keeps a copy of the document it renders** (`doc jsonb`) instead of pointing at a revision. The history only snapshots every 10 minutes and keeps 50, so the revision current at request time may never be stored, and a later upload would change what the job renders. `revision` is still recorded, to show which version it was. Every asset the document plays must be `ready` in the account when the job is created; otherwise the request answers 409, naming the assets.
+- **The job references its project with `ON DELETE CASCADE`.** Deleting a project deletes its jobs, and their outputs with them. A job whose row is gone when its render finishes deletes the object it just uploaded.
+- **A render error fails the job at once;** only infrastructure errors (storage, database) are retried. Decoding a broken file or an over-long render won't go better the second time. `attempts` counts claims, so a job whose worker died three times also fails.
+- **Workers poll every 2 s** rather than using `LISTEN/NOTIFY`, and the same loop requeues stale jobs and runs the 7-day sweep hourly. `OXIDAW_EXPORT_WORKERS=0` turns the worker off on an instance, for API-only replicas. On shutdown, a worker stops claiming. A render already running either finishes or, if the process is killed, is requeued once its heartbeat is stale.
+- **`/meta` gains `exports`,** true when the server has object storage. The dialog offers "Render on the server" only for projects in the account that are synced, since the server renders the account's copy.
+- **The download URL's filename** is signed into the presigned GET as `response-content-disposition`: `attachment; filename="<project name>.<ext>"`, with the name reduced to safe ASCII and `filename*` carrying the UTF-8 original. The SigV4 presigner takes extra query parameters for this.
+- **Outputs don't count against the quota** (as §6 says), but each account has at most 3 unfinished jobs and outputs expire after 7 days, which bounds them.
+
 ## Links
 - [ADR-0001](0001-audio-runtime-wasm-audioworklet.md), [ADR-0005](0005-audio-decoding.md), [ADR-0006](0006-backend-stack.md), [ADR-0011](0011-effects.md), [ADR-0016](0016-fades-crossfades-clip-gain.md), [ADR-0017](0017-accounts-and-sync.md)
 - `docs/ARCHITECTURE.md` §9

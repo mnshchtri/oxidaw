@@ -182,7 +182,9 @@ pub async fn register(
     .bind(hash)
     .fetch_optional(&state.db)
     .await?;
-    let id = id.ok_or(ApiError::Conflict("that email already has an account"))?;
+    let id = id.ok_or(ApiError::Conflict(
+        "that email already has an account".into(),
+    ))?;
     tracing::info!(user = %id, "account created");
     let (jar, session) = sign_in(&state, jar, User { id, email }).await?;
     Ok((StatusCode::CREATED, jar, session))

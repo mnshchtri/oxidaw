@@ -43,7 +43,7 @@ pub enum ApiError {
     NotFound,
     /// 409.
     #[error("{0}")]
-    Conflict(&'static str),
+    Conflict(std::borrow::Cow<'static, str>),
     /// 412: `If-Match` names a revision that isn't the current one. The
     /// response's `ETag` is the current revision.
     #[error("the project has changed since revision {expected}")]

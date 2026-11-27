@@ -333,7 +333,8 @@ pub async fn delete(
     Path(id): Path<Uuid>,
 ) -> Result<StatusCode, ApiError> {
     owned(&state, user, id).await?;
-    let objects = assets::keys(&state, id).await?;
+    let mut objects = assets::keys(&state, id).await?;
+    objects.extend(crate::exports::keys(&state, id).await?);
     let deleted = sqlx::query("DELETE FROM projects WHERE id = $1 AND owner_id = $2")
         .bind(id)
         .bind(user.id)
