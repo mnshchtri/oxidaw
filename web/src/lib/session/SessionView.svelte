@@ -17,6 +17,7 @@
   import EffectRack from '../effects/EffectRack.svelte';
   import { rack } from '../effects/rack.svelte';
   import SessionToolbar from './SessionToolbar.svelte';
+  import PianoRoll from './PianoRoll.svelte';
   import Timeline from './Timeline.svelte';
   import { TempoMap } from '../project/tempo';
   import {
@@ -40,6 +41,7 @@
   let mixerOpen = $state(true);
   let engineOpen = $state(false);
   let inputOpen = $state(false);
+  let rollMode = $state<'closed' | 'open' | 'full'>('closed');
 
   $effect(() => {
     void sessionStore.open(projectId);
@@ -223,6 +225,7 @@
     {#if mixerOpen}
       <Mixer project={sessionStore.project} />
     {/if}
+    <PianoRoll project={sessionStore.project} bind:mode={rollMode} />
     {#if inputOpen}
       <div class="engine-drawer">
         <InputPanel />
@@ -250,6 +253,7 @@
 
 <style>
   .session {
+    position: relative;
     display: flex;
     flex-direction: column;
     height: 100%;

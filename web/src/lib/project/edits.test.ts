@@ -744,3 +744,44 @@ describe('clip edits', () => {
     });
   });
 });
+
+describe('piano-roll note edits', async () => {
+  const { addNote, changeNote, removeNotes } = await import('./edits');
+  const { createProject, createTrack, DEFAULT_PROJECT_OPTIONS, validateProject } =
+    await import('./model');
+  const setup = () => {
+    const p = createProject(DEFAULT_PROJECT_OPTIONS);
+    const t = createTrack(p, 'instrument');
+    p.tracks.push(t);
+    return { p, t };
+  };
+  const note = { id: 'n1', pitch: 60, beat: 1, length: 1 };
+
+  it('adds, changes and removes a note, each reversible', () => {
+    const { p, t } = setup();
+    const add = addNote(t.id, note);
+    add.apply(p);
+    expect(t.notes).toEqual([note]);
+    expect(validateProject(p)).toBeNull();
+
+    const move = changeNote(p, t.id, 'n1', { pitch: 64, beat: 2, length: 1 })!;
+    move.apply(p);
+    expect(t.notes?.[0]).toMatchObject({ pitch: 64, beat: 2 });
+    move.revert(p);
+    expect(t.notes?.[0]).toMatchObject({ pitch: 60, beat: 1 });
+
+    const del = removeNotes(p, t.id, ['n1'])!;
+    del.apply(p);
+    expect(t.notes).toEqual([]);
+    del.revert(p);
+    expect(t.notes).toEqual([note]);
+    add.revert(p);
+    expect(t.notes).toEqual([]);
+  });
+
+  it('rejects bad notes in validation', () => {
+    const { p, t } = setup();
+    t.notes = [{ ...note, pitch: 200 }];
+    expect(validateProject(p)).toMatch(/pitch/);
+  });
+});

@@ -48,6 +48,15 @@ export interface MeterChange extends TimeSignature {
   bar: number;
 }
 
+/** One piano-roll note on an instrument track. Position and length are in quarter-note beats. */
+export interface MidiNote {
+  id: string;
+  /** MIDI pitch, 0–127. */
+  pitch: number;
+  beat: number;
+  length: number;
+}
+
 export interface Track {
   id: string;
   name: string;
@@ -67,6 +76,8 @@ export interface Track {
   input: TrackInput;
   /** Whether the input is heard through this track, with its effects, while it's armed. */
   monitor: boolean;
+  /** Piano-roll notes; only instrument and drum tracks have any. Absent means none. */
+  notes?: MidiNote[];
 }
 
 /** One imported audio file. Its original bytes live in OPFS (ADR-0009), not in the document. */
@@ -394,6 +405,18 @@ export function validateProject(p: Project): string | null {
     const chainError = validateChain(`track ${t.id}`, t.effects, seen);
     if (chainError) return chainError;
     if (t.kind !== 'audio' && t.clips.length > 0) return `track ${t.id} is not audio but has clips`;
+    if (t.notes !== undefined) {
+      if (t.kind === 'audio' && t.notes.length > 0) return `track ${t.id} is audio but has notes`;
+      for (const n of t.notes) {
+        if (seen.has(n.id)) return `duplicate id ${n.id}`;
+        seen.add(n.id);
+        if (!Number.isInteger(n.pitch) || n.pitch < 0 || n.pitch > 127) {
+          return `note ${n.id} pitch ${n.pitch} out of range`;
+        }
+        if (!Number.isFinite(n.beat) || n.beat < 0) return `note ${n.id} start is not a position`;
+        if (!(Number.isFinite(n.length) && n.length > 0)) return `note ${n.id} has no length`;
+      }
+    }
     for (const c of t.clips) {
       if (seen.has(c.id)) return `duplicate id ${c.id}`;
       seen.add(c.id);

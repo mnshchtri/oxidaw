@@ -209,6 +209,23 @@ pub struct Track {
     /// Whether the track plays its input live, through its effects.
     /// Record-arm is deliberately not saved: a session never opens armed.
     pub monitor: bool,
+    /// Piano-roll notes. Only instrument and drum tracks have any.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Note>,
+}
+
+/// One piano-roll note. Position and length are in quarter-note beats.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Note {
+    /// Stable note identity.
+    pub id: Uuid,
+    /// MIDI pitch, 0–127.
+    pub pitch: u8,
+    /// Start, in beats from the start of the song.
+    pub beat: f64,
+    /// Length in beats; positive.
+    pub length: f64,
 }
 
 /// Which audio input a track records and monitors. Serialized as `"in1"`,
@@ -567,6 +584,29 @@ impl Project {
                     track.id
                 ));
             }
+            if track.kind == TrackKind::Audio && !track.notes.is_empty() {
+                return invalid(format!(
+                    "track {} is an audio track but has notes",
+                    track.id
+                ));
+            }
+            for note in &track.notes {
+                if !seen.insert(note.id) {
+                    return invalid(format!("duplicate id {}", note.id));
+                }
+                if note.pitch > 127 {
+                    return invalid(format!(
+                        "note {} pitch {} out of range",
+                        note.id, note.pitch
+                    ));
+                }
+                if !note.beat.is_finite() || note.beat < 0.0 {
+                    return invalid(format!("note {} start is not a position", note.id));
+                }
+                if !note.length.is_finite() || note.length <= 0.0 {
+                    return invalid(format!("note {} has no length", note.id));
+                }
+            }
             for clip in &track.clips {
                 if !seen.insert(clip.id) {
                     return invalid(format!("duplicate id {}", clip.id));
@@ -743,6 +783,35 @@ mod tests {
 
     fn fixture() -> Project {
         load(FIXTURE).expect("golden fixture loads")
+    }
+
+    #[test]
+    fn notes_round_trip_and_are_validated() {
+        let mut project = fixture();
+        // The fixture's third track is a drum machine.
+        project.tracks[2].notes.push(Note {
+            id: Uuid::from_u128(0xabc),
+            pitch: 60,
+            beat: 1.5,
+            length: 0.5,
+        });
+        let json = serde_json::to_string(&project).unwrap();
+        assert!(json.contains("\"notes\""));
+        assert_eq!(load(&json).unwrap(), project);
+
+        project.tracks[2].notes[0].pitch = 200;
+        let json = serde_json::to_string(&project).unwrap();
+        assert!(load(&json).is_err(), "pitch 200 is not MIDI");
+
+        // Audio tracks can't hold notes.
+        let mut project = fixture();
+        project.tracks[0].notes.push(Note {
+            id: Uuid::from_u128(0xabd),
+            pitch: 60,
+            beat: 0.0,
+            length: 1.0,
+        });
+        assert!(load(&serde_json::to_string(&project).unwrap()).is_err());
     }
 
     #[test]

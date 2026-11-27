@@ -12,6 +12,7 @@ import {
   type Clip,
   type EffectInstance,
   type LoopRegion,
+  type MidiNote,
   type MeterChange,
   type Project,
   type TempoPoint,
@@ -696,7 +697,7 @@ export function removeUnusedTakes(
 }
 
 /** Fields a track edit may change. `id` and `kind` are fixed for a track's lifetime; clips and effects have their own edits. */
-export type EditableTrackField = Exclude<keyof Track, 'id' | 'kind' | 'clips' | 'effects'>;
+export type EditableTrackField = Exclude<keyof Track, 'id' | 'kind' | 'clips' | 'effects' | 'notes'>;
 
 const TRACK_FIELD_LABELS: Record<EditableTrackField, string> = {
   name: 'Rename track',
@@ -1025,5 +1026,67 @@ export function setEffectSettings(
     label,
     apply: (p) => set(p, after),
     revert: (p) => set(p, before),
+  };
+}
+
+// ---- Piano-roll notes -------------------------------------------------------
+
+function notesOf(track: Track): MidiNote[] {
+  return (track.notes ??= []);
+}
+
+export function addNote(trackId: string, note: MidiNote): Edit {
+  return {
+    label: 'Add note',
+    apply: (p) => {
+      notesOf(trackById(p, trackId)).push({ ...note });
+    },
+    revert: (p) => {
+      const track = trackById(p, trackId);
+      track.notes = notesOf(track).filter((n) => n.id !== note.id);
+    },
+  };
+}
+
+/** Replaces a note's pitch, start and length in one step (a finished drag). */
+export function changeNote(
+  project: Project,
+  trackId: string,
+  noteId: string,
+  to: Pick<MidiNote, 'pitch' | 'beat' | 'length'>,
+): Edit | null {
+  const note = notesOf(trackById(project, trackId)).find((n) => n.id === noteId);
+  if (!note) return null;
+  const before = { pitch: note.pitch, beat: note.beat, length: note.length };
+  const set = (p: Project, v: typeof before): void => {
+    const n = notesOf(trackById(p, trackId)).find((x) => x.id === noteId);
+    if (n) Object.assign(n, v);
+  };
+  return {
+    label: before.length === to.length ? 'Move note' : 'Resize note',
+    apply: (p) => set(p, to),
+    revert: (p) => set(p, before),
+  };
+}
+
+export function removeNotes(
+  project: Project,
+  trackId: string,
+  noteIds: readonly string[],
+): Edit | null {
+  const snapshot = notesOf(trackById(project, trackId))
+    .map((n, index) => ({ note: copy(n), index }))
+    .filter(({ note }) => noteIds.includes(note.id));
+  if (snapshot.length === 0) return null;
+  return {
+    label: snapshot.length === 1 ? 'Delete note' : 'Delete notes',
+    apply: (p) => {
+      const track = trackById(p, trackId);
+      track.notes = notesOf(track).filter((n) => !noteIds.includes(n.id));
+    },
+    revert: (p) => {
+      const notes = notesOf(trackById(p, trackId));
+      for (const { note, index } of snapshot) notes.splice(index, 0, copy(note));
+    },
   };
 }
