@@ -870,6 +870,11 @@
             }}
           />
         {/each}
+        {#if track.kind === 'instrument' && track.clips.length === 0}
+          <span class="lane-hint" data-testid="instrument-hint">
+            Double-click here, or press Keys, to add notes and play the instrument
+          </span>
+        {/if}
       </div>
       {#if track.kind === 'audio' && expandedTracks.has(track.id)}
         {@const clips = clipsByTrack.get(track.id) ?? []}
@@ -1150,6 +1155,17 @@
     position: relative;
     border-bottom: 1px solid var(--dw-border-soft);
     background-color: color-mix(in srgb, var(--track-color) 4%, var(--dw-bg));
+  }
+
+  .lane-hint {
+    position: absolute;
+    left: 0.75rem;
+    top: 50%;
+    transform: translateY(-50%);
+    font-size: 0.75rem;
+    color: var(--dw-text-dim, #8a90a0);
+    pointer-events: none;
+    white-space: nowrap;
   }
 
   .lane.drop-target {

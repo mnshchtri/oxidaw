@@ -164,3 +164,30 @@ test('an instrument track has a channel strip with a meter and an effects button
   await expect(page.getByTestId('track-fx-button')).toBeVisible();
   await expect(page.getByTestId('mixer').locator('[role="meter"], .meter').first()).toBeVisible();
 });
+
+test('a new instrument track shows how to start, and its Keys button opens the roll', async ({
+  page,
+}) => {
+  await createProject(page, 'Keys button');
+  await page.getByTestId('empty-add-instrument').click();
+  // Nothing on the track yet, so the lane says what to do.
+  await expect(page.getByTestId('instrument-hint')).toBeVisible();
+  await expect(page.getByTestId('piano-roll')).toHaveCount(0);
+
+  // Keys makes a note clip at the playhead and opens the roll on it.
+  const keys = page.getByTestId('track-roll-button');
+  await keys.click();
+  await expect(page.getByTestId('piano-roll')).toBeVisible();
+  await expect(page.locator('[data-note-clip]')).toHaveCount(1);
+  await expect(page.getByTestId('instrument-hint')).toHaveCount(0);
+  await expect(keys).toHaveAttribute('aria-pressed', 'true');
+
+  // Again closes it, and a third time reopens the same clip rather than adding another.
+  // By keyboard: with the roll open the timeline is short, and its sticky corner covers the button.
+  await keys.focus();
+  await keys.press('Enter');
+  await expect(page.getByTestId('piano-roll')).toHaveCount(0);
+  await keys.press('Enter');
+  await expect(page.getByTestId('piano-roll')).toBeVisible();
+  await expect(page.locator('[data-note-clip]')).toHaveCount(1);
+});
