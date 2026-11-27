@@ -10,6 +10,7 @@
   import { recording } from '../audio/recording.svelte';
   import { sessionAudio } from '../audio/session-audio.svelte';
   import {
+    isAudioClip,
     TRACK_INPUTS,
     TRACK_KINDS,
     VOLUME_RANGE_DB,
@@ -19,7 +20,8 @@
   } from '../project/model';
   import { TempoMap } from '../project/tempo';
   import Meter from './Meter.svelte';
-  import { deleteTrack, formatVolume, updateTrack } from './actions';
+  import { createNoteClip, deleteTrack, formatVolume, updateTrack } from './actions';
+  import { pianoRoll } from './piano-roll.svelte';
   import { expandedTracks } from './expanded.svelte';
   import { TRACK_KIND_ICONS } from './track-kind-icons';
   import { rack } from '../effects/rack.svelte';
@@ -37,6 +39,34 @@
     );
     for (const file of input.files ?? []) void sessionAudio.importFile(file, track.id, start);
     input.value = ''; // so picking the same file again still fires `change`
+  }
+
+  /** The instrument track's note clips, earliest first. */
+  const noteClips = $derived(
+    track.clips.filter((c) => !isAudioClip(c)).sort((a, b) => a.startBeat - b.startBeat),
+  );
+  const rollOpen = $derived(noteClips.some((c) => c.id === pianoRoll.clipId));
+
+  /**
+   * The Piano roll button: closes the roll if it's showing one of this
+   * track's clips, otherwise opens the first clip, making one at the
+   * playhead when the track has none — so a new instrument track has an
+   * obvious way to its keys and notes.
+   */
+  function toggleRoll(): void {
+    if (rollOpen) {
+      pianoRoll.close();
+      return;
+    }
+    const existing = noteClips[0]?.id;
+    if (existing) {
+      pianoRoll.open(existing);
+      return;
+    }
+    const map = TempoMap.of(project);
+    const beat = map.frameToBeat(engineStore.telemetry.playheadFrames, project.sampleRate);
+    const created = createNoteClip(track.id, beat);
+    if (created) pianoRoll.open(created);
   }
 </script>
 
@@ -123,6 +153,18 @@
       onclick={() => updateTrack(track.id, 'soloed', !track.soloed)}
       data-testid="solo-button">S</button
     >
+    {#if track.kind === 'instrument'}
+      <button
+        type="button"
+        class="toggle roll"
+        class:on={rollOpen}
+        aria-pressed={rollOpen}
+        aria-label={`Piano roll and keys for ${track.name}`}
+        title={rollOpen ? 'Close the piano roll' : 'Open the piano roll and keyboard'}
+        onclick={toggleRoll}
+        data-testid="track-roll-button">Keys</button
+      >
+    {/if}
     {#if track.kind === 'audio'}
       <button
         type="button"
@@ -295,6 +337,16 @@
 
   .fx {
     width: 1.9rem;
+  }
+
+  .roll {
+    width: 2.4rem;
+  }
+
+  .roll.on {
+    background: var(--dw-accent, #4f8cff);
+    border-color: var(--dw-accent, #4f8cff);
+    color: #000;
   }
 
   .arm {
