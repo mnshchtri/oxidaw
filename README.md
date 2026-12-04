@@ -1,6 +1,6 @@
 # Oxidaw
 
-A browser-based DAW with a Rust DSP core (WASM in the browser, native for offline render/export). Status: **M0 — repo skeleton, no audio yet.**
+A browser-based DAW with a Rust DSP core (WASM in the browser, native for offline render/export). Status: **M0–M6 done; M7 (MIDI, synth, drums, piano roll, automation) in progress.** Notes and the piano roll (7a) are in; the synth (7b) is next. See [`docs/MILESTONES.md`](docs/MILESTONES.md) for details.
 
 Start here:
 - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — how the pieces fit together.

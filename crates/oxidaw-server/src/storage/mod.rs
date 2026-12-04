@@ -49,6 +49,9 @@ impl Storage {
     pub fn new(config: StorageConfig) -> Self {
         // reqwest is built without a crypto backend; use ring, like sqlx.
         // Installing twice (tests build many apps) is harmless.
+        // rustls 0.23.46+ deprecates the ring provider (no post-quantum key
+        // exchange). Switching to aws-lc-rs is a separate decision; keep ring.
+        #[allow(deprecated)]
         let _ = rustls::crypto::ring::default_provider().install_default();
         let http = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
