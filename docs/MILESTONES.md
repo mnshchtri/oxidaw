@@ -6,7 +6,7 @@ Status legend: ✅ done · 🔄 in progress · ⬜ not started
 |---|---|
 | M0 — Research + ADRs + ARCHITECTURE.md + repo skeleton + CI | ✅ done |
 | M1 — Hello audio (WASM sine wave in AudioWorklet, SAB command queue, latency report) | ✅ (Firefox/Safari latency numbers pending) |
-| S — Project hub + DAW sessions ([ADR-0008](adr/0008-project-sessions-local-persistence.md)), phase 1 | 🔄 |
+| S — Project hub + DAW sessions ([ADR-0008](adr/0008-project-sessions-local-persistence.md)), phase 1 | ✅ |
 | M2 — Engine core: transport, tempo, tracks, mixer, metering | ✅ ([ADR-0009](adr/0009-audio-tracks.md), [ADR-0010](adr/0010-tempo-map.md)) |
 | M3 — DSP effects + preset system + effects rack UI | ✅ phases 3a–3d done ([ADR-0011](adr/0011-effects.md)) |
 | R — Recording from an audio interface, pulled ahead of M3 3b ([ADR-0012](adr/0012-audio-recording.md)) | ✅ R1 (record), R2 (calibration, metronome), R3a (loop, punch) and R3b (loop recording, takes) done |
