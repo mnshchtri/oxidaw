@@ -165,12 +165,6 @@ pub fn app(state: AppState, config: &Config) -> Router {
             "/presets/{id}",
             axum::routing::put(presets::put).delete(presets::delete),
         )
-        .route(
-            "/projects/{id}/exports",
-            post(exports::create).get(exports::list),
-        )
-        .route("/exports/{id}", get(exports::get).delete(exports::delete))
-        .route("/exports/{id}/download", get(exports::download))
         .nest("/auth", auth_routes)
         .fallback(|| async { ApiError::NotFound });
 

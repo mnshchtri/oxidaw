@@ -16,6 +16,9 @@ WORKDIR /web
 COPY web/package.json web/package-lock.json ./
 RUN npm ci
 COPY web/ ./
+# `prebuild` renders ../docs into the docs site (web/scripts/build-docs.mjs),
+# so the repository's docs/ has to sit next to /web.
+COPY docs/ /docs/
 RUN npm run build
 
 # ---- Stage 2: build oxidaw-server (release) ----
