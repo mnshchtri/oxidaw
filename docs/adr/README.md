@@ -25,3 +25,4 @@ An ADR is immutable once accepted — if a decision changes later, write a new A
 | [0017](0017-accounts-and-sync.md) | Accounts and sync: optional accounts over a local-first app, revision-checked project uploads, presigned audio, server-side presets | Accepted |
 | [0018](0018-offline-export-and-parity.md) | Offline export and parity: one render protocol for both hosts, a settle command, browser and server export, a hashed parity fixture | Accepted |
 | [0019](0019-midi-notes-and-a-piano-roll.md) | MIDI notes: a note event table per track, a deterministic voice pool, and a piano roll — M7a | Proposed |
+| [0020](0020-subtractive-synth.md) | The subtractive synth: a per-track instrument record, published parameters, schema v10, layout v9 — M7b | Proposed |
