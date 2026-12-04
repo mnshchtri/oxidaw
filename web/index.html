@@ -31,6 +31,8 @@
       }
       html {
         scroll-behavior: smooth;
+        /* the hero and final-CTA glows are wider than a phone; clip, don't scroll */
+        overflow-x: clip;
       }
       body {
         margin: 0;
@@ -126,9 +128,69 @@
         padding: 0.5rem 1.05rem;
         font-size: 0.88rem;
       }
+      .menu {
+        display: none;
+      }
       @media (max-width: 720px) {
+        .menu {
+          display: grid;
+          place-items: center;
+          width: 44px;
+          height: 44px;
+          margin-left: auto;
+          padding: 0;
+          border: 1px solid var(--line);
+          border-radius: 12px;
+          background: rgba(255, 255, 255, 0.04);
+          color: var(--text);
+          cursor: pointer;
+        }
+        .menu svg {
+          width: 20px;
+          height: 20px;
+          stroke: currentColor;
+          stroke-width: 2;
+          stroke-linecap: round;
+          fill: none;
+        }
+        .menu .close,
+        nav.open .menu .open-ic {
+          display: none;
+        }
+        nav.open .menu .close {
+          display: block;
+        }
+        nav .wrap {
+          gap: 10px;
+        }
         nav ul {
           display: none;
+          position: absolute;
+          top: 64px;
+          left: 0;
+          right: 0;
+          flex-direction: column;
+          gap: 0;
+          padding: 8px 20px 16px;
+          background: rgba(7, 8, 11, 0.96);
+          border-bottom: 1px solid var(--line);
+          font-size: 1rem;
+        }
+        nav.open ul {
+          display: flex;
+        }
+        nav ul a {
+          display: flex;
+          align-items: center;
+          min-height: 48px;
+          border-bottom: 1px solid var(--line);
+        }
+        nav ul li:last-child a {
+          border-bottom: 0;
+        }
+        nav .btn,
+        .logo {
+          min-height: 44px;
         }
       }
       /* hero */
@@ -140,6 +202,10 @@
         text-align: center;
         padding: 120px 0 80px;
         isolation: isolate;
+      }
+      .hero > .wrap {
+        width: 100%;
+        min-width: 0;
       }
       .hero video {
         position: absolute;
@@ -236,6 +302,8 @@
         align-items: flex-end;
         height: 46px;
         margin-top: 4rem;
+        max-width: 100%;
+        overflow: hidden;
       }
       .eq span {
         width: 4px;
@@ -554,6 +622,68 @@
         flex-wrap: wrap;
         gap: 12px;
       }
+      /* phones */
+      @media (max-width: 600px) {
+        .wrap {
+          padding: 0 20px;
+        }
+        section {
+          padding: 72px 0;
+        }
+        .hero {
+          padding: 104px 0 56px;
+        }
+        .lead {
+          margin-bottom: 2rem;
+        }
+        .cta {
+          flex-direction: column;
+          align-items: stretch;
+          max-width: 320px;
+          margin: 0 auto;
+        }
+        .cta .btn {
+          justify-content: center;
+          min-height: 48px;
+        }
+        .eq {
+          margin-top: 2.5rem;
+        }
+        .sub {
+          font-size: 1.02rem;
+        }
+        .player,
+        .grid,
+        .pipe {
+          margin-top: 36px;
+        }
+        .player {
+          padding: 6px;
+          border-radius: 16px;
+        }
+        .player .screen {
+          border-radius: 11px;
+        }
+        .play span {
+          width: 72px;
+          height: 72px;
+        }
+        .card {
+          padding: 22px;
+        }
+        .final .btn {
+          min-height: 48px;
+        }
+        footer .wrap {
+          flex-direction: column;
+          align-items: center;
+          text-align: center;
+        }
+        footer a {
+          display: inline-block;
+          padding: 10px 4px;
+        }
+      }
       .reveal {
         opacity: 0;
         translate: 0 28px;
@@ -581,12 +711,22 @@
     <nav>
       <div class="wrap">
         <a class="logo" href="#top"><img src="/logo.svg" alt="" width="28" height="28" />Oxidaw</a>
-        <ul>
+        <ul id="nav-links">
           <li><a href="#demo">Demo</a></li>
           <li><a href="#features">Features</a></li>
           <li><a href="#engine">Engine</a></li>
           <li><a href="/docs/">Docs</a></li>
         </ul>
+        <button
+          class="menu"
+          type="button"
+          aria-label="Menu"
+          aria-expanded="false"
+          aria-controls="nav-links"
+        >
+          <svg class="open-ic" viewBox="0 0 24 24"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
+          <svg class="close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18" /></svg>
+        </button>
         <a class="btn primary" href="/app/">Launch app →</a>
       </div>
     </nav>
@@ -827,6 +967,22 @@
               .forEach((e) => (e.textContent = m.adrCount));
         })
         .catch(() => {});
+      // mobile nav menu
+      const nav = document.querySelector('nav'),
+        menu = nav.querySelector('.menu');
+      const setMenu = (open) => {
+        nav.classList.toggle('open', open);
+        menu.setAttribute('aria-expanded', String(open));
+      };
+      menu.onclick = () => setMenu(!nav.classList.contains('open'));
+      nav
+        .querySelectorAll('ul a')
+        .forEach((a) => a.addEventListener('click', () => setMenu(false)));
+      addEventListener('keydown', (e) => e.key === 'Escape' && setMenu(false));
+      matchMedia('(min-width: 721px)').addEventListener(
+        'change',
+        (e) => e.matches && setMenu(false),
+      );
       // equalizer bars
       const eq = document.querySelector('.eq');
       for (let i = 0; i < 48; i++) {
